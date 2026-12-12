@@ -1,1 +1,25 @@
 # OmniMuse
+
+Muse agent 技能包合集。每個分類獨立，同事只挑需要的安裝，不用全拿。
+
+## 分類清單
+
+| 分類 | 內容 | 適合誰 |
+|---|---|---|
+| [01-core-rules](01-core-rules/) | 主控層工作規則模板（先查證、主動推進、不問假問題、派工原則） | 所有人，建議先裝 |
+| [02-active-learning](02-active-learning/) | muse-active-learning skill：卡住時先深度搜索工具/方案再決策 | 所有人 |
+| [03-opencli](03-opencli/) | OpenCLI 四個 skill：操作已登入 Chrome、寫 adapter、自動修復 | 需要自動化網站的人 |
+| [04-t3-dispatch** T3 主控協作：派工＋對話全量索引/digest 了解用戶、open loop 追蹤、跨對話 steer、額度管理、異家審查（見 ADVANCED.md）
+| [05-trip-parking](05-trip-parking/) | 台灣行程/免費停車/黃牌重機路權方法 | 常出遊、騎重機的人 |
+| [06-process](06-process/) | 流程手冊：已驗證的方法與踩過的坑 | 所有人 |
+
+## 安裝方式（給你的 Muse agent）
+
+把這個 repo 連結貼給你的 Muse，說：「我要裝 OmniMuse 的 XX 分類，照該分類 README 安裝」。
+agent 會把 skill 放到 `~/workspace/custom-skills/`、規則寫進 `~/AGENTS.md`。
+
+手動安裝：skill 資料夾整包複製到 `~/workspace/custom-skills/<skill-name>/` 即可。
+
+## 注意
+
+- 本 repo 不含任何個人記憶、帳號、密碼、金鑰。範例中的 IP/帳號都是 placeholder，換成你自己的。
