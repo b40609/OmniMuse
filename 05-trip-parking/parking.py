@@ -4,6 +4,7 @@ import datetime as dt
 import itertools
 import json
 import math
+import os
 import re
 import sqlite3
 import subprocess
@@ -315,7 +316,11 @@ def verified_curbs(records, now, hazards, until):
 
 
 def route(a, b, mode, end_radius=60):
-    port, profile = (5127, "foot") if mode == "foot" else (5128, "driving")
+    port, profile = (
+        (int(os.getenv("OMI_FOOT_PORT", "5127")), "foot")
+        if mode == "foot"
+        else (int(os.getenv("OMI_CAR_PORT", "5128")), "driving")
+    )
     path = f"{coord(a[::-1])};{coord(b[::-1])}"
     url = f"http://127.0.0.1:{port}/route/v1/{profile}/{path}?overview=false&radiuses=60;{end_radius}"
     try:
@@ -367,7 +372,43 @@ def directions(dest, choices=(), origin=None):
     return "https://www.google.com/maps/dir/?" + urlencode(args)
 
 
-def render(label, dest, choices, origin, finish):
+def observed_shoulders(root, sweep, choices, hazards, conflicts):
+    """Previously used road edges are leads, never routing waypoints."""
+    path = root / "observations.json"
+    if not path.exists():
+        return []
+    leads = []
+    for row in json.loads(path.read_bytes()):
+        if row.get("source") != "observed_free" or row.get("type") != "white_edge":
+            continue
+        pos = point(row["point"])
+        if any(meters(pos, item["point"]) < 60 for item in choices + leads):
+            continue
+        nearby = [
+            s
+            for s in sweep
+            if s["road"] == row["road"] and meters(pos, s["point"]) <= 8
+        ]
+        if not nearby:
+            continue
+        match = min(nearby, key=lambda s: meters(pos, s["point"]))
+        blocked = any(meters(pos, p) <= 35 for p in conflicts) or any(
+            meters(pos, p) <= (15 if kind == "stop" else 10) for kind, p in hazards
+        )
+        leads.append(
+            {
+                "name": row["name"],
+                "point": pos,
+                "sample": match["id"],
+                "status": "conflict" if blocked else "observed_free",
+            }
+        )
+        if len(leads) == 3:
+            break
+    return leads
+
+
+def render(label, dest, choices, origin, finish, leads=()):
     lines = [f"開車去{label}｜免費停車" + ("，依序找位，有位就停。" if choices else "")]
     for i, item in enumerate(choices, 1):
         lines.append(
@@ -375,6 +416,20 @@ def render(label, dest, choices, origin, finish):
         )
     if len(choices) < 3:
         lines.append(f"目前證據足夠的有 {len(choices)} 處，其他路側位置尚待查核。")
+    for lead in leads:
+        pos = point(lead["point"])
+        if (
+            lead["status"] not in {"observed_free", "conflict"}
+            or meters(pos, dest) > 610
+            or not re.fullmatch(r"[\w（）()、 -]{1,45}", lead["name"])
+        ):
+            raise ValueError("路肩資料不符")
+        note = (
+            "附近有站牌、出入口或其他限制疑慮，不列入導航。"
+            if lead["status"] == "conflict"
+            else "當日標誌、管制與通行空間待查，不列入導航。"
+        )
+        lines.append(f"白線路肩候選｜{lead['name']} {coord(pos)}，曾實停免費。{note}")
     if choices:
         lines.append("依序找位 " + directions(dest, choices, origin))
         lines.append("停留後直達終點 " + directions(finish))
@@ -429,7 +484,8 @@ def handle(event, root, now=None, trusted=None):
     until = stamp(event["until"]) if event.get("until") else now + dt.timedelta(hours=4)
     if until <= now or until > now + dt.timedelta(hours=24):
         return hold("請在出發前重新查核時效")
-    db = sqlite3.connect((root / "tw.db").resolve().as_uri() + "?mode=ro", uri=True)
+    maps = Path(os.getenv("OMI_MAP_DIR", root))
+    db = sqlite3.connect((maps / "tw.db").resolve().as_uri() + "?mode=ro", uri=True)
     try:
         if (
             not 0
@@ -448,7 +504,7 @@ def handle(event, root, now=None, trusted=None):
     finally:
         db.close()
     items, warnings, conflicts = [], [], []
-    city = county(root, dest)
+    city = county(maps, dest)
     hazards = [
         (kind, pos)
         for _, kind, pos, _, _ in local
@@ -510,6 +566,7 @@ def handle(event, root, now=None, trusted=None):
         and not any(meters(i[1], p) <= 35 for p in conflicts)
     ]
     choices = rank(items, dest, origin)
+    leads = observed_shoulders(root, sweep, choices, hazards, conflicts)
     label = target if isinstance(target, str) else coord(dest)
     if len(choices) < 3:
         warnings.append("可靠候選或可驗證路徑不足三處，需補查")
@@ -517,7 +574,8 @@ def handle(event, root, now=None, trusted=None):
         "action": "replace",
         "complete": len(choices) == 3,
         "choices": choices,
-        "reply": render(label, dest, choices, origin, finish),
+        "reply": render(label, dest, choices, origin, finish, leads),
+        "leads": leads,
         "warnings": warnings,
         "audit": {
             "destination": dest,
@@ -546,6 +604,19 @@ def main():
             )
         else:
             result = handle(payload, Path(sys.argv[1]))
+        if "--audit" in sys.argv:
+            for lead in result.get("leads", []):
+                lead["street_view"] = (
+                    "https://www.google.com/maps/@"
+                    + "?"
+                    + urlencode(
+                        {
+                            "api": 1,
+                            "map_action": "pano",
+                            "viewpoint": coord(lead["point"]),
+                        }
+                    )
+                )
         if "--audit" not in sys.argv:
             result.pop("review", None)
     except (

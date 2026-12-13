@@ -273,6 +273,33 @@ class EvidenceTests(unittest.TestCase):
         for kind in ("stop", "gate", "hydrant"):
             self.assertFalse(accept({}, [(kind, P)]))
 
+    def test_observation_is_not_a_route(self):
+        data = Mock()
+        data.exists.return_value = True
+        data.read_bytes.return_value = b'[{"road":"R","point":[23.01,120.2],"type":"white_edge","source":"observed_free","name":"R south"}]'
+        root = Mock()
+        root.__truediv__ = Mock(return_value=data)
+        sweep = [{"id": "2/4/1/-1", "road": "R", "point": P}]
+
+        def leads(hazards=(), conflicts=(), selected=()):
+            return parking.observed_shoulders(
+                root, sweep, list(selected), hazards, conflicts
+            )
+
+        result = valid()
+        result.update(choices=[], complete=False, leads=leads())
+        reply = check(result, "測試館")
+        self.assertIn("白線路肩候選", reply)
+        self.assertIn("曾實停免費", reply)
+        self.assertNotIn("https://", reply)
+        self.assertEqual(leads([("stop", P)])[0]["status"], "conflict")
+        self.assertEqual(leads(conflicts=[P])[0]["status"], "conflict")
+        self.assertEqual(leads(selected=[{"point": P}]), [])
+        sweep[0]["road"] = "X"
+        self.assertEqual(leads(), [])
+        result["leads"][0]["name"] = "https://example.org"
+        self.assertRaises(ValueError, check, result, "測試館")
+
     def test_route_missing_or_duplicate(self):
         items = [("甲", P, "TDX"), ("乙", (23.01001, 120.2), "TDX")]
         self.assertEqual(rank(items, P, None, lambda *_: None), [])

@@ -26,3 +26,20 @@ Windows 入口為 `pwsh -File C:/osrm-tw/omi-parking-1213/trip.ps1 南科考古�
 - [OSRM](https://github.com/Project-OSRM/osrm-backend/releases) v26.11.0 各自在獨立目錄使用 foot.lua、car.lua 跑 osrm-extract、osrm-partition、osrm-customize，最後 osrm-routed --algorithm mld。容器 omi-parking-foot 對應 5127、omi-parking-car 對應 5128，皆轉至容器 5000。既有重機路網不共用。
 - `python -B -m unittest -q` 驗證攔截與拒絕條件。在 WSL 執行 `python3 -B smoke.py /mnt/c/osrm-tw/omi-parking-1213` 走完整本機查詢。詳見 [驗證與資料來源](VALIDATION.md)。上線還要以 Muse 實際訊息重播、確認沒有先送模型串流，並在手機點開兩條連結。
 - 其餘出遊、沿路停靠與重機規則見 [方法](方法.md)。
+
+## 既有 pc-link 接入與回復
+
+1. 在 Muse 端先備份現行收訊處理器和設定，記錄雜湊及回復路徑。隔離送出端，保留原本的事件解析、定位與行程狀態。不要修改規則檔。
+2. 在執行機本目錄用 `python -B bundle.py parking-4998.pyz` 建立新檔，記錄 SHA-256。Muse 可透過既有 SSH 執行固定命令 `wsl.exe -d Ubuntu-24.04 --exec cat /mnt/c/osrm-tw/omi-parking-1213/parking-4998.pyz`，以 binary stdout 存到新檔，核對部署端公布的雜湊。不要從範本複製連線設定。
+3. 在 Muse 的收訊服務環境先跑 `python3 -B parking-4998.pyz --verify`。正式處理事件時移除 --verify，輸入單一 JSON，依上面接入契約處理 stdout。退出碼 2 仍要讀 hold。只有 pass 放行。會員查詢沿用服務既有的 TDX 環境變數。若僅在 Windows 回放，可透過 SSH 執行下面命令，不帶會員資料。
+4. 在真實收訊入口注入同一事件，截留送出，核對只回一則、一般模型零呼叫、順序與定位。另驗反例與斷線。若驗收不符，停止發送停車結果並回復處理器備份。
+
+```text
+wsl.exe -d Ubuntu-24.04 --exec env OMI_PARKING_LOCAL=/mnt/c/osrm-tw/omi-parking-1213 python3 -B /mnt/c/osrm-tw/omi-parking-1213/parking-4998.pyz --verify
+```
+
+受信任資料目錄的 observations.json 接受實停回報陣列。type=white_edge、source=observed_free、reported 為日期，另需 name、road、point。僅列出符合道路取樣與衝突檢查的線索。--audit 提供街景連結，未自動檢視影像。實停紀錄不保證當日合法。
+
+## 增量圖資
+
+在有 osmium 的環境依序執行 `python refresh.py <前一期PBF> <新目錄> <下一期序號>` 與 WSL 內的 `sh stage_routes.sh <序號> <新目錄>`。使用 [Geofabrik 台灣差異檔](https://download.geofabrik.de/asia/taiwan-updates/)，僅允許前一期時間戳吻合的底圖。重編碼後不應以整包下載的 MD5 驗證增量產物。先在隔離副本建立純數字 map-release 檔並驗證，再切換正式目錄的同名檔。回復時還原前一版指標，原本無指標時移開該檔。舊路網與索引保留。尚未設定自動排程。

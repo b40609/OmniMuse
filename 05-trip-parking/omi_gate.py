@@ -138,7 +138,7 @@ def check(result, label):
         if isinstance(label, str) and re.fullmatch(r"[\w 、，,（）()·.-]{1,64}", label)
         else coord(dest)
     )
-    return render(title, dest, choices, origin, finish)
+    return render(title, dest, choices, origin, finish, result.get("leads", []))
 
 
 def intercept(event, backend=fetch):

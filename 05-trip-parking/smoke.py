@@ -1,13 +1,15 @@
 """End-to-end local exercise. Requires deployed data, two routers and WSL."""
 
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from omi_gate import intercept
-from parking import handle, meters
+from parking import meters
 
 
 def test_live(root):
@@ -54,7 +56,15 @@ def test_live(root):
         if name in ("劍湖山", "北港朝天宮"):
             assert audit.get("samples", 0) > 100
         complete += int(count == 3)
-    trace = handle({"text": "開車去劍湖山"}, root)
+    trace = json.loads(
+        subprocess.run(
+            ["sh", str(root / "trip.sh"), str(root), "--audit"],
+            input=json.dumps({"text": "開車去劍湖山"}).encode(),
+            capture_output=True,
+            timeout=50,
+            check=False,
+        ).stdout
+    )
     target = (23.61460, 120.57720)
     candidates = [p for p in trace["review"] if p["road"] == "雲212"]
     nearest = min(candidates, key=lambda p: meters(p["point"], target))
