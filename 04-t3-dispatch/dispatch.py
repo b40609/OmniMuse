@@ -8,16 +8,26 @@ for cross-vendor review; message text naming a vendor does not count).
 After starting a thread the actual provider/model reported by T3 is
 verified against the request; a mismatch is a hard error, never a success.
 Completion is harvested by polling `t3 thread show` instead of `--wait`,
-because a finished model can sit in `waiting` and hang --wait forever.
+with a durable checkpoint for pending runs. Only terminal runs can succeed.
 
 Usage:
   dispatch.py <project_path> <title> <message_file> [branch]
   dispatch.py <project_path> <title> <message_file> --provider codex \
       --model gpt-6.3-astra --option reasoningEffort=low [--branch B]
   dispatch.py ... --dry-run   # print plan JSON, do not dispatch
+  dispatch.py --reconcile     # check outstanding jobs without starting another run
+  dispatch.py --ack ID        # close a ready job after reading the ledger
 Prints JSON: {ok, provider, model, verified, threadId, reply, attempts:[...]}
 """
-import argparse, json, os, subprocess, sys, tempfile, time
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
 
 HOST = "user@<你的Tailscale IP>"
 KEY = os.path.expanduser("~/.ssh/omi-pc-link")
@@ -39,15 +49,20 @@ AGY_POOL = ["antigravity_1102kj", "antigravity_ka924", "antigravity_kuodff",
             "antigravity_kai", "antigravity", "antigravity_itri"]
 
 REMOTE = r'''
-import json, subprocess, sys, time
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-cfg = json.load(open(r"C:\Users\user\.omi\dispatch_cfg.json", encoding="utf-8"))
+config_path = Path(sys.argv[1])
+journal = config_path.with_suffix(".job.json")
+cfg = json.loads(config_path.read_text(encoding="utf-8"))
 T3 = r"C:\Users\user\.t3\bin\t3.cmd"
 POLL_SEC = cfg.get("poll_sec", 15)
 TIMEOUT_SEC = cfg.get("timeout_sec", 1800)
-# A thread in waiting/idle with an assistant reply, unchanged for this many
-# consecutive polls, is treated as finished (the --wait hang workaround).
-WAITING_STABLE_POLLS = 2
 
 def run_t3(args, timeout=120, stdin_text=None):
     out = subprocess.run([T3] + args, capture_output=True, text=True,
@@ -71,25 +86,8 @@ def parse_json(text):
         if cand.startswith("{") or cand.startswith("["):
             try:
                 return json.loads(cand)
-            except Exception:
+            except ValueError:
                 pass
-    return None
-
-def walk(obj):
-    if isinstance(obj, dict):
-        yield obj
-        for v in obj.values():
-            yield from walk(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            yield from walk(v)
-
-def find_field(obj, names):
-    for node in walk(obj):
-        for n in names:
-            v = node.get(n)
-            if isinstance(v, str) and v:
-                return v
     return None
 
 def thread_obj(obj):
@@ -105,15 +103,14 @@ def actual_provider_model(obj):
     return t.get("providerInstanceId") or t.get("providerId"), \
         t.get("model") or t.get("modelId")
 
-def last_assistant_reply(obj):
+def last_assistant_reply(obj, run_id):
     msgs = obj.get("messages") if isinstance(obj, dict) else None
     if not isinstance(msgs, list):
         msgs = []
     for m in reversed(msgs):
-        if isinstance(m, dict) and m.get("role") == "assistant":
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("runId") == run_id:
             t = m.get("text") or m.get("content")
-            if isinstance(t, str) and t.strip():
-                return t
+            return t if isinstance(t, str) and t.strip() else None
     return None
 
 def classify(err):
@@ -138,128 +135,264 @@ def parse_reset_sec(err):
     h, mi, sec = (int(g or 0) for g in m.groups())
     return h * 3600 + mi * 60 + sec
 
-attempts = []
-for idx, cand in enumerate(cfg["candidates"]):
-    # Message via stdin ("-"): putting it on the t3.cmd command line lets
-    # newlines/metacharacters eat --provider/--model (misroute bug).
-    args = ["thread", "start", cfg["project"], "-",
-            "--title", safe_title(cfg["title"]),
-            "--provider", cand["provider"], "--model", cand["model"]]
-    opts = cand.get("options") or ([cand["option"]] if cand.get("option") else [])
-    for o in opts:
-        args += ["--option", o]
-    if cfg.get("branch"):
-        args += ["--worktree", "HEAD", "--branch",
-                 cfg["branch"] if idx == 0 else cfg["branch"] + "-" + str(idx)]
-    args += ["--json"]  # no --wait: poll below
+def historical_run(thread_id, run_id):
+    # CLI show only exposes the latest status. Never borrow it for an older run.
+    import sqlite3
+    from contextlib import closing
+    db = Path.home() / ".t3/userdata/statev2.sqlite"
     try:
-        text = run_t3(args, stdin_text=cfg["message"])
-    except subprocess.TimeoutExpired:
-        attempts.append({**cand, "result": "timeout"})
-        break
-    parsed = parse_json(text)
-    thread_id = None
-    if isinstance(parsed, dict):
-        thread_id = parsed.get("threadId") or thread_obj(parsed).get("threadId")
-    if not thread_id:
-        err = (parsed or {}).get("error") if isinstance(parsed, dict) else None
-        if not isinstance(err, str) or not err:
-            err = text.strip()[-300:]
-        kind = classify(err)
-        attempts.append({**cand, "result": kind, "error": str(err)[:300],
-                         "reset_sec": parse_reset_sec(str(err))})
-        if kind == "error":
-            break
-        continue
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as con:
+            row = con.execute("""
+                SELECT status, provider_instance_id, json_extract(payload_json, '$.modelSelection.model')
+                FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=?
+            """, (thread_id, run_id)).fetchone()
+            if not row:
+                return None
+            message = con.execute("""
+                SELECT json_extract(payload_json, '$.text'), streaming
+                FROM orchestration_v2_projection_messages
+                WHERE thread_id=? AND run_id=? AND role='assistant'
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+            """, (thread_id, run_id)).fetchone()
+    except sqlite3.Error:
+        return None
+    return {"thread": {"threadId": thread_id, "latestRunId": run_id, "status": row[0],
+                       "providerInstanceId": row[1], "model": row[2]},
+            "messages": [{"runId": run_id, "role": "assistant", "text": message[0]}]
+                        if message and not message[1] else []}
 
-    # Verify actual provider/model as soon as the thread exists.
-    deadline = time.time() + TIMEOUT_SEC
-    stable_waiting = 0
-    last_reply = None
-    final = None
-    while time.time() < deadline:
-        try:
-            show = parse_json(run_t3(["thread", "show", "--messages", "50",
-                                      "--json", thread_id]))
-        except subprocess.TimeoutExpired:
-            show = None
-        if show is None:
-            time.sleep(POLL_SEC)
-            continue
+
+def task_status(reply):
+    for prefix, status in (("【卡住】", "blocked"), ("【等你決定】", "needs_decision"),
+                           ("【進行中】", "in_progress")):
+        if reply.lstrip(" \t\r\n*#").startswith(prefix):
+            return status
+    return "completed"
+
+
+def notification_runs(thread_id, run_id):
+    # Keep notification turns separate. A new user turn ends this chain.
+    import sqlite3
+    from contextlib import closing
+    db = Path.home() / ".t3/userdata/statev2.sqlite"
+    runs = []
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as con:
+            for rid, source in con.execute("""
+                SELECT r.run_id, json_extract(m.payload_json, '$.notification.source.kind')
+                FROM orchestration_v2_projection_runs r
+                LEFT JOIN orchestration_v2_projection_messages m
+                  ON m.thread_id=r.thread_id AND m.run_id=r.run_id
+                 AND m.message_id=json_extract(r.payload_json, '$.userMessageId')
+                WHERE r.thread_id=? AND r.ordinal > (
+                    SELECT ordinal FROM orchestration_v2_projection_runs
+                    WHERE thread_id=? AND run_id=?)
+                ORDER BY r.ordinal
+            """, (thread_id, thread_id, run_id)):
+                if source != "background_command":
+                    break
+                runs.append((rid, source))
+    except sqlite3.Error:
+        return None
+    return runs
+
+
+def followups(job):
+    runs = notification_runs(job["threadId"], job["runId"])
+    if runs is None:
+        return None
+    results = []
+    for rid, source in runs:
+        show = historical_run(job["threadId"], rid)
+        if not show:
+            return None
+        status = thread_obj(show)["status"]
         ap, am = actual_provider_model(show)
-        if (ap and ap != cand["provider"]) or (am and am != cand["model"]):
-            attempts.append({**cand, "result": "provider_mismatch",
-                             "threadId": thread_id,
-                             "actualProvider": ap, "actualModel": am})
-            print(json.dumps({"ok": False, "error": "provider_mismatch",
-                              "requested": cand, "actualProvider": ap,
-                              "actualModel": am, "threadId": thread_id,
-                              "attempts": attempts}, ensure_ascii=False))
-            sys.exit(0)
-        status = (thread_obj(show).get("status") or "").lower()
-        reply = last_assistant_reply(show)
-        if (status not in ("running", "starting") and reply
-                and len(reply) < 400 and classify(reply) == "quota"):
-            attempts.append({**cand, "result": "quota", "threadId": thread_id,
-                             "error": reply.strip()[:300],
-                             "reset_sec": parse_reset_sec(reply)})
-            final = {"failed": True, "kind": "quota"}
-            break
-        if status in ("completed", "done", "finished"):
-            final = {"status": status, "reply": reply,
-                     "verified": bool(ap or am),
-                     "actualProvider": ap, "actualModel": am}
-            break
-        if status in ("failed", "error", "cancelled", "canceled"):
-            # Top-level error only; recursive search returned threadId.
-            err = show.get("error") if isinstance(show, dict) else None
-            if not isinstance(err, str) or not err:
-                err = status
-            kind = classify(err)
-            attempts.append({**cand, "result": kind, "threadId": thread_id,
-                             "error": str(err)[:300],
-                             "reset_sec": parse_reset_sec(str(err))})
-            final = {"failed": True, "kind": kind}
-            break
-        if status in ("waiting", "idle", "awaiting_input") and reply:
-            stable_waiting = stable_waiting + 1 if reply == last_reply else 1
-            last_reply = reply
-            if stable_waiting >= WAITING_STABLE_POLLS:
-                final = {"status": status, "reply": reply,
-                         "verified": bool(ap or am),
-                         "actualProvider": ap, "actualModel": am,
-                         "harvestedFromWaiting": True}
-                break
+        item = {"runId": rid, "source": source, "runStatus": status}
+        if (ap, am) != (job["candidate"]["provider"], job["candidate"]["model"]):
+            item["status"] = "provider_mismatch"
+        elif status == "completed":
+            reply = last_assistant_reply(show, rid)
+            if not reply:
+                return None
+            item.update(status=task_status(reply), reply=reply)
+        elif status in ("failed", "cancelled", "interrupted", "rolled_back"):
+            item["status"] = status
         else:
-            stable_waiting = 0
-        time.sleep(POLL_SEC)
+            return None
+        results.append(item)
+    return results
 
-    if final and not final.get("failed"):
-        attempts.append({**cand, "result": "completed", "threadId": thread_id,
-                         "verified": final["verified"]})
-        print(json.dumps({"ok": True, "provider": cand["provider"],
-                          "model": cand["model"],
-                          "verified": final["verified"],
-                          "actualProvider": final["actualProvider"],
-                          "actualModel": final["actualModel"],
-                          "harvestedFromWaiting": bool(final.get("harvestedFromWaiting")),
-                          "threadId": thread_id, "reply": final["reply"],
-                          "attempts": attempts}, ensure_ascii=False))
+
+def inspect_run(job, timeout):
+    ids = {"threadId": job["threadId"], "runId": job["runId"]}
+    cand = job["candidate"]
+    attempts = job["attempts"]
+    def pending(status):
+        return {**ids, "ok": False, "pending": True, "status": status,
+                "attempts": attempts + [{**cand, **ids, "result": "timeout"}]}
+
+    if not ids["runId"]:
+        return pending("missing_run_id")
+    try:
+        show = parse_json(run_t3(["thread", "show", "--messages", "50", "--json",
+                                  ids["threadId"]], timeout=timeout))
+    except (subprocess.TimeoutExpired, OSError):
+        return pending("show_unavailable")
+    t = thread_obj(show)
+    if t.get("threadId") != ids["threadId"]:
+        return pending("thread_unverified")
+    if not t.get("latestRunId"):
+        return pending("run_unverified")
+    has_background = bool(t.get("pendingBackgroundTasks"))
+    advanced = t.get("latestRunId") != ids["runId"]
+    if advanced:
+        show = historical_run(ids["threadId"], ids["runId"])
+        if not show:
+            return pending("run_unverified")
+        t = thread_obj(show)
+    ap, am = actual_provider_model(show)
+    actual = {"actualProvider": ap, "actualModel": am}
+    attempt = {**cand, **ids}
+    if (ap and ap != cand["provider"]) or (am and am != cand["model"]):
+        return {**ids, **actual, "ok": False, "error": "provider_mismatch",
+                "requested": cand, "attempts": attempts + [
+                    {**attempt, **actual, "result": "provider_mismatch"}]}
+    status = (t.get("status") or "").lower()
+    success = status in ("completed", "done", "finished")
+    if t.get("waitingForInput") or t.get("pendingRequestCount"):
+        return pending("awaiting_input")
+    if not success and status not in ("failed", "error", "cancelled", "canceled",
+                                      "interrupted", "rolled_back"):
+        return pending(status or "unknown")
+    reply = last_assistant_reply(show, ids["runId"])
+    if reply and len(reply) < 400 and classify(reply) == "quota":
+        err = reply
+    elif success:
+        if not ap or not am:
+            return pending("provider_unverified")
+        if not reply:
+            return pending("awaiting_reply")
+        outcome = task_status(reply)
+        updates = followups(job) if advanced else []
+        if updates is None:
+            return pending("awaiting_followup")
+        if outcome == "completed":
+            outcome = next((u["status"] for u in updates if u["status"] != "completed"), outcome)
+        return {**ids, **actual, "ok": outcome == "completed" and not has_background,
+                "status": "background_pending" if has_background else outcome,
+                "runStatus": "completed", "followups": updates, "pending": has_background,
+                "watch": outcome != "completed", "provider": ap, "model": am,
+                "verified": True, "reply": reply, "harvestedFromWaiting": False,
+                "attempts": attempts + [{**attempt, "result": outcome, "verified": True}]}
+    else:
+        err = show.get("error")
+        if not isinstance(err, str) or not err:
+            err = status
+    kind = classify(err)
+    return {**ids, "ok": False, "error": kind, "attempts": attempts + [
+        {**attempt, "result": kind, "error": err.strip()[:300], "reset_sec": parse_reset_sec(err)}]}
+
+
+def checkpoint(data):
+    temp = journal.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, journal)
+
+
+def dispatch_task():
+    attempts = []
+    for idx, cand in enumerate(cfg["candidates"]):
+        # Do not let a disconnect during rotation revive the previous candidate.
+        checkpoint({"starting": True, "attempts": attempts})
+        # Message via stdin ("-"): putting it on the t3.cmd command line lets
+        # newlines/metacharacters eat --provider/--model (misroute bug).
+        args = ["thread", "start", cfg["project"], "-",
+                "--title", safe_title(cfg["title"]),
+                "--provider", cand["provider"], "--model", cand["model"]]
+        opts = cand.get("options") or ([cand["option"]] if cand.get("option") else [])
+        for o in opts:
+            args += ["--option", o]
+        if cfg.get("branch"):
+            args += ["--worktree", "HEAD", "--branch",
+                     cfg["branch"] if idx == 0 else cfg["branch"] + "-" + str(idx)]
+        args += ["--json"]  # no --wait: poll below
+        try:
+            text = run_t3(args, stdin_text=cfg["message"])
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "pending": True, "status": "start_unconfirmed",
+                    "attempts": attempts + [{**cand, "result": "timeout"}]}
+        parsed = parse_json(text)
+        thread_id = None
+        if isinstance(parsed, dict):
+            thread_id = parsed.get("threadId") or thread_obj(parsed).get("threadId")
+        if not thread_id:
+            err = (parsed or {}).get("error") if isinstance(parsed, dict) else None
+            if not isinstance(err, str) or not err:
+                err = text.strip()[-300:]
+            kind = classify(err)
+            attempts.append({**cand, "result": kind, "error": str(err)[:300],
+                             "reset_sec": parse_reset_sec(str(err))})
+            if kind == "error":
+                break
+            continue
+        run_id = parsed.get("runId") or thread_obj(parsed).get("runId")
+        job = {"threadId": thread_id, "runId": run_id, "candidate": cand, "attempts": attempts}
+        checkpoint(job)
+        deadline = time.monotonic() + TIMEOUT_SEC
+        while True:
+            result = inspect_run(job, max(1, min(120, deadline - time.monotonic())))
+            if not result.get("pending"):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not run_id:
+                return result
+            time.sleep(min(POLL_SEC, remaining))
+        if result.get("error") not in ("quota", "model_unavailable", "provider_disabled"):
+            return result
+        attempts = result["attempts"]
+    return {"ok": False, "attempts": attempts}
+
+
+def resume():
+    # A retry is always read-only. It must never create another thread.
+    job = json.loads(journal.read_text(encoding="utf-8"))
+    if "result" in job:
+        return job["result"]
+    if job.get("starting"):
+        return {"ok": False, "pending": True, "status": "start_unconfirmed",
+                "attempts": job["attempts"]}
+    return inspect_run(job, 30)
+
+
+# SSH can drop while Windows is still rotating providers. A concurrent
+# collector must not pin the VM ledger to a superseded attempt.
+if sys.platform == "win32":
+    import msvcrt
+    worker_lock = journal.with_suffix(".lock").open("a+b")
+    worker_lock.seek(0)
+    try:
+        msvcrt.locking(worker_lock.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        print(json.dumps({"ok": False, "pending": True, "status": "worker_busy", "attempts": []}))
         sys.exit(0)
-    if final and final.get("failed"):
-        if final["kind"] == "error":
-            break
-        continue
-    attempts.append({**cand, "result": "timeout", "threadId": thread_id})
-    break
-print(json.dumps({"ok": False, "attempts": attempts}, ensure_ascii=False))
+
+if sys.argv[2:] == ["--resume"]:
+    result = resume()
+else:
+    result = dispatch_task()
+    if not result.get("pending") and not result.get("watch"):
+        checkpoint({"result": result})
+if sys.platform == "win32":
+    worker_lock.close()
+print(json.dumps(result, ensure_ascii=False))
 '''
 
 
 def load_state():
     try:
-        return json.load(open(STATE, encoding="utf-8"))
-    except Exception:
+        return json.loads(Path(STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
 
 
@@ -275,7 +408,7 @@ def exhausted_until(st, provider):
 def save_state(st):
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     tmp = STATE + ".tmp." + str(os.getpid())
-    json.dump(st, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    Path(tmp).write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, STATE)
 
 
@@ -315,7 +448,7 @@ def rotation_candidates():
 def ssh(*remote_cmd, stdin=None, timeout=1900):
     cmd = ["ssh", "-i", KEY, "-o", f"ProxyCommand={PROXY}", "-o", "BatchMode=yes",
            "-o", f"UserKnownHostsFile={KH}", HOST, *remote_cmd]
-    return subprocess.run(cmd, capture_output=True, text=True, input=stdin, timeout=timeout)
+    return subprocess.run(cmd, check=False, capture_output=True, text=True, input=stdin, timeout=timeout)
 
 
 def scp(local, remote):
@@ -324,7 +457,136 @@ def scp(local, remote):
     subprocess.run(cmd, check=True, timeout=120)
 
 
+def ledger_dir():
+    return Path(STATE).parent / "dispatch-jobs"
+
+
+def write_job(path, job):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+def run_remote(dispatch_id, timeout, resume=False):
+    base = "C:/Users/user/.omi/"
+    command = (f"python {base}dispatch_rotate_{dispatch_id}.py "
+               f"{base}dispatch_cfg_{dispatch_id}.json")
+    if resume:
+        command += " --resume"
+    try:
+        out = ssh(command, timeout=timeout)
+        for line in reversed((out.stdout or "").splitlines()):
+            if line.strip().startswith("{"):
+                result = json.loads(line)
+                if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
+                    continue
+                if not isinstance(result.get("attempts"), list):
+                    continue
+                if result["ok"] and not (result.get("threadId") and result.get("runId")
+                                         and result.get("verified") and result.get("reply")):
+                    continue
+                return result
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return {"ok": False, "pending": True, "status": "transport_error",
+            "error": "no result", "attempts": []}
+
+
+def collect(path, job, *, resume):
+    result = run_remote(job["dispatchId"], 60 if resume else job["timeout"] + 600, resume)
+    result["dispatchId"] = job["dispatchId"]
+    previous = job.get("result", {})
+    if previous.get("watch") and result.get("pending") and not result.get("reply"):
+        result = {**previous, "trackingError": result["status"]}
+    elif result.get("status") in ("transport_error", "worker_busy"):
+        result = {**previous, **result, "attempts": previous.get("attempts", [])}
+    elif any(previous.get(k) and previous[k] != result.get(k) for k in ("threadId", "runId")):
+        result = {**previous, "ok": False, "pending": True, "status": "identity_mismatch"}
+    # A pending response includes earlier quota attempts. Do not extend their
+    # cooldown on every sweep, or count the temporary timeout as a final attempt.
+    quotas = [a for a in result["attempts"] if a["result"] == "quota"]
+    count = job.get("quotaCount", 0)
+    if len(quotas) > count:
+        record_quota(quotas[count:])
+        job["quotaCount"] = len(quotas)
+    job["result"] = result
+    ready = resume or result.get("watch") or result.get("followups")
+    job["state"] = "pending" if result.get("pending") else ("ready" if ready else "closed")
+    write_job(path, job)
+    return result
+
+
+def reconcile(ack=None):
+    """Called by the VM collector. Keep late results visible until explicit receipt."""
+    import fcntl
+    events = []
+    for path in sorted(ledger_dir().glob("*.json")):
+        if ack and path.stem != ack:
+            continue
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue  # Foreground dispatch or another poll owns this job.
+                job = json.loads(path.read_text(encoding="utf-8"))
+                if job["dispatchId"] != path.stem or uuid.UUID(hex=path.stem).hex != path.stem:
+                    raise ValueError("invalid dispatch ID")
+                if ack:
+                    if job["state"] == "ready":
+                        job["state"] = "closed"
+                        write_job(path, job)
+                        events.append({"dispatchId": ack, "state": "closed"})
+                    continue
+                if job["state"] == "closed":
+                    continue
+                if job["state"] == "pending" or job["result"].get("watch"):
+                    collect(path, job, resume=True)
+                result = job["result"]
+                events.append({"dispatchId": path.stem, "state": job["state"],
+                               "threadId": result.get("threadId"), "runId": result.get("runId"),
+                               "status": result.get("status") or result.get("error") or
+                                         ("completed" if result["ok"] else "failed"),
+                               "followupRunIds": [u["runId"] for u in result.get("followups", [])],
+                               "path": str(path)})
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            events.append({"dispatchId": path.stem, "state": "ledger_error",
+                           "status": type(exc).__name__})
+    return events
+
+
+def submit(cfg):
+    import fcntl
+    dispatch_id = uuid.uuid4().hex
+    path = ledger_dir() / f"{dispatch_id}.json"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as td:
+        cfg_path = Path(td) / "dispatch_cfg.json"
+        helper_path = Path(td) / "dispatch_rotate.py"
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        helper_path.write_text(REMOTE, encoding="utf-8")
+        scp(str(cfg_path), f"C:/Users/user/.omi/dispatch_cfg_{dispatch_id}.json")
+        scp(str(helper_path), f"C:/Users/user/.omi/dispatch_rotate_{dispatch_id}.py")
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        job = {"dispatchId": dispatch_id, "state": "pending", "timeout": cfg["timeout_sec"],
+               "project": cfg["project"], "title": cfg["title"], "createdAt": time.time()}
+        write_job(path, job)  # Before SSH: a disconnect must not erase ownership.
+        return collect(path, job, resume=False)
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--reconcile"] or (len(argv) == 2 and argv[0] == "--ack"):
+        ack = argv[1] if argv[0] == "--ack" else None
+        if ack == "":
+            return 1
+        events = reconcile(ack)
+        print(json.dumps(events, ensure_ascii=False))
+        return int(ack is not None and not any(e["state"] == "closed" for e in events))
     ap = argparse.ArgumentParser(description="Dispatch a task to T3 on itri-pc")
     ap.add_argument("project")
     ap.add_argument("title")
@@ -360,7 +622,7 @@ def main(argv=None):
         mode = "rotation"
 
     cfg = {"project": a.project, "title": a.title,
-           "message": open(a.message_file, encoding="utf-8").read(),
+           "message": Path(a.message_file).read_text(encoding="utf-8"),
            "branch": a.branch or a.branch_pos,
            "candidates": candidates,
            "timeout_sec": a.timeout_sec, "poll_sec": a.poll_sec}
@@ -372,32 +634,7 @@ def main(argv=None):
         print(json.dumps(plan, ensure_ascii=False))
         return 0
 
-    import uuid
-    run_id = uuid.uuid4().hex[:12]
-    remote_cfg = f"C:/Users/user/.omi/dispatch_cfg_{run_id}.json"
-    remote_helper = f"C:/Users/user/.omi/dispatch_rotate_{run_id}.py"
-    # remote helper reads its cfg path from argv[1]
-    helper = REMOTE.replace(
-        'cfg = json.load(open(r"C:\\Users\\user\\.omi\\dispatch_cfg.json", encoding="utf-8"))',
-        'cfg = json.load(open(sys.argv[1], encoding="utf-8"))')
-    with tempfile.TemporaryDirectory() as td:
-        cfg_path = os.path.join(td, "dispatch_cfg.json")
-        helper_path = os.path.join(td, "dispatch_rotate.py")
-        json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), ensure_ascii=False)
-        open(helper_path, "w", encoding="utf-8").write(helper)
-        scp(cfg_path, remote_cfg)
-        scp(helper_path, remote_helper)
-    out = ssh(f"python {remote_helper} {remote_cfg}", timeout=a.timeout_sec + 600)
-    result = None
-    for line in (out.stdout or "").splitlines():
-        if line.strip().startswith("{"):
-            result = json.loads(line)
-    if result is None:
-        print(json.dumps({"ok": False, "error": "no result",
-                          "stdout": (out.stdout or "")[-500:],
-                          "stderr": (out.stderr or "")[-500:]}, ensure_ascii=False))
-        return 1
-    record_quota(result.get("attempts", []))
+    result = submit(cfg)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result.get("ok") else 1
 
