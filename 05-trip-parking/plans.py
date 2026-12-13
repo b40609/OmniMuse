@@ -5,12 +5,14 @@ import re
 
 OBSERVED = "白線路肩・曾實停免費"
 INFERRED = "白線路肩・同段免費推估"
+AERIAL = "白線路肩・航照推估免費"
+OSM_LOT = "OSM 標示免費"
 TAICHUNG = "臺中市公有免費停車場"
 TAINAN_LOT = "臺南市公有免費停車場"
 ALL_DAY = "TDX・全天開放"
 STALL = "路側車格查核"
 UNMARKED = "無標線路側查核"
-CURB_SOURCES = (OBSERVED, INFERRED, "路側查核", STALL, UNMARKED)
+CURB_SOURCES = (OBSERVED, INFERRED, AERIAL, "路側查核", STALL, UNMARKED)
 # Lower grades require fewer on-site assumptions. No grade asserts legality.
 CLASSES = {
     "TDX": ("公有場", 0),
@@ -21,6 +23,8 @@ CLASSES = {
     "路側查核": ("白線路肩", 2),
     UNMARKED: ("無標線路側", 2),
     OBSERVED: ("白線路肩", 3),
+    OSM_LOT: ("地圖停車場", 3),
+    AERIAL: ("白線路肩", 5),
     INFERRED: ("白線路肩", 4),
 }
 STRATEGY = {
@@ -103,8 +107,12 @@ def classify(source):
     kind, grade = CLASSES[source]
     return {
         "kind": kind,
-        "risk": ("低", "低", "中", "中", "較高")[grade],
-        "fee": "附近實停推估免費"
+        "risk": ("低", "低", "中", "中", "較高", "高")[grade],
+        "fee": "航照推估免費"
+        if source == AERIAL
+        else "圖資標示免費"
+        if source == OSM_LOT
+        else "附近實停推估免費"
         if source == INFERRED
         else "曾實停免費"
         if source == OBSERVED

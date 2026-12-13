@@ -16,11 +16,11 @@
 
 | scenario | 預設時段（台灣時間） | 取捨 |
 |---|---|---|
-| outing 久停出遊 | 4 小時 | 公有場、查核車格、查核路肩或無標線路側、曾實停路肩、同段推估，依序優先。同級看步行時間。 |
+| outing 久停出遊 | 4 小時 | 公有場、查核車格、查核路肩或無標線路側、曾實停路肩或 OSM 明列免費的開放場、同段推估、獨立航照推估，依序優先。同級看步行時間。 |
 | quick 短停採買 | 20 分鐘 | 先看步行分鐘，同分鐘按久停順序。離車購物仍算停車。明列超過 30 分鐘時採久停。 |
 | overnight 過夜 | 到接下來的 08:00 | 只採 TDX 明列全天開放的免費公有場，依步行時間排序。until 明列跨日也用過夜。僅有免費清單、全天計費時段或過往路肩紀錄均不足。 |
 
-低風險指公有場或有效車格查核，中指查核路側或曾實停路肩，較高指附近實停與航照推估。這是現場還需核對多少事項的分級。車種、距離與法源見 [PARKING_LAW.md](PARKING_LAW.md)。可信路側資料可用 allowed_modes 限定 car、yellow，fee、maxstay、temporary_only 明示衝突就排除。黃牌的 Google Maps URL 沿用 driving 加 avoid=highways，這是[規劃偏好](https://developers.google.com/maps/documentation/urls/get-started#directions-action)，無法鎖定本機路線。
+低風險指公有場或有效車格查核，中指查核路側、曾實停路肩或 OSM 免費場，較高指附近實停與航照推估，高指僅有航照佐證的路肩。這是現場還需核對多少事項的分級。車種、距離與法源見 [PARKING_LAW.md](PARKING_LAW.md)。可信路側資料可用 allowed_modes 限定 car、yellow，fee、maxstay、temporary_only 明示衝突就排除。黃牌的 Google Maps URL 沿用 driving 加 avoid=highways，這是[規劃偏好](https://developers.google.com/maps/documentation/urls/get-started#directions-action)，無法鎖定本機路線。
 
 事件可傳 `{"text":"騎黃牌重機去南科考古館，沿途超商和加油","location":"22.997,120.212"}`，或用 mode=yellow、stops=["convenience","fuel"]。Windows 入口另支援 -Mode yellow -Scenario quick -Convenience -Fuel。
 
@@ -57,6 +57,13 @@ wsl.exe -d Ubuntu-24.04 --exec env OMI_PARKING_LOCAL=/mnt/c/osrm-tw/omi-parking-
 ```
 
 受信任資料目錄的 observations.json 接受實停回報陣列。type=white_edge、source=observed_free、reported 為日期，另需 name、road、point。實停紀錄需距同路名最近取樣 8 公尺內，日期不得在未來，至離開時須未滿 30 天。未註日期或過期的紀錄只供補查。
+
+## 跨縣市候選
+
+- 全台底圖的汽車停車場須同時明列 fee=no 和 access=yes 或 public。排除條件費率、繳費資訊、車種或時段限制、顧客專用及已知反證。無名場以方位與直線距離辨識，步行時間另走步行路網。場站圖資不代表即時狀況。
+- 路肩可以沒有正式車格或附近實停紀錄。map_notes.json 的 aerial_edges 保存逐點人工檢視資料。檢視未滿 30 天、白線外可辨認整車或估寬至少 2.3 公尺、國土測繪中心 PHOTO2 圖磚包含座標，才進入同版道路、同側 8 公尺樣點、禁停及路徑檢查。檢視日不等於拍攝日。航照無法確定產權、告示與現況，若整車無法停在白線外、出入口受阻，或有紅黃線、私人、禁停、繳費告示就跳過。兩種新來源均不供過夜。
+- 六福村以園區與入口的 OSM 識別碼配對，步行時間估到入口。福源路三點依人工判讀建立，未自動辨識全台航照。資料過期或不再對應路網時須重新查核，不補入未查核樣點。
+- 以 `python3 -B cross_check.py <資料目錄> <閘門套件>` 實跑兩處指定地點及八處跨縣市樣本。stdout 依序保留閘門原始 JSON，stderr 列出命中與估時。檢查座標、步行時間、依序導航、直達連結與現場免責說明，兩個指定地點及超過半數加測地點須足三。輸出留在私人目錄。
 
 ## 增量圖資
 

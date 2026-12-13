@@ -9,8 +9,40 @@
     }
   ],
   "entrances": {
-    "w238085860": "n6652347577"
+    "w238085860": "n6652347577",
+    "w135160989": "n14084943844"
   },
+  "aerial_edges": [
+    {
+      "road": "桃21",
+      "way": "382808009",
+      "side": "-1",
+      "reviewed": "2026-12-13",
+      "bays": [
+        {
+          "name": "桃21福源路北側樹蔭段",
+          "point": [24.826149, 121.1828309],
+          "marking": "white_edge",
+          "evidence": "vehicle_outside_edge",
+          "photo": "https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/20/449601/877258"
+        },
+        {
+          "name": "桃21福源路北側直線段",
+          "point": [24.8261198, 121.1842659],
+          "marking": "white_edge",
+          "evidence": "vehicle_outside_edge",
+          "photo": "https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/20/449601/877262"
+        },
+        {
+          "name": "桃21福源路北側巷口以西",
+          "point": [24.8260578, 121.1854447],
+          "marking": "white_edge",
+          "evidence": "vehicle_outside_edge",
+          "photo": "https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/20/449601/877266"
+        }
+      ]
+    }
+  ],
   "edges": [
     {
       "road": "雲212",

@@ -18,10 +18,12 @@ from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener
 
 from plans import (
+    AERIAL,
     ALL_DAY,
     CURB_SOURCES,
     INFERRED,
     OBSERVED,
+    OSM_LOT,
     SERVICES,
     STALL,
     STRATEGY,
@@ -97,7 +99,7 @@ def resolve(db, target):
         ).fetchall()
         if len(matches) > 32:
             return None
-        suffixes = ("世界主題樂園", "主題樂園", "遊樂區", "風景區")
+        suffixes = ("世界主題樂園", "主題遊樂園", "主題樂園", "遊樂區", "風景區")
         exact = [(y, x) for n, y, x in matches if n in [name + s for s in suffixes]]
         rows = exact or [(y, x) for n, y, x in matches if n.endswith(name)]
     if rows and all(meters(rows[0], p) <= 150 for p in rows):
@@ -772,35 +774,67 @@ def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until, mode="
             continue
         yield lead["name"], lead["point"], OBSERVED
         for section in sections:
-            if not recent(section["reviewed"], now, until):
-                continue
-            for bay in section["bays"]:
-                pos = point(bay["point"])
-                if (
-                    curb_ban(bay, mode)
-                    or bay.get("marking", "white_edge") != "white_edge"
-                    or not bay.get("photo")
-                    or not (
-                        bay.get("evidence") == "vehicle_outside_edge"
-                        or (
-                            bay.get("evidence") == "edge_width"
-                            and bay.get("width_m", 0) >= 2.3
-                        )
-                    )
-                ):
-                    continue
-                if not 60 <= meters(pos, lead["point"]) <= 350 or restricted(
-                    pos, hazards, conflicts
-                ):
-                    continue
-                sample = nearest_sample(sweep, lead["road"], pos)
-                if (
-                    sample
-                    and not sample.get("blocked")
-                    and sample["id"].startswith(way + "/")
-                    and sample["id"].endswith("/" + side)
-                ):
-                    yield bay["name"], pos, INFERRED
+            yield from aerial_bays(
+                section, sweep, hazards, conflicts, now, until, mode, lead
+            )
+
+
+def aerial_tile(bay):
+    """Match a PHOTO2 tile to the claimed point, without loading it at runtime."""
+    tile = re.fullmatch(
+        r"https://wmts\.nlsc\.gov\.tw/wmts/PHOTO2/default/GoogleMapsCompatible/(19|20)/(\d{1,7})/(\d{1,7})",
+        str(bay.get("photo")),
+    )
+    if not tile:
+        return False
+    zoom, row, col = map(int, tile.groups())
+    lat, lon = point(bay["point"])
+    scale = 2**zoom
+    y = math.asinh(math.tan(math.radians(lat))) / math.pi
+    return int((1 - y) * scale / 2) == row and int((lon + 180) * scale / 360) == col
+
+
+def aerial_bays(section, sweep, hazards, conflicts, now, until, mode, lead=None):
+    """Only individually reviewed bays qualify. An unreviewed sample is never a bay."""
+    way, side = section["way"], section["side"]
+    if any(
+        t.astimezone(TAIWAN).strftime("%m-%d") in section.get("avoid", [])
+        for t in (now, until)
+    ):
+        return
+    if not recent(section["reviewed"], now, until):
+        return
+    for bay in section["bays"]:
+        if not lead and (bay.get("marking") != "white_edge" or not aerial_tile(bay)):
+            continue
+        pos = point(bay["point"])
+        width = bay.get("width_m")
+        if (
+            curb_ban(bay, mode)
+            or (
+                "width_m" in bay
+                and (type(width) not in (int, float) or not 2.3 <= width < math.inf)
+            )
+            or bay.get("marking", "white_edge") != "white_edge"
+            or not bay.get("photo")
+            or not (
+                bay.get("evidence") == "vehicle_outside_edge"
+                or (bay.get("evidence") == "edge_width" and width is not None)
+            )
+        ):
+            continue
+        if lead and not 60 <= meters(pos, lead["point"]) <= 350:
+            continue
+        if restricted(pos, hazards, conflicts):
+            continue
+        sample = nearest_sample(sweep, section["road"], pos)
+        if (
+            sample
+            and not sample.get("blocked")
+            and sample["id"].startswith(way + "/")
+            and sample["id"].endswith("/" + side)
+        ):
+            yield bay["name"], pos, INFERRED if lead else AERIAL
 
 
 def arrival(local, center, entrances):
@@ -843,9 +877,17 @@ def render(label, dest, choices, origin, finish, leads=(), center=None, plan=Non
         lines.append(
             "黃牌可停小型車格，先看車種限制與場規。路邊順向靠邊，前輪或後輪外側距路緣不逾 30 公分（道安規則第 112 條）。Maps 會重算，已設避開高速公路，仍須核對禁行路段。"
         )
-    if any(c["source"] in (OBSERVED, INFERRED, "路側查核") for c in choices):
+    if any(c["source"] in (OBSERVED, INFERRED, AERIAL, "路側查核") for c in choices):
         lines.append(
             "路肩須整車停在白線外，確認無紅黃線、禁停牌、私人告示或費用。遇彎道、險坡、狹路警告標誌、槽化線、交通島或施工路段就跳過。"
+        )
+    if any(c["source"] == AERIAL for c in choices):
+        lines.append(
+            "航照僅見白線外有車，未實停，寬度、產權與告示待現場確認。勿擋住戶或店家出入口，整車放不下或需繳費就跳過。"
+        )
+    if any(c["source"] == OSM_LOT for c in choices):
+        lines.append(
+            "OpenStreetMap 標示開放且免費，未現勘。若有繳費、車種或時段限制就跳過。"
         )
     if any(c["source"] == INFERRED for c in choices):
         lines.append(
@@ -957,6 +999,61 @@ def hold(reason):
     return {"action": "hold", "reason": reason}
 
 
+def lot_conflict(name, tags, mode):
+    """An explicit restriction also vetoes nearby candidates from other feeds."""
+    return (
+        tags.get("access", "yes") not in ("yes", "public")
+        or tags.get("fee", "no") != "no"
+        or tags.get("motorcycle" if mode == "yellow" else "motorcar")
+        in ("no", "private", "customers")
+        or tags.get("opening_hours", "24/7") != "24/7"
+        or tags.get("maxstay")
+        or tags.get("overnight") == "no"
+        or any(k in tags for k in ("fee:conditional", "access:conditional", "charge"))
+        or BLOCK.search(name)
+    )
+
+
+def mapped_lot(name, tags, pos, dest, mode):
+    """Explicit OSM free public car parks only, subject to the common conflict filter."""
+    label = " ".join(
+        [name, *(tags.get(k, "") for k in ("name", "operator", "description", "note"))]
+    )
+    if (
+        mode != "car"
+        or tags.get("fee") != "no"
+        or tags.get("access") not in ("yes", "public")
+        or tags.get("parking", "surface") != "surface"
+        or any(
+            tags.get(k, "yes") not in ("yes", "public")
+            for k in ("vehicle", "motor_vehicle", "motorcar")
+        )
+        or any(
+            k.endswith(":conditional") or k.startswith(("charge", "fee:", "payment:"))
+            for k in tags
+        )
+        or any(k in tags for k in ("emergency", "parking:condition", "restriction"))
+        or lot_conflict(label, tags, mode)
+        or re.search(
+            r"[\x00-\x1f]|https?://|大客車|大型車|貨車|聯結車|無障礙|機車|自行車|巴士|遊覽車|限[定供]|顧客|繳費|每小時|元/|private|paid|customers|reserved",
+            label,
+            re.IGNORECASE,
+        )
+    ):
+        return None
+    if not name or name == "停車場":
+        operator = tags.get("operator", "")
+        if operator.endswith("停車場"):
+            return operator
+        east = (pos[1] - dest[1]) * math.cos(math.radians(dest[0]))
+        bearing = math.degrees(math.atan2(east, pos[0] - dest[0]))
+        direction = ("北", "東北", "東", "東南", "南", "西南", "西", "西北")[
+            round(bearing / 45) % 8
+        ]
+        return f"無名停車場（目的地{direction}方直線約{round(meters(pos, dest), -1):.0f}公尺）"
+    return name
+
+
 def handle(event, root, now=None, trusted=None):
     active, target = parse(event)
     if not active:
@@ -1015,18 +1112,10 @@ def handle(event, root, now=None, trusted=None):
         warnings.append("缺同版道路限制資料，路側暫不導航")
     lots = [(name, pos, tags) for name, kind, pos, _, tags in local if kind == "lot"]
     for name, pos, tags in lots:
-        if (
-            tags.get("access", "yes") not in ("yes", "public")
-            or tags.get("fee", "no") != "no"
-            or tags.get("motorcycle" if mode == "yellow" else "motorcar")
-            in ("no", "private", "customers")
-            or tags.get("opening_hours", "24/7") != "24/7"
-            or tags.get("maxstay")
-            or tags.get("overnight") == "no"
-            or any(k in tags for k in ("fee:conditional", "access:conditional"))
-            or BLOCK.search(name)
-        ):
+        if lot_conflict(name, tags, mode):
             conflicts.append(pos)
+        elif label := mapped_lot(name, tags, pos, dest, mode):
+            items.append((label, pos, OSM_LOT))
     if city == "Tainan" or (
         not city and 22.8 < dest[0] < 23.45 and 119.99 < dest[1] < 120.7
     ):
@@ -1103,6 +1192,18 @@ def handle(event, root, now=None, trusted=None):
             mode,
         )
     )
+    if screened:
+        shoulder_hazards.extend(
+            ("restriction", lead["point"])
+            for lead in leads
+            if lead["status"] == "conflict"
+        )
+        for section in notes.get("aerial_edges", []):
+            items.extend(
+                aerial_bays(
+                    section, sweep, shoulder_hazards, conflicts, now, until, mode
+                )
+            )
     items = [
         i
         for i in items
@@ -1134,6 +1235,8 @@ def handle(event, root, now=None, trusted=None):
     ][:3]
     if any(c["source"] == INFERRED for c in choices):
         warnings.append("同段路肩免費依附近實停推估，告示待確認")
+    if any(c["source"] == AERIAL for c in choices):
+        warnings.append("航照推估，未實停，白線外淨寬、私人告示及費用待現場確認")
     label = target if isinstance(target, str) else coord(dest)
     if len(choices) < 3:
         warnings.append("可靠候選或可驗證路徑不足三處，需補查")
