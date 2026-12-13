@@ -1,0 +1,288 @@
+import datetime as dt
+import subprocess
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+import omi_gate
+import parking
+from omi_gate import SAFE, check, dispatch, intercept
+from parking import TAIWAN, coord, parse, rank, read_tdx, tainan, verified_curbs
+
+NOW = dt.datetime(2026, 12, 13, 12, tzinfo=TAIWAN)
+P = (23.01, 120.2)
+EVENT = {"text": "開車去測試館", "location": {"latitude": 23, "longitude": 120.21}}
+ROW = {
+    "停車場型態": "公有免費停車場",
+    "停車場名稱": "甲",
+    "一般小型車數量": "3",
+    "備註欄": None,
+    "收費時間": None,
+    "收費費率": None,
+    "即時車位": "-1",
+    "經緯度": "23.01，120.2",
+}
+
+
+def valid():
+    return {
+        "action": "replace",
+        "warnings": [],
+        "complete": True,
+        "reply": "收費停車場",
+        "audit": {
+            "destination": [23.01, 120.202],
+            "finish": [23.2, 120.2],
+            "origin": [23, 120.21],
+        },
+        "choices": [
+            {
+                "source": "TDX",
+                "name": str(i),
+                "minutes": i + 1,
+                "point": [23.01 + i * 0.001, 120.2],
+            }
+            for i in range(3)
+        ],
+    }
+
+
+class GateTests(unittest.TestCase):
+    def test_tdx_city_does_not_use_start_city(self):
+        initial = valid()
+        initial["audit"]["city"] = "YunlinCounty"
+        with (
+            patch.object(omi_gate, "remote", side_effect=[initial, valid()]) as remote,
+            patch.object(
+                omi_gate, "city_snapshot", return_value={"CarParks": []}
+            ) as live,
+            patch.object(
+                omi_gate.Path, "home", return_value=omi_gate.Path("unpopulated-sandbox")
+            ),
+        ):
+            self.assertTrue(intercept(dict(EVENT, city="Taipei"))["complete"])
+            live.assert_called_once_with("YunlinCounty")
+            self.assertEqual(remote.call_count, 2)
+
+    def test_trigger(self):
+        for text in (
+            "開車去劍湖山",
+            "劍湖山，開車出發",
+            "自駕前往劍湖山",
+            "開車，劍湖山",
+            "開去劍湖山",
+        ):
+            self.assertEqual(parse({"text": text}), (True, "劍湖山"))
+        self.assertEqual(parse({"destination": "甲", "mode": "driving"}), (True, "甲"))
+
+    def test_non_car(self):
+        never = Mock(side_effect=AssertionError)
+        for text in ("改騎重機去乙", "今天不開車去乙", "午餐"):
+            self.assertEqual(
+                dispatch({"text": text}, lambda _: "原回覆", never), "原回覆"
+            )
+        never.assert_not_called()
+
+    def test_fail_closed(self):
+        for backend in (
+            Mock(side_effect=subprocess.TimeoutExpired("ssh", 1)),
+            lambda _: {"action": "pass"},
+            lambda _: {"action": "hold"},
+            lambda _: {},
+        ):
+            self.assertEqual(
+                dispatch(EVENT, Mock(side_effect=AssertionError), backend), SAFE
+            )
+        self.assertEqual(intercept({"text": "我要開車"})["action"], "hold")
+
+    def test_message_position_and_no_injected_evidence(self):
+        backend = Mock(return_value=valid())
+        answer = dispatch(
+            dict(EVENT, tdx=[{}], data={"curbs": [{}]}),
+            Mock(side_effect=AssertionError),
+            backend,
+        )
+        self.assertNotIn("收費", answer)
+        backend.assert_called_once_with(
+            {"mode": "car", "destination": "測試館", "location": EVENT["location"]}
+        )
+
+    def test_order_and_direct(self):
+        result = valid()
+        reply = check(result, "測試館")
+        first, last = [
+            parse_qs(urlsplit(l.split()[-1]).query)
+            for l in reply.splitlines()
+            if "https://" in l
+        ]
+        self.assertEqual(
+            first["waypoints"][0].split("|"),
+            [coord(c["point"]) for c in result["choices"]],
+        )
+        self.assertEqual(first["origin"], ["23.000000,120.210000"])
+        self.assertEqual(last["destination"], ["23.200000,120.200000"])
+        self.assertNotIn("origin", last)
+        self.assertNotIn("waypoints", last)
+
+    def test_bad_output(self):
+        for key, value in (
+            ("source", "街景"),
+            ("minutes", 0),
+            ("name", "私人用地"),
+            ("name", "付費"),
+            ("name", "https://example.com"),
+            ("point", [23.011, 120.2]),
+        ):
+            r = valid()
+            r["choices"][0][key] = value
+            with self.assertRaises(ValueError):
+                check(r, "甲")
+
+    def test_incomplete(self):
+        for n in range(3):
+            r = valid()
+            r["choices"] = r["choices"][:n]
+            self.assertRaises(ValueError, check, r, "甲")
+            r["complete"] = False
+            answer = check(r, "甲")
+            self.assertEqual(answer.count("步行約"), n)
+            self.assertNotIn("沒有合法", answer)
+            self.assertEqual(answer.count("https://"), 2 if n else 0)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_city_conflict(self):
+        raw = {
+            "paid": [{"經緯度": "23.01，120.2"}],
+            "private": [{"lnglat": "23.02，120.2"}],
+            "available": [
+                {
+                    "lnglat": "23.03,120.2",
+                    "chargeFee": None,
+                    "car": 0,
+                    "update_time": "2026-12-13 11:58:00",
+                }
+            ],
+        }
+        points = list(
+            parking.city_conflicts(
+                {k: {"success": True, "data": v} for k, v in raw.items()}, NOW
+            )
+        )
+        self.assertIn((23.096305, 120.284649), points)
+        for i in [23.01, 23.02, 23.03]:
+            self.assertIn((i, 120.2), points)
+
+    def test_polygon(self):
+        square = [(120, 22), (120, 23), (121, 23), (121, 22), (120, 22)]
+        self.assertTrue(parking.in_ring((22.5, 120.5), square))
+        self.assertFalse(parking.in_ring((21.5, 120.5), square))
+
+    def test_city(self):
+        def extract(*rows):
+            return list(tainan({"success": True, "data": rows}))
+
+        self.assertEqual(len(extract(ROW)), 1)
+        self.assertEqual(extract(ROW, dict(ROW, 停車場名稱="乙")), [])
+        for key, value in (
+            ("停車場型態", "民營"),
+            ("一般小型車數量", "0"),
+            ("收費時間", "晚上"),
+            ("收費費率", "30"),
+            ("即時車位", "0"),
+            ("備註欄", "員工專用"),
+            ("備註欄", "消費折抵"),
+        ):
+            self.assertEqual(extract({**ROW, key: value}), [])
+
+    def test_tdx(self):
+        row = {
+            "CarParkPosition": {"PositionLat": 23, "PositionLon": 120},
+            "CarParkName": {"Zh_tw": "甲"},
+            "Description": "公有全天小型車停車場",
+            "FareDescription": "免費",
+        }
+
+        def read(changes, age=0):
+            return next(
+                iter(
+                    read_tdx(
+                        {
+                            "UpdateTime": (NOW - dt.timedelta(hours=age)).isoformat(),
+                            "CarParks": [{**row, **changes}],
+                        },
+                        NOW,
+                    )
+                )
+            )[2]
+
+        self.assertEqual(read({}), "TDX")
+        for change in (
+            {"FareDescription": None},
+            {"ChargeTypes": [1, 4]},
+            {"SpecialOfferDescription": "限員工"},
+            {"FareDescription": "前30分鐘免費"},
+            {"VehicleRestriction": "小型車"},
+            {"Description": "私人全天小型車停車場"},
+            {"FareDescription": "每小時20元"},
+        ):
+            self.assertEqual(read(change), "conflict")
+        with self.assertRaises(ValueError):
+            read({}, 25)
+
+    def test_shoulder_without_painted_stalls(self):
+        flags = [
+            "public_road",
+            "edge_not_lane",
+            "width_ok",
+            "no_sign_or_marking_ban",
+            "clear_access",
+            "outside_junction_and_stop",
+            "clear_fire_access",
+            "no_crossing_or_sidewalk",
+            "no_obstruction",
+            "free_all_day",
+            "no_special_restriction",
+            "no_temporary_control",
+            "legal_direction",
+        ]
+        row = dict.fromkeys(flags, True)
+        row.update(
+            point=P,
+            road="甲路",
+            sample_id="22/1/0/-1",
+            side="南",
+            source="field_audit",
+            reference="查核單1",
+            checked=NOW.isoformat(),
+            expires=(NOW + dt.timedelta(hours=5)).isoformat(),
+        )
+
+        def accept(changes, hazards=()):
+            return list(
+                verified_curbs(
+                    [{**row, **changes}], NOW, hazards, NOW + dt.timedelta(hours=4)
+                )
+            )
+
+        self.assertEqual(len(accept({})), 1)
+        for flag in flags:
+            self.assertFalse(accept({flag: False}))
+        self.assertFalse(accept({"source": "streetview"}))
+        self.assertFalse(accept({"expires": (NOW + dt.timedelta(hours=3)).isoformat()}))
+        for kind in ("stop", "gate", "hydrant"):
+            self.assertFalse(accept({}, [(kind, P)]))
+
+    def test_route_missing_or_duplicate(self):
+        items = [("甲", P, "TDX"), ("乙", (23.01001, 120.2), "TDX")]
+        self.assertEqual(rank(items, P, None, lambda *_: None), [])
+        self.assertEqual(
+            rank(items, P, None, lambda a, b, m, *_: 61 if m == "foot" else None), []
+        )
+        ranked = rank(items, P, None, lambda *_: 61)
+        self.assertEqual(len(ranked), 1)
+        self.assertEqual(ranked[0]["minutes"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

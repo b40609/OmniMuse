@@ -1,0 +1,566 @@
+"""Omi trip handler. Only a 'replace' reply may leave the parking branch."""
+
+import datetime as dt
+import itertools
+import json
+import math
+import re
+import sqlite3
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import urlencode
+from urllib.request import ProxyHandler, build_opener
+
+TAIWAN = dt.timezone(dt.timedelta(hours=8))
+TAINAN = (
+    "https://soa.tainan.gov.tw/Api/Service/Get/d7349de7-2260-436f-afcb-6699373f0460"
+)
+LOCAL = build_opener(ProxyHandler({}))
+EMPTY = (None, "", "null")
+BLOCK = re.compile(
+    "暫停|封閉|管制|施工|停止|預約|限用|專用|洽公|員工|私有|私人|月租|機車專|消費|折抵|收費|付費|計時|計次|限時"
+)
+FREE = {"免費", "免費停車", "免收費", "全天免費", "全日免費", "24小時免費"}
+
+
+def point(pair):
+    if isinstance(pair, dict):
+        pair = (pair["latitude"], pair["longitude"])
+    lat, lon = map(float, pair)
+    if not (20 <= lat <= 27 and 117 <= lon <= 123):
+        raise ValueError("座標超出台灣服務範圍")
+    return lat, lon
+
+
+def coord(p):
+    return f"{p[0]:.6f},{p[1]:.6f}"
+
+
+def meters(a, b):
+    return math.hypot(
+        (a[0] - b[0]) * 111195, (a[1] - b[1]) * 111195 * math.cos(math.radians(a[0]))
+    )
+
+
+def stamp(value):
+    parsed = dt.datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("缺少時區")
+    return parsed
+
+
+def resolve(db, target):
+    if not isinstance(target, str):
+        return point(target)
+    name = target.strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?[,，]\s*\d+(?:\.\d+)?", name):
+        return point(re.split("[,，]", name))
+    if len(name) < 2:
+        return None
+    rows = db.execute(
+        "SELECT lat,lon FROM poi WHERE name=? AND kind IN ('place','gate')", (name,)
+    ).fetchall()
+    if not rows and ("臺" in name or "台" in name):
+        name = name.translate(str.maketrans("臺台", "台臺"))
+        rows = db.execute(
+            "SELECT lat,lon FROM poi WHERE name=? AND kind IN ('place','gate')", (name,)
+        ).fetchall()
+    if not rows and len(name) >= 3:
+        matches = db.execute(
+            """SELECT name,lat,lon FROM poi WHERE kind='place'
+            AND instr(name,?) AND length(name)<=length(?)+12 ORDER BY ref DESC LIMIT 33""",
+            (name, name),
+        ).fetchall()
+        if len(matches) > 32:
+            return None
+        suffixes = ("世界主題樂園", "主題樂園", "遊樂區", "風景區")
+        exact = [(y, x) for n, y, x in matches if n in [name + s for s in suffixes]]
+        rows = exact or [(y, x) for n, y, x in matches if n.endswith(name)]
+    if rows and all(meters(rows[0], p) <= 150 for p in rows):
+        return point(rows[0])
+    return None
+
+
+def in_ring(p, ring):
+    y, x = p
+    inside = False
+    for (a, b), (c, d) in itertools.pairwise(ring):
+        if (b > y) != (d > y) and x < (c - a) * (y - b) / (d - b) + a:
+            inside = not inside
+    return inside
+
+
+def county(root, dest):
+    path = root / "counties.json"
+    if not path.exists():
+        return None
+    for name, polygons in json.loads(path.read_bytes()).items():
+        if any(
+            in_ring(dest, polygon[0])
+            and not any(in_ring(dest, hole) for hole in polygon[1:])
+            for polygon in polygons
+        ):
+            return name
+    return None
+
+
+def nearby(db, p, radius):
+    y, x = p
+    dy, dx = radius / 110000, radius / 98000
+    sql = "SELECT name,kind,lat,lon,ref,tags FROM poi WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?"
+    return [
+        (name, kind, (lat, lon), ref, json.loads(tags))
+        for name, kind, lat, lon, ref, tags in db.execute(
+            sql, (y - dy, y + dy, x - dx, x + dx)
+        )
+        if meters(p, (lat, lon)) <= radius
+    ]
+
+
+def curbs(db, dest, radius=600):
+    """Coverage list, not parking rights. Sample both sides at <=20 m spacing."""
+    y, x = dest
+    dy, dx = radius / 110000, radius / 98000
+    sql = """SELECT ref,name,geometry FROM road JOIN bounds USING(ref)
+        WHERE south<=? AND north>=? AND west<=? AND east>=? ORDER BY ref"""
+    for ref, name, geometry in db.execute(sql, (y + dy, y - dy, x + dx, x - dx)):
+        pts = json.loads(geometry)
+        for i, (a, b) in enumerate(itertools.pairwise(pts)):
+            length = meters(a, b)
+            if length < 0.1 or meters(dest, a) > radius + length + 6:
+                continue
+            n = math.ceil(length / 20)
+            scale = 111195 * math.cos(math.radians(a[0]))
+            north, east = (b[0] - a[0]) * 111195, (b[1] - a[1]) * scale
+            for j in range(n):
+                t = (j + 0.5) / n
+                for side in (1, -1):
+                    p = (
+                        a[0] + (north * t + side * east * 5 / length) / 111195,
+                        a[1] + (east * t - side * north * 5 / length) / scale,
+                    )
+                    if meters(p, dest) <= radius:
+                        yield {
+                            "id": f"{ref}/{i}/{j}/{side}",
+                            "road": name,
+                            "point": point(p),
+                            "status": "unverified",
+                        }
+
+
+def tainan(data):
+    if data.get("success") is not True:
+        raise ValueError("臺南資料失敗")
+    counts = Counter(str(r.get("經緯度")) for r in data["data"])
+    for row in data["data"]:
+        try:
+            if (
+                counts[str(row["經緯度"])] != 1
+                or row["停車場型態"] != "公有免費停車場"
+                or int(row["一般小型車數量"]) <= 0
+                or row["收費時間"] not in EMPTY
+                or row["收費費率"] not in EMPTY
+                or BLOCK.search(row["停車場名稱"] + str(row["備註欄"]))
+                or re.search("慢充|快充|充電專用", row["停車場名稱"])
+                or re.search(r"https?://|[\n\r]", row["停車場名稱"])
+                or str(row["即時車位"]) == "0"
+            ):
+                continue
+            p = point(re.split("[,，]", row["經緯度"]))
+            if 22.8 < p[0] < 23.45 and 119.99 < p[1] < 120.7:
+                yield row["停車場名稱"], p, "臺南市公有免費停車場"
+        except (KeyError, ValueError, TypeError):
+            continue
+
+
+CITY_FEEDS = {
+    "tn": TAINAN,
+    "paid": "https://soa.tainan.gov.tw/Api/Service/Get/24b8d897-7971-45f9-8489-b4918ee41ed7",
+    "private": "https://soa.tainan.gov.tw/Api/Service/Get/3d9abc60-8192-4e8a-9c75-3d14ec979ddf",
+    "available": "https://soa.tainan.gov.tw/Api/Service/Get/91073f40-d251-42cc-9f4c-88e8937c9911",
+}
+
+
+def refresh_tainan(root, now, kind):
+    path = root / (kind + ".json")
+    ttl = 180 if kind == "available" else 3600
+    if not path.exists() or not 0 <= now.timestamp() - path.stat().st_mtime < ttl:
+        data = subprocess.check_output(
+            ["curl", "-q", "-fsS", "--max-time", "8", CITY_FEEDS[kind]],
+            timeout=10,
+            stderr=subprocess.DEVNULL,
+        )
+        payload = json.loads(data)
+        if payload.get("success") is not True or not payload["data"]:
+            raise ValueError("臺南資料空白")
+        with NamedTemporaryFile(dir=root, delete=False) as out:
+            out.write(data)
+        Path(out.name).replace(path)
+    return json.loads(path.read_bytes())
+
+
+def city_conflicts(feeds, now):
+    # Operator's fee schedule conflicts with the city's free list (see README).
+    yield (23.096305, 120.284649)
+    for kind in ("paid", "private", "available"):
+        if feeds[kind]["success"] is not True or not feeds[kind]["data"]:
+            raise ValueError("缺少臺南對照資料")
+        for row in feeds[kind]["data"]:
+            if kind == "available" and row["chargeFee"] in EMPTY:
+                if str(row["car"]) != "0":
+                    continue
+                updated = dt.datetime.fromisoformat(row["update_time"]).replace(
+                    tzinfo=TAIWAN
+                )
+                if not 0 <= (now - updated).total_seconds() <= 900:
+                    continue
+            raw = row["經緯度"] if kind == "paid" else row["lnglat"]
+            try:
+                yield point(re.split("[,，]", raw))
+            except ValueError:
+                continue
+
+
+def read_tdx(payload, now):
+    """Trusted local TDX city CarPark snapshot. Reject unknown and conditional rates."""
+    age = (now - stamp(payload["UpdateTime"])).total_seconds()
+    if not 0 <= age <= 86400:
+        raise ValueError("TDX 時效")
+    for row in payload["CarParks"]:
+        pos = row.get("CarParkPosition") or row.get("Position")
+        if not pos:
+            continue
+        p = point([pos["PositionLat"], pos["PositionLon"]])
+        name = row["CarParkName"]["Zh_tw"]
+        text = str(row.get("FareDescription", "")).strip().rstrip("。")
+        desc = str(row.get("Description", ""))
+        if (
+            text in FREE
+            and row.get("ChargeTypes") in (None, [], [4], 4)
+            and row.get("ChargeType") in (None, 4)
+            and not BLOCK.search(name + desc)
+            and not re.search(r"https?://|[\n\r]", name)
+            and not re.search(
+                "僅|限停|不得|假日|平日|分鐘|每小時|元|不開放|非公有|私人|顧客|限於|夜間|除外|暫停",
+                desc,
+            )
+            and not any(
+                row.get(k) not in EMPTY
+                for k in (
+                    "FareRemark",
+                    "VehicleRestriction",
+                    "SpecialOffer",
+                    "SpecialOfferDescription",
+                    "VehicleRestrictionDescription",
+                    "Restriction",
+                    "ServiceTime",
+                    "ServiceTimes",
+                )
+            )
+            and re.search("小型車|小客車|汽車", desc)
+            and re.search("24小時|全天|全日", desc)
+            and re.search("公有|公共停車場", name + desc)
+        ):
+            yield name, p, "TDX"
+        else:
+            yield name, p, "conflict"
+
+
+def verified_curbs(records, now, hazards, until):
+    checks = {
+        "public_road",
+        "edge_not_lane",
+        "width_ok",
+        "no_sign_or_marking_ban",
+        "clear_access",
+        "outside_junction_and_stop",
+        "clear_fire_access",
+        "no_crossing_or_sidewalk",
+        "no_obstruction",
+        "free_all_day",
+        "no_special_restriction",
+        "no_temporary_control",
+        "legal_direction",
+    }
+    for row in records:
+        p = point(row["point"])
+        if (
+            row.get("source") not in {"authority", "field_audit"}
+            or not row.get("reference")
+            or not row.get("side")
+            or not all(row.get(k) is True for k in checks)
+            or not 0 <= (now - stamp(row["checked"])).total_seconds() <= 86400
+            or not until
+            < stamp(row["expires"])
+            <= stamp(row["checked"]) + dt.timedelta(days=1)
+        ):
+            continue
+        if any(
+            meters(p, pos) <= (15 if kind == "stop" else 10) for kind, pos in hazards
+        ):
+            continue
+        if not re.search(
+            r"https?://|[\n\r]|私人|禁停|付費|收費", row["road"] + row["side"]
+        ):
+            yield (
+                row["road"] + row["side"],
+                p,
+                "路側查核",
+                row["sample_id"],
+                row["road"],
+            )
+
+
+def route(a, b, mode, end_radius=60):
+    port, profile = (5127, "foot") if mode == "foot" else (5128, "driving")
+    path = f"{coord(a[::-1])};{coord(b[::-1])}"
+    url = f"http://127.0.0.1:{port}/route/v1/{profile}/{path}?overview=false&radiuses=60;{end_radius}"
+    try:
+        with LOCAL.open(url, timeout=2) as res:
+            reply = json.load(res)
+        if reply["code"] != "Ok":
+            return None
+        leg = reply["routes"][0]
+        gap = sum(w["distance"] for w in reply["waypoints"])
+        if leg["distance"] + gap < meters(a, b) * 0.93:
+            return None
+        return leg["duration"] + gap / 1.2
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+
+
+def rank(items, dest, origin, routing=route):
+    walking = []
+    for name, pos, source in sorted(items, key=lambda item: meters(dest, item[1])):
+        if meters(pos, dest) > 1800:
+            break
+        secs = routing(pos, dest, "foot", 100)
+        if secs is not None and secs <= 1500:
+            walking.append((max(1, math.ceil(secs / 60)), name, pos, source))
+    chosen = []
+    start = origin
+    for minutes, name, pos, source in sorted(walking):
+        if any(meters(pos, c["point"]) < 60 or c["name"] == name for c in chosen):
+            continue
+        if start and routing(start, pos, "car") is None:
+            continue
+        if routing(pos, dest, "car", 100) is None:
+            continue
+        chosen.append(
+            {"minutes": minutes, "name": name, "point": pos, "source": source}
+        )
+        start = pos
+        if len(chosen) == 3:
+            break
+    return chosen
+
+
+def directions(dest, choices=(), origin=None):
+    args = {"api": 1, "travelmode": "driving", "destination": coord(dest)}
+    if choices:
+        args["waypoints"] = "|".join(coord(c["point"]) for c in choices)
+        if origin:
+            args["origin"] = coord(origin)
+    return "https://www.google.com/maps/dir/?" + urlencode(args)
+
+
+def render(label, dest, choices, origin, finish):
+    lines = [f"開車去{label}｜免費停車" + ("，依序找位，有位就停。" if choices else "")]
+    for i, item in enumerate(choices, 1):
+        lines.append(
+            f"{i}. {item['name']}（{item['source']}） {coord(item['point'])}，步行約 {item['minutes']} 分"
+        )
+    if len(choices) < 3:
+        lines.append(f"目前證據足夠的有 {len(choices)} 處，其他路側位置尚待查核。")
+    if choices:
+        lines.append("依序找位 " + directions(dest, choices, origin))
+        lines.append("停留後直達終點 " + directions(finish))
+    lines.append(
+        "步行估至地圖定位點，空位與臨時管制未確認，以現場標誌為準。路網 © OpenStreetMap contributors (ODbL)"
+    )
+    return "\n".join(lines)
+
+
+def parse(event):
+    text = event.get("text", "")
+    mode = event.get("mode")
+    if mode and mode not in {"car", "driving", "汽車", "開車", "drive"}:
+        return False, None
+    if not mode and (
+        not re.search(
+            "開車|自駕|開汽車|開小客車|找車位|汽車停車|免費停車|開愛車|開著車|開轎車|開過去|開去",
+            text,
+        )
+        or re.search("不開車|沒開車|不自駕|改騎|改搭|黃牌|重機", text)
+    ):
+        return False, None
+    dest = event.get("destination")
+    if not dest:
+        match = re.search(
+            r"(?:去|往|到|目的地[是為：: ]*|前進)\s*([^，。！？\n]+)", text
+        )
+        if match:
+            dest = re.split(
+                r"開車出發|出發|找停車|停車|[，！。？]|附近有|怎麼走|[ ,]+(?:我|現在)?開車",
+                match[1],
+            )[0].strip()
+        elif re.search(r"[，, ]+(?:我|現在|今天|明天)?(?:開車|自駕)", text):
+            dest = re.split(r"[，, ]+", text)[0]
+        elif re.search(r"^(?:我要|我|現在)?(?:開車|自駕)[，,：: ]+", text):
+            dest = re.split(r"[，,：: ]+", text)[1]
+    return True, dest
+
+
+def hold(reason):
+    return {"action": "hold", "reason": reason}
+
+
+def handle(event, root, now=None, trusted=None):
+    active, target = parse(event)
+    if not active:
+        return {"action": "pass"}
+    if not target:
+        return hold("目的地尚未解析")
+    now = now or dt.datetime.now(TAIWAN)
+    trusted = trusted or {}
+    until = stamp(event["until"]) if event.get("until") else now + dt.timedelta(hours=4)
+    if until <= now or until > now + dt.timedelta(hours=24):
+        return hold("請在出發前重新查核時效")
+    db = sqlite3.connect((root / "tw.db").resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        if (
+            not 0
+            <= (now - stamp(db.execute("SELECT stamp FROM meta").fetchone()[0])).days
+            <= 30
+        ):
+            return hold("路網過期")
+        dest = resolve(db, target)
+        finish = resolve(db, event["finish"]) if event.get("finish") else dest
+        if not dest or not finish:
+            return hold("地點同名或缺少座標")
+        origin = event.get("location") or event.get("origin")
+        origin = resolve(db, origin) if origin else None
+        local = nearby(db, dest, 1850)
+        sweep = list(curbs(db, dest))
+    finally:
+        db.close()
+    items, warnings, conflicts = [], [], []
+    city = county(root, dest)
+    hazards = [
+        (kind, pos)
+        for _, kind, pos, _, _ in local
+        if kind in ("stop", "gate", "hydrant")
+    ]
+    lots = [(name, pos, tags) for name, kind, pos, _, tags in local if kind == "lot"]
+    for name, pos, tags in lots:
+        if (
+            tags.get("access", "yes") not in ("yes", "public")
+            or tags.get("fee", "no") != "no"
+            or any(k in tags for k in ("fee:conditional", "access:conditional"))
+            or BLOCK.search(name)
+        ):
+            conflicts.append(pos)
+    if city == "Tainan" or (
+        not city and 22.8 < dest[0] < 23.45 and 119.99 < dest[1] < 120.7
+    ):
+        try:
+            feeds = {k: refresh_tainan(root, now, k) for k in CITY_FEEDS}
+            conflicts.extend(city_conflicts(feeds, now))
+            items.extend(tainan(feeds["tn"]))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            warnings.append("臺南來源失效")
+    feeds = list(root.glob("tdx-*.json"))
+    snapshots = trusted.get("tdx", [])
+    if not feeds and not snapshots:
+        warnings.append("未取得 TDX 快照")
+    for path in feeds + snapshots:
+        try:
+            payload = json.loads(path.read_bytes()) if isinstance(path, Path) else path
+            for name, pos, source in list(read_tdx(payload, now)):
+                if source == "conflict":
+                    conflicts.append(pos)
+                else:
+                    items.append((name, pos, source))
+        except (KeyError, ValueError, OSError, TypeError):
+            warnings.append("TDX 缺欄或過期")
+    for path in list(root.glob("stops-*.json")) + trusted.get("stops", []):
+        for stop in json.loads(path.read_bytes()) if isinstance(path, Path) else path:
+            pos = stop["StopPosition"]
+            hazards.append(("stop", point([pos["PositionLat"], pos["PositionLon"]])))
+    audit = root / "curbs.json"
+    records = (json.loads(audit.read_bytes()) if audit.exists() else []) + trusted.get(
+        "curbs", []
+    )
+    if records:
+        active = list(verified_curbs(records, now, hazards, until))
+        # Keep one alternative per physical stretch and require a matching scanned side.
+        for name, pos, source, sample, road in active:
+            if any(
+                s["id"] == sample and s["road"] == road and meters(s["point"], pos) <= 5
+                for s in sweep
+            ):
+                items.append((name, pos, source))
+    items = [
+        i
+        for i in items
+        if meters(i[1], dest) <= 1800
+        and not any(meters(i[1], p) <= 35 for p in conflicts)
+    ]
+    choices = rank(items, dest, origin)
+    label = target if isinstance(target, str) else coord(dest)
+    if len(choices) < 3:
+        warnings.append("可靠候選或可驗證路徑不足三處，需補查")
+    return {
+        "action": "replace",
+        "complete": len(choices) == 3,
+        "choices": choices,
+        "reply": render(label, dest, choices, origin, finish),
+        "warnings": warnings,
+        "audit": {
+            "destination": dest,
+            "city": city,
+            "origin": origin,
+            "finish": finish,
+            "stops": sum(k == "stop" for k, _ in hazards),
+            "lots": len(lots),
+            "samples": len(sweep),
+            "sides": len(
+                {(s["id"].split("/")[0], s["id"].split("/")[-1]) for s in sweep}
+            ),
+        },
+        "review": sweep,
+    }
+
+
+def main():
+    sys.stdin.reconfigure(encoding="utf-8-sig")
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        payload = json.load(sys.stdin)
+        if "--bridge" in sys.argv:
+            result = handle(
+                payload["event"], Path(sys.argv[1]), trusted=payload["data"]
+            )
+        else:
+            result = handle(payload, Path(sys.argv[1]))
+        if "--audit" not in sys.argv:
+            result.pop("review", None)
+    except (
+        IndexError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        OSError,
+        sqlite3.Error,
+    ) as error:
+        result = hold(type(error).__name__)
+    print(json.dumps(result, ensure_ascii=False))
+    return 2 if result["action"] == "hold" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

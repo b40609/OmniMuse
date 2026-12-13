@@ -1,21 +1,28 @@
-# 05-trip-parking：行程/免費停車/重機路權（詳細版）
+# 開車出發前的免費停車查核
 
-## 這是什麼
-把「排行程、找免費停車」這個最煩的日常任務流程化。`方法.md` 是完整方法庫，
-agent 排行程前先讀它，照流程交付，不用用戶每次重講偏好。
+建議由 Omi 收訊端先判定開車意圖，使用官方費率、道路兩側清單及汽車與步行路網產生第一則回覆。街景只用於補查。現有倉庫是技能包，沒有 Muse 收訊服務原始碼。**這一版已實跑執行機和本機轉接器，尚未驗證 Muse 收訊端。**
 
-## 方法重點（全文見 方法.md）
-- 免費停車是硬要求：免費格/免費場/消費折抵/空地優先，絕不為了方便改推付費場
-- 街景掃描目的地周邊找空地與可停處，交叉即時車位資料（TDX）
-- 交付格式：第一則回覆就給前 3 免費備案（優先序＋步行時間）＋一條含三個依序停靠點的 Google Maps 連結＋一條直達連結
-- 黃牌重機（250–550cc）路權：視同小客車，快速道路可走、國道全禁（除國道3甲），
-  例外路段（台76八卦山隧道、台74大里二–霧峰等）逐條列在方法檔；Google Maps 機車模式不分牌色，合法性要自己算
-- 沿途停靠點（超商/加油站）只選順路的，標明多花幾分鐘
+## 接入 Omi
 
-## TDX 即時車位
-交通部 TDX 平台有全台停車場/路邊格即時剩餘。需自己註冊拿 Client Id/Secret，
-金鑰放本機設定檔（權限鎖定），不進聊天不進 repo。
-註冊坑：密碼 12~30 字、大小寫＋數字＋符號四類，送出前先驗證，否則帳號可能表面成功實際沒建。
+- 將本目錄部署到 Muse 的 `~/workspace/custom-skills/omi-trip-parking/`，使用 Python 3.11 以上。沿用 `~/workspace/pc-link/t3_ssh.py` 的 SSH 設定，由 Muse 連到 Windows。目的地、位置和公開資料只走 stdin。不要把帳密或使用者輸入放進命令。
+- 在**原始訊息進來、模型或串流開始前**同步執行 `omi_gate.dispatch(event, normal_reply)`，直接交付其回傳文字。非 Python 主控可用 `python3 -B omi_gate.py` 接單一 JSON，只有 `action=pass` 可啟動原模型。遇到 `replace`、`hold`、逾時、非 JSON 或程式失敗，禁止一般回覆覆蓋結果。若平台只接受技能，必須另接可控制送出的上游，僅放 SKILL.md 或改 AGENTS.md 無強制力。
+- 事件範例 `{"mode":"car","destination":"南科考古館","location":{"latitude":23.11,"longitude":120.28},"finish":"北港朝天宮"}`。支援 `text` 的常見說法，跨訊息的行程由主控保留結構化 mode、destination。黃牌重機沿用原行程規則。未傳定位時讓 Maps 用裝置現位。finish 是停留後的下一站，缺省沿用目的地。until 為含時區的預計離開時間，省略時路肩查核需涵蓋往後 4 小時，超過 24 小時的行程要在出發前重查。
+- 回覆產生器從結構化資料重建文字，檢查名稱、來源、順序、距離和重複。完整三處才標 `complete=true`。不足三處明列可核實數量，零處不提供找位連結。無法辨識目的地或服務中斷只回安全提示。沒有持續追蹤使用者、發送定位給地理編碼服務或自動發訊息。
+- [TDX 認證](https://github.com/tdxmotc/SampleCode)由 Muse 行程程序透過環境變數 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET` 取得，未配置時可用 `~/workspace/parking-data/tdx-*.json` 中縣市 CarPark 快照及 `stops-*.json` 的 StopPosition 陣列。自動查詢按目的地所在縣市選擇，無縣界才採事件 city。只傳公開欄位。實際會員帳號及回應格式仍需在 Muse 驗證，不將 TDX 基本資料當成即時空位。
 
-## 安裝
-`方法.md` 放進 `~/memory/`，AGENTS.md 註明行程規劃先讀它；偏好（免費優先、車種）改成你的。
+## 哪些位置可列入
+
+1. 限一般小客車可用。臺南市需列為公有免費、有一般小型車位、無收費時段或費率、無專用限制，排除共用座標與已知零位。另查收費、民營、即時與 OSM 衝突。TDX 限 24 小時內快照，明列免費、公有、全天、小客車適用，條件不明不採用。免費前幾小時、折抵、空白價格、到處有人停均不算。南科二路立體場因[管理局收費管理要點](https://www.stsp.gov.tw/STSIPA_UPLOAD/Regulation/1748835136963.pdf)與[園區說明](https://w3.stsp.gov.tw/web/WEB/Jsp/Page/cindex.jsp?PageNbr=4&frontTarget=DEFAULT&thisRootID=94)有條件收費，明確排除該座標周邊 35 公尺。
+2. 以目的地 600 公尺內可取得的道路幾何，每段每側最多相隔 20 公尺取樣，向中心線外移約 5 公尺。這是補查清單，不能代替目視、測寬或公告。執行機以 `sh trip.sh <資料目錄> --audit` 從 stdin 讀事件並輸出 review。路肩不要求有格線。只有管理機關或實地查核能升級為候選。
+3. 受信任目錄的 `curbs.json` 是紀錄陣列。每筆含 sample_id、point、road、side、source（authority 或 field_audit）、reference、checked、expires。須在取樣點 5 公尺內，來源可追溯，檢核時間 24 小時內且有效期涵蓋停留。所有布林檢查見 `parking.py` 的 verified_curbs。包括公共道路、路面邊線、寬度、方向、出入口、行人動線、消防、無禁停、無阻礙、無特殊與臨時管制、全日免費。資料夾必須由可信查核者維護，程式不驗證照片真偽。
+4. 依[道路交通安全規則第 111、112 條](https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=K0040013)，排除禁止臨停處、交岔路口與公車招呼站 10 公尺內、消防栓與消防車出入口 5 公尺內、公共場所出入口、妨礙通行等。程式對已知站點及消防栓或出入口另採 15、10 公尺保守範圍。這是定位誤差緩衝。路口等缺圖條件仍須獨立查核。
+5. 篩選 1.8 公里半徑、步行估計 25 分鐘內，先依步行時間排序，排除同名或相距未滿 60 公尺的重複點。汽車路網逐段檢查，步行路網估至地圖定位點，停車點貼路上限 60 公尺、目的地 100 公尺，間隙以每秒 1.2 公尺計。未核實實際出入口、跨越障礙或即時空位。依 [Google Maps URLs](https://developers.google.com/maps/documentation/urls/get-started)產生最多三個依序中途點與無中途點的直達連結。部分客戶端可能忽略中途點。
+
+## 執行機與驗收
+
+Windows 入口為 `pwsh -File C:/osrm-tw/omi-parking-1213/trip.ps1 南科考古館`。WSL Ubuntu 24.04 的資料目錄為 `/mnt/c/osrm-tw/omi-parking-1213`。將 trip.sh、parking.py、omi_gate.py、smoke.py、trip.ps1 放入同一目錄。trip.sh 啟動既有 Docker 容器並檢查就緒，僅綁定 loopback。重建時使用同一份台灣 PBF 和新目錄。
+
+- 以 `uv run --no-project --with osmium==4.4.0 python build_index.py <PBF> <新目錄>/tw.db` 建索引，改用 build_counties.py 與 counties.json 建縣市界。缺整縣市多邊形時以行政區界補足，未保證所有離島與區界。索引超過 30 天停止推薦。尚未安裝排程自動重建。
+- [OSRM](https://github.com/Project-OSRM/osrm-backend/releases) v26.11.0 各自在獨立目錄使用 foot.lua、car.lua 跑 osrm-extract、osrm-partition、osrm-customize，最後 osrm-routed --algorithm mld。容器 omi-parking-foot 對應 5127、omi-parking-car 對應 5128，皆轉至容器 5000。既有重機路網不共用。
+- `python -B -m unittest -q` 驗證攔截與拒絕條件。在 WSL 執行 `python3 -B smoke.py /mnt/c/osrm-tw/omi-parking-1213` 走完整本機查詢。詳見 [驗證與資料來源](VALIDATION.md)。上線還要以 Muse 實際訊息重播、確認沒有先送模型串流，並在手機點開兩條連結。
+- 其餘出遊、沿路停靠與重機規則見 [方法](方法.md)。
