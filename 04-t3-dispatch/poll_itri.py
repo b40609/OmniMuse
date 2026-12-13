@@ -3,11 +3,12 @@
 State: ~/workspace/goals/omi-pc-link/hidden_files/ (fallback ~/workspace/pc-link/state/)
 Prints one JSON line: status ok|paused|offline, changes list."""
 import json
-import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+
+import dispatch
 
 HOME = Path.home()
 STATE_DIR = HOME / "workspace/goals/omi-pc-link/hidden_files"
@@ -32,20 +33,20 @@ def load_prev():
     if STATE.exists():
         try:
             return json.loads(STATE.read_text())
-        except Exception:
+        except (OSError, ValueError):
             return None
     return None
 
 
 def main():
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     prev = load_prev()
     try:
-        out = subprocess.run(SSH, capture_output=True, timeout=120)
+        out = subprocess.run(SSH, check=False, capture_output=True, timeout=120)
         if out.returncode != 0:
             raise RuntimeError(out.stderr.decode(errors="replace")[-500:])
         snap = json.loads(out.stdout.decode("utf-8-sig"))
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
         result = {"time": now, "status": "offline", "error": str(e)[:300],
                   "last_ok": (prev or {}).get("time")}
         with LOG.open("a") as f:
@@ -68,12 +69,20 @@ def main():
             dd = (r.get("dirtyFiles") or 0) - (p.get("dirtyFiles") or 0)
             if abs(dd) >= 20:
                 changes.append(f"{r['path']} dirty {p.get('dirtyFiles')} -> {r.get('dirtyFiles')}")
+    jobs = []
+    if not snap.get("paused"):
+        jobs = dispatch.reconcile()
+        for job in jobs:
+            if job["state"] != "pending" or job["status"] not in ("running", "queued", "starting"):
+                updates = len(job.get("followupRunIds", []))
+                changes.append(f'dispatch {job["dispatchId"]} {job["state"]} {job["status"]}'
+                               f' followups={updates}')
     snap["_polled_at"] = now
     STATE.write_text(json.dumps(snap, ensure_ascii=False))
     result = {"time": now, "status": "paused" if snap.get("paused") else "ok",
               "hostname": snap.get("hostname"), "repos": len(snap.get("repos", [])),
               "dirty_total": sum(r.get("dirtyFiles") or 0 for r in snap.get("repos", [])),
-              "changes": changes}
+              "changes": changes, "dispatchJobs": jobs}
     with LOG.open("a") as f:
         f.write(json.dumps(result, ensure_ascii=False) + "\n")
     print(json.dumps(result, ensure_ascii=False))
