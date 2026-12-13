@@ -1,0 +1,38 @@
+{
+  "closures": [
+    {
+      "name": "安億路路外停車場",
+      "point": [22.997425, 120.16404],
+      "start": "2026-12-15",
+      "end": "2026-12-22",
+      "reference": "https://sec.tainan.gov.tw/News_Content.aspx?n=15379&s=8851306"
+    }
+  ],
+  "entrances": {
+    "w238085860": "n6652347577"
+  },
+  "edges": [
+    {
+      "road": "雲212",
+      "way": "317191853",
+      "side": "-1",
+      "reviewed": "2026-12-13",
+      "avoid": ["12-30", "12-31", "01-01"],
+      "bays": [
+        {
+          "name": "雲212南側彎道東方退縮處",
+          "point": [23.61457, 120.57647],
+          "evidence": "vehicle_outside_edge",
+          "photo": "https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/19/226735/437746"
+        },
+        {
+          "name": "雲212南側分隔島旁直線段",
+          "point": [23.61585, 120.57408],
+          "evidence": "edge_width",
+          "width_m": 2.4,
+          "photo": "https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/20/453467/875485"
+        }
+      ]
+    }
+  ]
+}

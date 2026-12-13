@@ -9,12 +9,12 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from parking import coord, meters, parse, point, render
+from parking import INFERRED, OBSERVED, TAICHUNG, coord, meters, parse, point, render
 
 REMOTE_DIR = "/mnt/c/osrm-tw/omi-parking-1213"
 REMOTE = f"wsl.exe -d Ubuntu-24.04 --exec sh {REMOTE_DIR}/trip.sh {REMOTE_DIR} --bridge"
 FIELDS = ("mode", "destination", "location", "origin", "finish", "until", "city")
-SOURCES = {"路側查核", "TDX", "臺南市公有免費停車場"}
+SOURCES = {"路側查核", "TDX", "臺南市公有免費停車場", OBSERVED, INFERRED, TAICHUNG}
 SAFE = "這次未能核實免費停車與路線，先不提供未確認的停車點。"
 
 
@@ -138,7 +138,15 @@ def check(result, label):
         if isinstance(label, str) and re.fullmatch(r"[\w 、，,（）()·.-]{1,64}", label)
         else coord(dest)
     )
-    return render(title, dest, choices, origin, finish, result.get("leads", []))
+    return render(
+        title,
+        dest,
+        choices,
+        origin,
+        finish,
+        result.get("leads", []),
+        audit.get("center"),
+    )
 
 
 def intercept(event, backend=fetch):

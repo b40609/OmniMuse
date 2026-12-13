@@ -1,6 +1,8 @@
 """Omi trip handler. Only a 'replace' reply may leave the parking branch."""
 
+import csv
 import datetime as dt
+import io
 import itertools
 import json
 import math
@@ -25,6 +27,9 @@ BLOCK = re.compile(
     "暫停|封閉|管制|施工|停止|預約|限用|專用|洽公|員工|私有|私人|月租|機車專|消費|折抵|收費|付費|計時|計次|限時"
 )
 FREE = {"免費", "免費停車", "免收費", "全天免費", "全日免費", "24小時免費"}
+OBSERVED = "白線路肩・曾實停免費"
+INFERRED = "白線路肩・同段免費推估"
+TAICHUNG = "臺中市公有免費停車場"
 
 
 def point(pair):
@@ -185,22 +190,94 @@ CITY_FEEDS = {
 }
 
 
-def refresh_tainan(root, now, kind):
-    path = root / (kind + ".json")
-    ttl = 180 if kind == "available" else 3600
+def cached_feed(path, now, url, decode, ttl=3600):
     if not path.exists() or not 0 <= now.timestamp() - path.stat().st_mtime < ttl:
         data = subprocess.check_output(
-            ["curl", "-q", "-fsS", "--max-time", "8", CITY_FEEDS[kind]],
+            ["curl", "-q", "-fsS", "--max-time", "8", url],
             timeout=10,
             stderr=subprocess.DEVNULL,
         )
+        payload = decode(data)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            out.write(data)
+        Path(out.name).replace(path)
+        return payload
+    return decode(path.read_bytes())
+
+
+def refresh_tainan(root, now, kind):
+    def decode(data):
         payload = json.loads(data)
         if payload.get("success") is not True or not payload["data"]:
             raise ValueError("臺南資料空白")
-        with NamedTemporaryFile(dir=root, delete=False) as out:
-            out.write(data)
-        Path(out.name).replace(path)
-    return json.loads(path.read_bytes())
+        return payload
+
+    return cached_feed(
+        root / (kind + ".json"),
+        now,
+        CITY_FEEDS[kind],
+        decode,
+        180 if kind == "available" else 3600,
+    )
+
+
+def taichung_feeds(root, now):
+    base = "https://newdatacenter.taichung.gov.tw/api/v1/no-auth/resource.download?rid="
+
+    def read(data):
+        rows = list(
+            csv.DictReader(io.StringIO(data.decode("utf-8-sig").lstrip("\ufeff")))
+        )
+        if not rows or "項次" not in rows[0]:
+            raise ValueError("臺中資料格式不符")
+        return rows
+
+    return (
+        cached_feed(
+            root / "tc-fees.csv",
+            now,
+            base + "098d6e7d-9615-4f78-be30-d902436c9a02",
+            read,
+        ),
+        cached_feed(
+            root / "tc-points.csv",
+            now,
+            base + "c047b32f-b57a-459c-abd4-5969885c60a6",
+            read,
+        ),
+    )
+
+
+def taichung(fees, locations):
+    """City lot identifiers are only meaningful within the public operator list."""
+    free = {"免費", "交通局免費"}
+    ids = Counter(r["編號"] for r in fees)
+    public = [r for r in locations if r["停車場類別"] == "公有"]
+    points = Counter(r["停車場編號"] for r in public)
+    by_id = {r["編號"]: r for r in fees}
+    for loc in public:
+        number = loc["停車場編號"]
+        try:
+            pos = point((loc["緯度（Y座標）"], loc["經度（X座標）"]))
+        except (ValueError, TypeError):
+            continue
+        if not number or ids[number] != 1 or points[number] != 1:
+            yield "", pos, "conflict"
+            continue
+        row = by_id[number]
+        name = row["停車場名稱"]
+        if (
+            row["收費資訊"] in free
+            and row["收費時段"] in free | {"24HR"}
+            and row["車格數"].isdigit()
+            and int(row["車格數"]) > 0
+            and name
+            and not BLOCK.search(name)
+            and not re.search(r"機車|大客車|貨車|無障礙|https?://|[\r\n]", name)
+        ):
+            yield name, pos, TAICHUNG
+        else:
+            yield name, pos, "conflict"
 
 
 def city_conflicts(feeds, now):
@@ -270,29 +347,41 @@ def read_tdx(payload, now):
             yield name, p, "conflict"
 
 
+CURB_CHECKS = {
+    "public_road",
+    "edge_not_lane",
+    "width_ok",
+    "no_sign_or_marking_ban",
+    "clear_access",
+    "outside_junction_and_stop",
+    "clear_fire_access",
+    "no_crossing_or_sidewalk",
+    "no_obstruction",
+    "free_all_day",
+    "no_special_restriction",
+    "no_temporary_control",
+    "legal_direction",
+}
+
+
+def curb_restrictions(records, now):
+    for row in records:
+        if (
+            row.get("source") in {"authority", "field_audit"}
+            and any(row.get(k) is False for k in CURB_CHECKS)
+            and stamp(row["checked"]) <= now < stamp(row["expires"])
+        ):
+            yield "restriction", point(row["point"])
+
+
 def verified_curbs(records, now, hazards, until):
-    checks = {
-        "public_road",
-        "edge_not_lane",
-        "width_ok",
-        "no_sign_or_marking_ban",
-        "clear_access",
-        "outside_junction_and_stop",
-        "clear_fire_access",
-        "no_crossing_or_sidewalk",
-        "no_obstruction",
-        "free_all_day",
-        "no_special_restriction",
-        "no_temporary_control",
-        "legal_direction",
-    }
     for row in records:
         p = point(row["point"])
         if (
             row.get("source") not in {"authority", "field_audit"}
             or not row.get("reference")
             or not row.get("side")
-            or not all(row.get(k) is True for k in checks)
+            or not all(row.get(k) is True for k in CURB_CHECKS)
             or not 0 <= (now - stamp(row["checked"])).total_seconds() <= 86400
             or not until
             < stamp(row["expires"])
@@ -347,7 +436,9 @@ def rank(items, dest, origin, routing=route):
             walking.append((max(1, math.ceil(secs / 60)), name, pos, source))
     chosen = []
     start = origin
-    for minutes, name, pos, source in sorted(walking):
+    for minutes, name, pos, source in sorted(
+        walking, key=lambda w: (w[0], w[3] == INFERRED, w[1])
+    ):
         if any(meters(pos, c["point"]) < 60 or c["name"] == name for c in chosen):
             continue
         if start and routing(start, pos, "car") is None:
@@ -372,8 +463,32 @@ def directions(dest, choices=(), origin=None):
     return "https://www.google.com/maps/dir/?" + urlencode(args)
 
 
+def closures(notes, now, until):
+    first = now.astimezone(TAIWAN).date()
+    last = until.astimezone(TAIWAN).date()
+    for row in notes.get("closures", []):
+        if dt.date.fromisoformat(
+            row["start"]
+        ) <= last and first <= dt.date.fromisoformat(row["end"]):
+            yield point(row["point"])
+
+
+def restricted(pos, hazards, conflicts):
+    return any(meters(pos, p) <= 35 for p in conflicts) or any(
+        meters(pos, p) <= (15 if kind == "stop" else 10) for kind, p in hazards
+    )
+
+
+def nearest_sample(sweep, road, pos):
+    return min(
+        (s for s in sweep if s["road"] == road and meters(s["point"], pos) <= 8),
+        key=lambda s: meters(s["point"], pos),
+        default=None,
+    )
+
+
 def observed_shoulders(root, sweep, choices, hazards, conflicts):
-    """Previously used road edges are leads, never routing waypoints."""
+    """Keep undated and conflicting records visible for follow-up."""
     path = root / "observations.json"
     if not path.exists():
         return []
@@ -384,35 +499,119 @@ def observed_shoulders(root, sweep, choices, hazards, conflicts):
         pos = point(row["point"])
         if any(meters(pos, item["point"]) < 60 for item in choices + leads):
             continue
-        nearby = [
-            s
-            for s in sweep
-            if s["road"] == row["road"] and meters(pos, s["point"]) <= 8
-        ]
-        if not nearby:
+        match = nearest_sample(sweep, row["road"], pos)
+        if not match:
             continue
-        match = min(nearby, key=lambda s: meters(pos, s["point"]))
-        blocked = any(meters(pos, p) <= 35 for p in conflicts) or any(
-            meters(pos, p) <= (15 if kind == "stop" else 10) for kind, p in hazards
+        blocked = restricted(pos, hazards, conflicts) or any(
+            row.get(k) is False for k in CURB_CHECKS
         )
         leads.append(
             {
                 "name": row["name"],
                 "point": pos,
                 "sample": match["id"],
+                "road": row["road"],
+                "reported": row.get("reported"),
                 "status": "conflict" if blocked else "observed_free",
             }
         )
-        if len(leads) == 3:
-            break
     return leads
 
 
-def render(label, dest, choices, origin, finish, leads=()):
-    lines = [f"開車去{label}｜免費停車" + ("，依序找位，有位就停。" if choices else "")]
+def recent(date, now, until):
+    try:
+        day = dt.date.fromisoformat(date)
+    except (ValueError, TypeError):
+        return False
+    return (
+        day <= now.astimezone(TAIWAN).date()
+        and (until.astimezone(TAIWAN).date() - day).days < 30
+    )
+
+
+def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until):
+    """Join individual aerial observations to dated, same-side free reports."""
+    days = {t.astimezone(TAIWAN).strftime("%m-%d") for t in (now, until)}
+    for lead in leads:
+        if (
+            lead["status"] != "observed_free"
+            or not recent(lead["reported"], now, until)
+            or restricted(lead["point"], hazards, conflicts)
+        ):
+            continue
+        way, _, _, side = lead["sample"].split("/")
+        sections = [
+            e
+            for e in edges
+            if (e["road"], e["way"], e["side"]) == (lead["road"], way, side)
+        ]
+        if any(days.intersection(e.get("avoid", [])) for e in sections):
+            lead["status"] = "conflict"
+            continue
+        yield lead["name"], lead["point"], OBSERVED
+        for section in sections:
+            if not recent(section["reviewed"], now, until):
+                continue
+            for bay in section["bays"]:
+                pos = point(bay["point"])
+                if (
+                    any(bay.get(k) is False for k in CURB_CHECKS)
+                    or not bay.get("photo")
+                    or not (
+                        bay.get("evidence") == "vehicle_outside_edge"
+                        or (
+                            bay.get("evidence") == "edge_width"
+                            and bay.get("width_m", 0) >= 2.3
+                        )
+                    )
+                ):
+                    continue
+                if not 60 <= meters(pos, lead["point"]) <= 350 or restricted(
+                    pos, hazards, conflicts
+                ):
+                    continue
+                sample = nearest_sample(sweep, lead["road"], pos)
+                if (
+                    sample
+                    and sample["id"].startswith(way + "/")
+                    and sample["id"].endswith("/" + side)
+                ):
+                    yield bay["name"], pos, INFERRED
+
+
+def arrival(local, center, entrances):
+    """Match both OSM IDs in the local map. Never substitute an arbitrary gate."""
+    gates = {
+        entrances[ref]
+        for _, kind, pos, ref, _ in local
+        if kind == "place" and ref in entrances and meters(pos, center) < 1
+    }
+    matches = [
+        pos
+        for _, kind, pos, ref, _ in local
+        if kind == "gate" and ref in gates and meters(pos, center) <= 500
+    ]
+    return matches[0] if len(matches) == 1 else center
+
+
+def render(label, dest, choices, origin, finish, leads=(), center=None):
+    lines = [
+        f"開車去{label}｜免費停車"
+        + ("，依序找位，停車前先確認現場限制。" if choices else "")
+    ]
     for i, item in enumerate(choices, 1):
+        if item["source"] == OBSERVED:
+            place = f"白線路肩｜{item['name']} {coord(item['point'])}，曾實停免費"
+        else:
+            place = f"{item['name']}（{item['source']}） {coord(item['point'])}"
+        lines.append(f"{i}. {place}，步行約 {item['minutes']} 分")
+    if any(c["source"] in (OBSERVED, INFERRED) for c in choices):
         lines.append(
-            f"{i}. {item['name']}（{item['source']}） {coord(item['point'])}，步行約 {item['minutes']} 分"
+            "路肩須整車停在白線外，確認無紅黃線、禁停牌、私人告示或費用，且不擋出入口或通行，否則跳過。"
+        )
+    if any(c["source"] == INFERRED for c in choices):
+        lines.append(
+            "同段推估依航照及附近實停紀錄，未逐點實停，告示與實際寬度待現場確認。"
         )
     if len(choices) < 3:
         lines.append(f"目前證據足夠的有 {len(choices)} 處，其他路側位置尚待查核。")
@@ -433,8 +632,13 @@ def render(label, dest, choices, origin, finish, leads=()):
     if choices:
         lines.append("依序找位 " + directions(dest, choices, origin))
         lines.append("停留後直達終點 " + directions(finish))
+    endpoint = (
+        "地圖標示的主要入口"
+        if center and meters(point(center), dest) > 1
+        else "地圖定位點"
+    )
     lines.append(
-        "步行估至地圖定位點，空位與臨時管制未確認，以現場標誌為準。路網 © OpenStreetMap contributors (ODbL)"
+        f"步行估至{endpoint}，空位與臨時管制未確認，以現場標誌為準。路網 © OpenStreetMap contributors (ODbL)"
     )
     return "\n".join(lines)
 
@@ -493,9 +697,22 @@ def handle(event, root, now=None, trusted=None):
             <= 30
         ):
             return hold("路網過期")
-        dest = resolve(db, target)
+        center = resolve(db, target)
+        if not center:
+            return hold("地點同名或缺少座標")
+        notes_path = root / "map_notes.json"
+        notes = json.loads(notes_path.read_bytes()) if notes_path.exists() else {}
+        dest = center
+        if (
+            notes.get("entrances")
+            and isinstance(target, str)
+            and not re.match(r"^\s*\d+\.", target)
+        ):
+            dest = arrival(nearby(db, center, 500), center, notes["entrances"])
         finish = resolve(db, event["finish"]) if event.get("finish") else dest
-        if not dest or not finish:
+        if finish == center:
+            finish = dest
+        if not finish:
             return hold("地點同名或缺少座標")
         origin = event.get("location") or event.get("origin")
         origin = resolve(db, origin) if origin else None
@@ -503,7 +720,7 @@ def handle(event, root, now=None, trusted=None):
         sweep = list(curbs(db, dest))
     finally:
         db.close()
-    items, warnings, conflicts = [], [], []
+    items, warnings, conflicts = [], [], list(closures(notes, now, until))
     city = county(maps, dest)
     hazards = [
         (kind, pos)
@@ -528,6 +745,22 @@ def handle(event, root, now=None, trusted=None):
             items.extend(tainan(feeds["tn"]))
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             warnings.append("臺南來源失效")
+    if city == "Taichung":
+        try:
+            for name, pos, source in list(taichung(*taichung_feeds(root, now))):
+                if source == "conflict":
+                    conflicts.append(pos)
+                else:
+                    items.append((name, pos, source))
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            csv.Error,
+            subprocess.SubprocessError,
+        ):
+            warnings.append("臺中來源失效")
     feeds = list(root.glob("tdx-*.json"))
     snapshots = trusted.get("tdx", [])
     if not feeds and not snapshots:
@@ -551,6 +784,7 @@ def handle(event, root, now=None, trusted=None):
         "curbs", []
     )
     if records:
+        hazards.extend(curb_restrictions(records, now))
         active = list(verified_curbs(records, now, hazards, until))
         # Keep one alternative per physical stretch and require a matching scanned side.
         for name, pos, source, sample, road in active:
@@ -559,6 +793,12 @@ def handle(event, root, now=None, trusted=None):
                 for s in sweep
             ):
                 items.append((name, pos, source))
+    leads = observed_shoulders(root, sweep, [], hazards, conflicts)
+    items.extend(
+        shoulder_options(
+            leads, notes.get("edges", []), sweep, hazards, conflicts, now, until
+        )
+    )
     items = [
         i
         for i in items
@@ -566,7 +806,13 @@ def handle(event, root, now=None, trusted=None):
         and not any(meters(i[1], p) <= 35 for p in conflicts)
     ]
     choices = rank(items, dest, origin)
-    leads = observed_shoulders(root, sweep, choices, hazards, conflicts)
+    leads = [
+        lead
+        for lead in leads
+        if all(meters(lead["point"], c["point"]) >= 60 for c in choices)
+    ][:3]
+    if any(c["source"] == INFERRED for c in choices):
+        warnings.append("同段路肩免費依附近實停推估，告示待確認")
     label = target if isinstance(target, str) else coord(dest)
     if len(choices) < 3:
         warnings.append("可靠候選或可驗證路徑不足三處，需補查")
@@ -574,11 +820,12 @@ def handle(event, root, now=None, trusted=None):
         "action": "replace",
         "complete": len(choices) == 3,
         "choices": choices,
-        "reply": render(label, dest, choices, origin, finish, leads),
+        "reply": render(label, dest, choices, origin, finish, leads, center),
         "leads": leads,
         "warnings": warnings,
         "audit": {
             "destination": dest,
+            "center": center,
             "city": city,
             "origin": origin,
             "finish": finish,

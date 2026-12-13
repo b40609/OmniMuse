@@ -311,5 +311,145 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(ranked[0]["minutes"], 2)
 
 
+class ParkingEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.other = (P[0], P[1] + 0.001)
+        self.lead = {
+            "status": "observed_free",
+            "reported": "2026-12-13",
+            "name": "甲",
+            "point": P,
+            "road": "R",
+            "sample": "123/0/0/-1",
+        }
+        self.bay = {
+            "name": "乙",
+            "point": self.other,
+            "photo": "photo",
+            "evidence": "edge_width",
+            "width_m": 2.4,
+        }
+        self.edge = {
+            "road": "R",
+            "way": "123",
+            "side": "-1",
+            "reviewed": "2026-12-13",
+            "bays": [self.bay],
+            "avoid": ["12-30"],
+        }
+        self.samples = [{"road": "R", "point": self.other, "id": "123/1/0/-1"}]
+
+    def options(self, now=NOW, hazards=(), conflicts=()):
+        return list(
+            parking.shoulder_options(
+                [self.lead.copy()],
+                [self.edge],
+                self.samples,
+                hazards,
+                conflicts,
+                now,
+                now + dt.timedelta(hours=4),
+            )
+        )
+
+    def test_same_side_requires_dated_observation(self):
+        self.assertEqual(
+            self.options(),
+            [("甲", P, parking.OBSERVED), ("乙", self.other, parking.INFERRED)],
+        )
+        for date in [None, "2026-12-14", "2026-11-13", "bad"]:
+            self.lead["reported"] = date
+            self.assertEqual(self.options(), [])
+
+    def test_nearest_sample_controls_side_and_way(self):
+        for key in ["123/1/0/1", "124/1/0/-1"]:
+            self.samples = [
+                {
+                    "road": "R",
+                    "point": (P[0] + 0.00004, self.other[1]),
+                    "id": "123/1/0/-1",
+                },
+                {"road": "R", "point": self.other, "id": key},
+            ]
+            self.assertEqual(len(self.options()), 1)
+
+    def test_insufficient_aerial_evidence(self):
+        for update in [
+            {"width_m": 2.1},
+            {"photo": None},
+            {"evidence": "unknown"},
+            {"width_ok": False},
+            {"free_all_day": False},
+            {"no_sign_or_marking_ban": False},
+        ]:
+            self.edge["bays"] = [dict(self.bay, **update)]
+            self.assertEqual(len(self.options()), 1)
+        self.edge.update(bays=[self.bay], reviewed="2026-11-01")
+        self.assertEqual(len(self.options()), 1)
+
+    def test_restrictions_override_reports(self):
+        self.assertEqual(self.options(hazards=[("stop", P)]), [])
+        self.assertEqual(self.options(conflicts=[P]), [])
+        self.assertEqual(len(self.options(conflicts=[self.other])), 1)
+        row = {
+            "source": "field_audit",
+            "point": self.other,
+            "no_sign_or_marking_ban": False,
+            "checked": NOW.isoformat(),
+            "expires": (NOW + dt.timedelta(hours=1)).isoformat(),
+        }
+        self.assertEqual(
+            len(self.options(hazards=list(parking.curb_restrictions([row], NOW)))), 1
+        )
+        self.assertEqual(self.options(NOW.replace(day=29, hour=23)), [])
+
+    def test_gate_requires_matching_map_elements(self):
+        place = ("甲", "place", P, "w1", {})
+        gate = ("", "gate", self.other, "n2", {})
+        for local, expected in [
+            ([place, gate], self.other),
+            ([gate], P),
+            ([place], P),
+            ([place, gate, gate], P),
+        ]:
+            self.assertEqual(parking.arrival(local, P, {"w1": "n2"}), expected)
+
+    def test_closure_includes_overnight_and_final_day(self):
+        notes = {"closures": [{"point": P, "start": "2026-12-15", "end": "2026-12-22"}]}
+        for day, expected in [(13, []), (14, [P]), (15, [P]), (22, [P]), (23, [])]:
+            arrival = NOW.replace(day=day, hour=23)
+            departure = arrival + dt.timedelta(hours=4)
+            self.assertEqual(
+                list(parking.closures(notes, arrival, departure)), expected
+            )
+
+    def test_public_car_lot_requires_unique_free_tariff(self):
+        fee = {
+            "編號": "1",
+            "停車場名稱": "甲",
+            "車格數": "12",
+            "收費資訊": "免費",
+            "收費時段": "24HR",
+        }
+        loc = {
+            "停車場類別": "公有",
+            "停車場編號": "1",
+            "緯度（Y座標）": P[0],
+            "經度（X座標）": P[1],
+        }
+        self.assertEqual(
+            list(parking.taichung([fee], [loc])), [("甲", P, parking.TAICHUNG)]
+        )
+        for rows in [
+            [],
+            [fee, fee],
+            [dict(fee, 收費資訊="")],
+            [dict(fee, 收費資訊="首小時免費")],
+            [dict(fee, 停車場名稱="機車場")],
+            [dict(fee, 收費時段="夜間")],
+        ]:
+            self.assertEqual(next(iter(parking.taichung(rows, [loc])))[2], "conflict")
+
+
 if __name__ == "__main__":
     unittest.main()
