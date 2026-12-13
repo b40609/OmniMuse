@@ -9,12 +9,22 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from parking import INFERRED, OBSERVED, TAICHUNG, coord, meters, parse, point, render
+from parking import (
+    BLOCK,
+    MAX_METERS,
+    MAX_SECONDS,
+    coord,
+    meters,
+    parse,
+    point,
+    render,
+    service_allowed,
+)
+from plans import STRATEGY, classify, eligible, preferences, priority, vehicle
 
 REMOTE_DIR = "/mnt/c/osrm-tw/omi-parking-1213"
 REMOTE = f"wsl.exe -d Ubuntu-24.04 --exec sh {REMOTE_DIR}/trip.sh {REMOTE_DIR} --bridge"
 FIELDS = ("mode", "destination", "location", "origin", "finish", "until", "city")
-SOURCES = {"路側查核", "TDX", "臺南市公有免費停車場", OBSERVED, INFERRED, TAICHUNG}
 SAFE = "這次未能核實免費停車與路線，先不提供未確認的停車點。"
 
 
@@ -103,7 +113,7 @@ def remote(event, data):
     return json.loads(proc.stdout)
 
 
-def check(result, label):
+def check(result, label, request=None):
     if result["action"] != "replace":
         raise ValueError("查核未通過")
     audit = result["audit"]
@@ -112,11 +122,59 @@ def check(result, label):
     choices = result["choices"]
     if len(choices) > 3 or result["complete"] is not (len(choices) == 3):
         raise ValueError("數量不一致")
+    plan = audit.get("plan", {})
+    scenario = plan.get("scenario", "outing")
+    mode = plan.get("vehicle", "car")
+    requested = plan.get("requested", [])
+    if (
+        scenario not in STRATEGY
+        or mode not in ("car", "yellow")
+        or preferences({"stops": requested})[1] != requested
+    ):
+        raise ValueError("行程不符")
+    if request:
+        expected, stops = preferences(request)
+        if (
+            mode != vehicle(request)
+            or stops != requested
+            or (
+                scenario != expected
+                and not (
+                    request.get("until")
+                    and (
+                        scenario == "overnight"
+                        or (expected == "quick" and scenario == "outing")
+                    )
+                )
+            )
+        ):
+            raise ValueError("行程不一致")
+    if plan and plan["options"] != choices:
+        raise ValueError("分類不一致")
+    if detour := plan.get("detour"):
+        stops = detour["stops"]
+        if (
+            not origin
+            or not choices
+            or not stops
+            or len({s["kind"] for s in stops}) != len(stops)
+            or any(
+                type(detour[k]) is not int or not 0 <= detour[k] <= limit
+                for k, limit in (("seconds", MAX_SECONDS), ("meters", MAX_METERS))
+            )
+        ):
+            raise ValueError("非順路")
+        for s in stops:
+            point(s["point"])
+            if s["kind"] not in requested or not service_allowed(s["kind"], s["name"]):
+                raise ValueError("停靠不符")
     seen = []
     for c in choices:
         p = point(c["point"])
         if (
-            c["source"] not in SOURCES
+            not eligible(c["source"], scenario)
+            or (plan and any(c[k] != v for k, v in classify(c["source"]).items()))
+            or BLOCK.search(c["name"])
             or not c["name"]
             or type(c["minutes"]) is not int
             or not 1 <= c["minutes"] <= 25
@@ -127,7 +185,7 @@ def check(result, label):
             or any(
                 meters(q["point"], p) < 60
                 or q["name"] == c["name"]
-                or q["minutes"] > c["minutes"]
+                or priority(q, scenario) > priority(c, scenario)
                 for q in seen
             )
         ):
@@ -146,11 +204,12 @@ def check(result, label):
         finish,
         result.get("leads", []),
         audit.get("center"),
+        plan,
     )
 
 
 def intercept(event, backend=fetch):
-    """Return None only for non-car messages. Never append model output."""
+    """Return None only for unrelated messages. Never append model output."""
     try:
         active, target = parse(event)
         if not active:
@@ -158,9 +217,14 @@ def intercept(event, backend=fetch):
         if not target:
             return {"action": "hold", "reply": "尚未辨識出開車目的地，暫不提供停車點。"}
         request = {key: event[key] for key in FIELDS if key in event}
-        request.update(mode="car", destination=target)
+        scenario, stops = preferences(event)
+        if scenario != "outing":
+            request["scenario"] = scenario
+        if stops:
+            request["stops"] = stops
+        request.update(mode=vehicle(event), destination=target)
         result = backend(request)
-        reply = check(result, target)
+        reply = check(result, target, request)
         return {
             "action": "replace",
             "reply": reply,

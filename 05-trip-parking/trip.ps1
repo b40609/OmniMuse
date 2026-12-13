@@ -3,10 +3,18 @@
 param(
     [Parameter(Mandatory,Position=0)][string]$Destination,
     [string]$Location,
-    [string]$Finish
+    [string]$Finish,
+    [ValidateSet('car','yellow')][string]$Mode = 'car',
+    [ValidateSet('outing','quick','overnight')][string]$Scenario = 'outing',
+    [switch]$Convenience,
+    [switch]$Fuel
 )
 $ErrorActionPreference = 'Stop'
-$eventData = @{mode='car';destination=$Destination}
+$eventData = @{mode=$Mode;destination=$Destination;scenario=$Scenario}
+$stops = @()
+if ($Convenience) { $stops += 'convenience' }
+if ($Fuel) { $stops += 'fuel' }
+if ($stops) { $eventData.stops = $stops }
 if ($Location) { $eventData.location = $Location }
 if ($Finish) { $eventData.finish = $Finish }
 $root = '/mnt/c/osrm-tw/omi-parking-1213'

@@ -17,6 +17,24 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener
 
+from plans import (
+    ALL_DAY,
+    CURB_SOURCES,
+    INFERRED,
+    OBSERVED,
+    SERVICES,
+    STALL,
+    STRATEGY,
+    TAICHUNG,
+    UNMARKED,
+    classify,
+    eligible,
+    preferences,
+    priority,
+    vehicle,
+    window,
+)
+
 TAIWAN = dt.timezone(dt.timedelta(hours=8))
 TAINAN = (
     "https://soa.tainan.gov.tw/Api/Service/Get/d7349de7-2260-436f-afcb-6699373f0460"
@@ -24,12 +42,9 @@ TAINAN = (
 LOCAL = build_opener(ProxyHandler({}))
 EMPTY = (None, "", "null")
 BLOCK = re.compile(
-    "暫停|封閉|管制|施工|停止|預約|限用|專用|洽公|員工|私有|私人|月租|機車專|消費|折抵|收費|付費|計時|計次|限時"
+    "暫停|封閉|管制|施工|停止|預約|限用|專用|洽公|員工|私有|私人|月租|機車專|消費|折抵|收費|付費|計時|計次|限時|禁止過夜|不可過夜|臨停|限停|禁止停車|禁停"
 )
 FREE = {"免費", "免費停車", "免收費", "全天免費", "全日免費", "24小時免費"}
-OBSERVED = "白線路肩・曾實停免費"
-INFERRED = "白線路肩・同段免費推估"
-TAICHUNG = "臺中市公有免費停車場"
 
 
 def point(pair):
@@ -332,7 +347,7 @@ def read_tdx(payload, now):
             and not BLOCK.search(name + desc)
             and not re.search(r"https?://|[\n\r]", name)
             and not re.search(
-                "僅|限停|不得|假日|平日|分鐘|每小時|元|不開放|非公有|私人|顧客|限於|夜間|除外|暫停",
+                "僅|限停|不得|假日|平日|分鐘|每小時|元|不開放|非公有|私人|顧客|不可|禁止|限用|限時|僅供|時段|不含|禁停|限於|夜間|除外|暫停",
                 desc,
             )
             and not any(
@@ -352,7 +367,10 @@ def read_tdx(payload, now):
             and re.search("24小時|全天|全日", desc)
             and re.search("公有|公共停車場", name + desc)
         ):
-            yield name, p, "TDX"
+            open_all_day = re.search(
+                r"(?:全天|全日|24小時)開放|開放(?:全天|全日|24小時)", desc
+            )
+            yield name, p, ALL_DAY if open_all_day else "TDX"
         else:
             yield name, p, "conflict"
 
@@ -379,16 +397,25 @@ CURB_CHECKS = {
 LEGAL_METERS = {"junction": 10, "stop": 10, "hydrant": 5, "fire_exit": 5}
 MAP_BUFFER = 5
 PRECAUTION = 10  # screening only, not a statutory setback for entrances
-CURB_SOURCES = (OBSERVED, INFERRED, "路側查核")
 
 
-def curb_ban(row):
+def curb_ban(row, mode="car"):
     """An explicit restriction always overrides positive evidence."""
     if (
         any(row.get(k) is False for k in CURB_CHECKS)
         or row.get("marking", "white_edge") not in ("unmarked", "white_edge", "stall")
         or row.get("road_kind", "ordinary") != "ordinary"
         or row.get("prohibitions")
+        or ("fee" in row and row["fee"] not in ("no", "免費", "free"))
+        or row.get("maxstay")
+        or row.get("temporary_only")
+        or (
+            "allowed_modes" in row
+            and (
+                not isinstance(row["allowed_modes"], list)
+                or mode not in row["allowed_modes"]
+            )
+        )
         or row.get("hazard")
     ):
         return True
@@ -397,15 +424,18 @@ def curb_ban(row):
             value = row[key + "_m"]
             if type(value) not in (float, int) or not limit < value < math.inf:
                 return True
+    distances = []
     for key in ("front_cm", "rear_cm"):
-        if key in row and (
-            type(row[key]) not in (int, float) or not 0 <= row[key] <= 40
-        ):
-            return True
+        if key in row:
+            if type(row[key]) not in (int, float) or not 0 <= row[key] < math.inf:
+                return True
+            distances.append(row[key])
+    if distances:
+        return min(distances) > 30 if mode == "yellow" else max(distances) > 40
     return False
 
 
-def road_screen(maps, root, version, sweep, dest, hazards):
+def road_screen(maps, root, version, sweep, dest, hazards, services=None):
     """The same PBF is required for way IDs and restrictions."""
     for path in (maps / "road_rules.json", root / "road_rules.json"):
         if not path.is_file():
@@ -423,6 +453,8 @@ def road_screen(maps, root, version, sweep, dest, hazards):
                 reason = rules["blocked"].get(sample["id"].split("/")[0])
                 if reason:
                     sample["blocked"] = reason
+            if services is not None:
+                services.extend(rules.get("services", []))
             hazards.extend(nearby_points)
             return True
         except (ValueError, TypeError, KeyError, OSError, AttributeError):
@@ -432,12 +464,12 @@ def road_screen(maps, root, version, sweep, dest, hazards):
     return False
 
 
-def curb_restrictions(records, now, *, white_only=False):
+def curb_restrictions(records, now, *, white_only=False, mode="car"):
     for row in records:
         excludes = (
             row.get("marking", "white_edge") != "white_edge"
             if white_only
-            else curb_ban(row)
+            else curb_ban(row, mode)
         )
         if (
             row.get("source") in {"authority", "field_audit"}
@@ -447,7 +479,7 @@ def curb_restrictions(records, now, *, white_only=False):
             yield row.get("hazard") or "restriction", point(row["point"])
 
 
-def verified_curbs(records, now, hazards, until):
+def verified_curbs(records, now, hazards, until, mode="car"):
     for row in records:
         p = point(row["point"])
         if (
@@ -455,7 +487,7 @@ def verified_curbs(records, now, hazards, until):
             or not row.get("reference")
             or not row.get("side")
             or not all(row.get(k) is True for k in CURB_CHECKS)
-            or curb_ban(row)
+            or curb_ban(row, mode)
             or not 0 <= (now - stamp(row["checked"])).total_seconds() <= 86400
             or not until
             < stamp(row["expires"])
@@ -470,68 +502,181 @@ def verified_curbs(records, now, hazards, until):
             yield (
                 row["road"] + row["side"],
                 p,
-                "路側查核",
+                {"stall": STALL, "unmarked": UNMARKED}.get(
+                    row.get("marking"), "路側查核"
+                ),
                 row["sample_id"],
                 row["road"],
             )
 
 
-def route(a, b, mode, end_radius=60):
-    port, profile = (
-        (int(os.getenv("OMI_FOOT_PORT", "5127")), "foot")
-        if mode == "foot"
-        else (int(os.getenv("OMI_CAR_PORT", "5128")), "driving")
+YELLOW_BAN = re.compile(r"國道(?!\s*3甲)|[台臺]\s*(?:74|76|65|2己)(?!\d)|環東大道")
+STOP_NAME = re.compile(r"[\w .()（）\-·、&'／]{1,60}")
+MAX_METERS, MAX_SECONDS = 500, 120
+
+
+def routed(points, mode, end_radius=60, geometry=False):
+    port = int(
+        os.getenv(
+            {
+                "foot": "OMI_FOOT_PORT",
+                "yellow": "OMI_YELLOW_PORT",
+                "car": "OMI_CAR_PORT",
+            }[mode],
+            {"foot": "5127", "yellow": "5001", "car": "5128"}[mode],
+        )
     )
-    path = f"{coord(a[::-1])};{coord(b[::-1])}"
-    url = f"http://127.0.0.1:{port}/route/v1/{profile}/{path}?overview=false&radiuses=60;{end_radius}"
+    profile = "foot" if mode == "foot" else "driving"
+    path = ";".join(coord(p[::-1]) for p in points)
+    radii = ";".join(["60"] + ["35"] * (len(points) - 2) + [str(end_radius)])
+    query = "overview=full&geometries=geojson" if geometry else "overview=false"
+    if len(points) > 2:
+        query += "&continue_straight=true"
+    if mode == "yellow":
+        query += "&steps=true"
+    url = f"http://127.0.0.1:{port}/route/v1/{profile}/{path}?{query}&radiuses={radii}"
     try:
         with LOCAL.open(url, timeout=2) as res:
             reply = json.load(res)
         if reply["code"] != "Ok":
             return None
         leg = reply["routes"][0]
-        gap = sum(w["distance"] for w in reply["waypoints"])
-        if leg["distance"] + gap < meters(a, b) * 0.93:
+        if mode == "yellow" and any(
+            YELLOW_BAN.search(str(step.get(k, "")))
+            for part in leg["legs"]
+            for step in part["steps"]
+            for k in ("name", "ref", "destinations")
+        ):
             return None
-        return leg["duration"] + gap / 1.2
+        gap = sum(w["distance"] for w in reply["waypoints"])
+        if leg["distance"] + gap < meters(points[0], points[-1]) * 0.93:
+            return None
+        leg["gap"] = gap
+        return leg
     except (OSError, KeyError, ValueError, IndexError):
         return None
 
 
-def rank(items, dest, origin, routing=route):
+def route(a, b, mode, end_radius=60):
+    leg = routed([a, b], mode, end_radius)
+    return leg["duration"] + leg["gap"] / 1.2 if leg else None
+
+
+def service_allowed(kind, name):
+    # OSM shop=convenience also includes parcel counters and small grocers.
+    if not STOP_NAME.fullmatch(name) or BLOCK.search(name):
+        return False
+    if kind == "convenience":
+        return bool(
+            re.search(
+                "7-?Eleven|7-11|全家|FamilyMart|萊爾富|Hi-Life|OK(?:超商|便利|[- ]?Mart|$)|便利商店",
+                name,
+                re.IGNORECASE,
+            )
+        )
+    return kind == "fuel" and not re.search("瓦斯|加氣|柴油專|漁船|漁港", name)
+
+
+def along_route(origin, end, mode, requested, services):
+    """Shortlist on the original polyline, then price the entire diversion together."""
+    direct = routed([origin, end], mode, geometry=True)
+    if not direct:
+        return None
+    grid = defaultdict(list)
+    for kind, name, lat, lon in services:
+        if kind in requested and service_allowed(kind, name):
+            grid[int(lat * 1000), int(lon * 1000)].append((kind, name, (lat, lon)))
+    nearest = {}
+    for i, (lon, lat) in enumerate(direct["geometry"]["coordinates"]):
+        x, y = int(lat * 1000), int(lon * 1000)
+        for dx, dy in itertools.product((-1, 0, 1), repeat=2):
+            for stop in grid.get((x + dx, y + dy), ()):
+                d = meters((lat, lon), stop[2])
+                if d <= 60 and (stop not in nearest or d < nearest[stop][0]):
+                    nearest[stop] = (d, i)
+    pool = []
+    for kind in requested:
+        pool.extend(
+            sorted(
+                (d, i, k, n, p) for (k, n, p), (d, i) in nearest.items() if k == kind
+            )[:6]
+        )
+    best = None
+    for size in range(len(requested), 0, -1):
+        for group in itertools.combinations(pool, size):
+            if len({r[2] for r in group}) != size:
+                continue
+            stops = [
+                {"kind": k, "name": n, "point": p}
+                for _, i, k, n, p in sorted(group, key=lambda row: row[1])
+            ]
+            via = routed([origin, *(s["point"] for s in stops), end], mode)
+            if not via:
+                continue
+            # Include the out-and-back gap between a mapped POI and the road.
+            gap = 2 * max(0, via["gap"] - direct["gap"])
+            distance = math.ceil(max(0, via["distance"] - direct["distance"]) + gap)
+            seconds = math.ceil(
+                max(0, via["duration"] - direct["duration"]) + gap / 1.2
+            )
+            if (
+                distance <= min(MAX_METERS, direct["distance"] * 0.1)
+                and seconds <= MAX_SECONDS
+                and (
+                    not best or (seconds, distance) < (best["seconds"], best["meters"])
+                )
+            ):
+                best = {"stops": stops, "seconds": seconds, "meters": distance}
+        if best:
+            return best
+    return None
+
+
+def rank(items, dest, origin, routing=route, *, mode="car", scenario="outing"):
     walking = []
     for name, pos, source in sorted(items, key=lambda item: meters(dest, item[1])):
         if meters(pos, dest) > 1800:
             break
+        if not eligible(source, scenario) or BLOCK.search(name):
+            continue
         secs = routing(pos, dest, "foot", 100)
         if secs is not None and secs <= 1500:
-            walking.append((max(1, math.ceil(secs / 60)), name, pos, source))
+            walking.append(
+                {
+                    "minutes": max(1, math.ceil(secs / 60)),
+                    "name": name,
+                    "point": pos,
+                    "source": source,
+                    **classify(source),
+                }
+            )
     chosen = []
     start = origin
-    for minutes, name, pos, source in sorted(
-        walking, key=lambda w: (w[0], w[3] == INFERRED, w[1])
-    ):
-        if any(meters(pos, c["point"]) < 60 or c["name"] == name for c in chosen):
+    for item in sorted(walking, key=lambda c: priority(c, scenario)):
+        pos = item["point"]
+        if any(
+            meters(pos, c["point"]) < 60 or c["name"] == item["name"] for c in chosen
+        ):
             continue
-        if start and routing(start, pos, "car") is None:
+        if start and routing(start, pos, mode) is None:
             continue
-        if routing(pos, dest, "car", 100) is None:
+        if routing(pos, dest, mode, 100) is None:
             continue
-        chosen.append(
-            {"minutes": minutes, "name": name, "point": pos, "source": source}
-        )
+        chosen.append(item)
         start = pos
         if len(chosen) == 3:
             break
     return chosen
 
 
-def directions(dest, choices=(), origin=None):
+def directions(dest, choices=(), origin=None, mode="car"):
     args = {"api": 1, "travelmode": "driving", "destination": coord(dest)}
+    if mode == "yellow":
+        args["avoid"] = "highways"
     if choices:
         args["waypoints"] = "|".join(coord(c["point"]) for c in choices)
-        if origin:
-            args["origin"] = coord(origin)
+    if origin:
+        args["origin"] = coord(origin)
     return "https://www.google.com/maps/dir/?" + urlencode(args)
 
 
@@ -561,7 +706,7 @@ def nearest_sample(sweep, road, pos):
     )
 
 
-def observed_shoulders(root, sweep, choices, hazards, conflicts):
+def observed_shoulders(root, sweep, choices, hazards, conflicts, mode="car"):
     """Keep undated and conflicting records visible for follow-up."""
     path = root / "observations.json"
     if not path.exists():
@@ -579,7 +724,7 @@ def observed_shoulders(root, sweep, choices, hazards, conflicts):
         blocked = (
             match.get("blocked")
             or restricted(pos, hazards, conflicts)
-            or curb_ban(row)
+            or curb_ban(row, mode)
             or row.get("marking", "white_edge") != "white_edge"
         )
         leads.append(
@@ -606,7 +751,7 @@ def recent(date, now, until):
     )
 
 
-def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until):
+def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until, mode="car"):
     """Join individual aerial observations to dated, same-side free reports."""
     days = {t.astimezone(TAIWAN).strftime("%m-%d") for t in (now, until)}
     for lead in leads:
@@ -632,7 +777,7 @@ def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until):
             for bay in section["bays"]:
                 pos = point(bay["point"])
                 if (
-                    curb_ban(bay)
+                    curb_ban(bay, mode)
                     or bay.get("marking", "white_edge") != "white_edge"
                     or not bay.get("photo")
                     or not (
@@ -673,18 +818,32 @@ def arrival(local, center, entrances):
     return matches[0] if len(matches) == 1 else center
 
 
-def render(label, dest, choices, origin, finish, leads=(), center=None):
-    lines = [
-        f"開車去{label}｜免費停車"
-        + ("，依序找位，停車前先確認現場限制。" if choices else "")
-    ]
+def render(label, dest, choices, origin, finish, leads=(), center=None, plan=None):
+    plan = plan or {}
+    mode = plan.get("vehicle", "car")
+    scenario = plan.get("scenario", "outing")
+    vehicle_label = "騎黃牌重機" if mode == "yellow" else "開車"
+    lines = [f"{vehicle_label}去{label}｜免費停車", STRATEGY[scenario]]
+    if plan.get("until"):
+        lines.append(
+            "預計停到 "
+            + stamp(plan["until"]).astimezone(TAIWAN).strftime("%m/%d %H:%M")
+            + "（台灣時間）"
+        )
     for i, item in enumerate(choices, 1):
         if item["source"] == OBSERVED:
-            place = f"白線路肩｜{item['name']} {coord(item['point'])}，曾實停免費"
+            place = f"{item['name']} {coord(item['point'])}，曾實停免費"
         else:
             place = f"{item['name']}（{item['source']}） {coord(item['point'])}"
-        lines.append(f"{i}. {place}，步行約 {item['minutes']} 分")
-    if any(c["source"] in (OBSERVED, INFERRED) for c in choices):
+        info = classify(item["source"])
+        lines.append(
+            f"{i}. 【{info['kind']}・風險{info['risk']}】{place}，步行約 {item['minutes']} 分｜{info['stay']}"
+        )
+    if mode == "yellow" and choices:
+        lines.append(
+            "黃牌可停小型車格，先看車種限制與場規。路邊順向靠邊，前輪或後輪外側距路緣不逾 30 公分（道安規則第 112 條）。Maps 會重算，已設避開高速公路，仍須核對禁行路段。"
+        )
+    if any(c["source"] in (OBSERVED, INFERRED, "路側查核") for c in choices):
         lines.append(
             "路肩須整車停在白線外，確認無紅黃線、禁停牌、私人告示或費用。遇彎道、險坡、狹路警告標誌、槽化線、交通島或施工路段就跳過。"
         )
@@ -695,10 +854,22 @@ def render(label, dest, choices, origin, finish, leads=(), center=None):
     if any(c["source"] in CURB_SOURCES for c in choices):
         lines.append(
             "白線或無標線都不保證能停。避開路口 10 公尺內、站牌前後各 10 公尺內、消防栓與消防車出入口 5 公尺內，"
-            "勿占行人動線、公共場所出入口或妨礙通行。順向靠右（單行道靠邊），前後輪外側距路緣各不超過 40 公分（道安規則第 111、112 條）。"
+            "勿占行人動線、公共場所出入口或妨礙通行（道安規則第 111、112 條）。"
+            + (
+                "順向靠右（單行道靠邊），前後輪外側距路緣各不超過 40 公分。"
+                if mode == "car"
+                else ""
+            )
         )
     if len(choices) < 3:
-        lines.append(f"目前證據足夠的有 {len(choices)} 處，其他路側位置尚待查核。")
+        lines.append(
+            f"目前證據足夠的有 {len(choices)} 處。"
+            + (
+                "無過夜依據的路側與場站均略過。"
+                if scenario == "overnight"
+                else "其他位置尚待查核。"
+            )
+        )
     for lead in leads:
         pos = point(lead["point"])
         if (
@@ -713,9 +884,30 @@ def render(label, dest, choices, origin, finish, leads=(), center=None):
             else "當日標誌、管制與通行空間待查，不列入導航。"
         )
         lines.append(f"白線路肩候選｜{lead['name']} {coord(pos)}，曾實停免費。{note}")
+    detour = plan.get("detour")
+    found = set()
+    if detour:
+        stops = detour["stops"]
+        found = {s["kind"] for s in stops}
+        names = " → ".join(SERVICES[s["kind"]] + " " + s["name"] for s in stops)
+        lines.append(
+            f"順路補給｜{names}，全程多約 {detour['meters']} 公尺、{detour['seconds']} 秒，不含停留。營業與停放依店規，不列為停車備案。"
+        )
+        lines.append(
+            "先補給到第 1 處 " + directions(choices[0]["point"], stops, origin, mode)
+        )
+    for k in plan.get("requested", []):
+        if k not in found:
+            lines.append(SERVICES[k] + "未能確認順路，略過。")
     if choices:
-        lines.append("依序找位 " + directions(dest, choices, origin))
-        lines.append("停留後直達終點 " + directions(finish))
+        if detour and len(choices) > 1:
+            lines.append(
+                "第 1 處無位再續行 "
+                + directions(dest, choices[1:], choices[0]["point"], mode)
+            )
+        elif not detour:
+            lines.append("依序找位 " + directions(dest, choices, origin, mode))
+        lines.append("停留後直達終點 " + directions(finish, mode=mode))
     endpoint = (
         "地圖標示的主要入口"
         if center and meters(point(center), dest) > 1
@@ -729,8 +921,8 @@ def render(label, dest, choices, origin, finish, leads=(), center=None):
 
 def parse(event):
     text = event.get("text", "")
-    mode = event.get("mode")
-    if mode and mode not in {"car", "driving", "汽車", "開車", "drive"}:
+    mode = "yellow" if vehicle(event) == "yellow" else event.get("mode")
+    if mode and mode not in {"yellow", "car", "driving", "汽車", "開車", "drive"}:
         return False, None
     if not mode and (
         not re.search(
@@ -747,12 +939,16 @@ def parse(event):
         )
         if match:
             dest = re.split(
-                r"開車出發|出發|找停車|停車|[，！。？]|附近有|怎麼走|[ ,]+(?:我|現在)?開車",
+                r"開車出發|出發|順路|沿途|過夜|短停|買東西|找免費停車|免費停車|找停車|停車|[，！。？]|附近有|怎麼走|[ ,]+(?:我|現在)?開車",
                 match[1],
             )[0].strip()
-        elif re.search(r"[，, ]+(?:我|現在|今天|明天)?(?:開車|自駕)", text):
+        elif re.search(
+            r"[，, ]+(?:我|現在|今天|明天)?(?:開車|自駕|騎黃牌(?:重機)?)", text
+        ):
             dest = re.split(r"[，, ]+", text)[0]
-        elif re.search(r"^(?:我要|我|現在)?(?:開車|自駕)[，,：: ]+", text):
+        elif re.search(
+            r"^(?:我要|我|現在)?(?:開車|自駕|騎黃牌(?:重機)?)[，,：: ]+", text
+        ):
             dest = re.split(r"[，,：: ]+", text)[1]
     return True, dest
 
@@ -769,7 +965,9 @@ def handle(event, root, now=None, trusted=None):
         return hold("目的地尚未解析")
     now = now or dt.datetime.now(TAIWAN)
     trusted = trusted or {}
-    until = stamp(event["until"]) if event.get("until") else now + dt.timedelta(hours=4)
+    mode = vehicle(event)
+    scenario, requested = preferences(event)
+    scenario, until = window(event, now, scenario)
     if until <= now or until > now + dt.timedelta(hours=24):
         return hold("請在出發前重新查核時效")
     maps = Path(os.getenv("OMI_MAP_DIR", root))
@@ -809,7 +1007,10 @@ def handle(event, root, now=None, trusted=None):
         for _, kind, pos, _, _ in local
         if kind in ("stop", "gate", "hydrant")
     ]
-    screened = road_screen(maps, root, version, sweep, dest, hazards)
+    services = []
+    screened = road_screen(
+        maps, root, version, sweep, dest, hazards, services if requested else None
+    )
     if not screened:
         warnings.append("缺同版道路限制資料，路側暫不導航")
     lots = [(name, pos, tags) for name, kind, pos, _, tags in local if kind == "lot"]
@@ -817,6 +1018,11 @@ def handle(event, root, now=None, trusted=None):
         if (
             tags.get("access", "yes") not in ("yes", "public")
             or tags.get("fee", "no") != "no"
+            or tags.get("motorcycle" if mode == "yellow" else "motorcar")
+            in ("no", "private", "customers")
+            or tags.get("opening_hours", "24/7") != "24/7"
+            or tags.get("maxstay")
+            or tags.get("overnight") == "no"
             or any(k in tags for k in ("fee:conditional", "access:conditional"))
             or BLOCK.search(name)
         ):
@@ -869,8 +1075,8 @@ def handle(event, root, now=None, trusted=None):
         "curbs", []
     )
     if records:
-        hazards.extend(curb_restrictions(records, now))
-        active = list(verified_curbs(records, now, hazards, until))
+        hazards.extend(curb_restrictions(records, now, mode=mode))
+        active = list(verified_curbs(records, now, hazards, until, mode))
         # Keep one alternative per physical stretch and require a matching scanned side.
         for name, pos, source, sample, road in active:
             if any(
@@ -884,7 +1090,7 @@ def handle(event, root, now=None, trusted=None):
     # A current unmarked-road survey can still qualify on its own, but it
     # contradicts a report that relies on a white edge at the same location.
     shoulder_hazards = hazards + list(curb_restrictions(records, now, white_only=True))
-    leads = observed_shoulders(root, sweep, [], shoulder_hazards, conflicts)
+    leads = observed_shoulders(root, sweep, [], shoulder_hazards, conflicts, mode)
     items.extend(
         shoulder_options(
             leads,
@@ -894,6 +1100,7 @@ def handle(event, root, now=None, trusted=None):
             conflicts,
             now,
             until,
+            mode,
         )
     )
     items = [
@@ -902,7 +1109,24 @@ def handle(event, root, now=None, trusted=None):
         if meters(i[1], dest) <= 1800
         and not any(meters(i[1], p) <= 35 for p in conflicts)
     ]
-    choices = rank(items, dest, origin)
+    choices = rank(items, dest, origin, mode=mode, scenario=scenario)
+    if scenario == "overnight":
+        leads = []
+    if mode == "yellow" and not choices:
+        warnings.append("無符合條件的黃牌候選或路徑，未改用汽車路網")
+    detour = (
+        along_route(origin, choices[0]["point"], mode, requested, services)
+        if origin and choices and requested
+        else None
+    )
+    plan = {
+        "scenario": scenario,
+        "vehicle": mode,
+        "until": until.isoformat(timespec="minutes"),
+        "requested": requested,
+        "detour": detour,
+        "options": choices,
+    }
     leads = [
         lead
         for lead in leads
@@ -917,10 +1141,11 @@ def handle(event, root, now=None, trusted=None):
         "action": "replace",
         "complete": len(choices) == 3,
         "choices": choices,
-        "reply": render(label, dest, choices, origin, finish, leads, center),
+        "reply": render(label, dest, choices, origin, finish, leads, center, plan),
         "leads": leads,
         "warnings": warnings,
         "audit": {
+            "plan": plan,
             "destination": dest,
             "center": center,
             "city": city,

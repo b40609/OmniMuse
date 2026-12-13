@@ -9,7 +9,7 @@ from zipfile import ZipFile
 def build(output):
     root = Path(__file__).resolve().parent
     with ZipFile(output, "x") as z:
-        for name in ("omi_gate.py", "parking.py", "acceptance.py"):
+        for name in ("omi_gate.py", "parking.py", "plans.py", "acceptance.py"):
             z.writestr(name, (root / name).read_bytes())
         z.writestr(
             "__main__.py",

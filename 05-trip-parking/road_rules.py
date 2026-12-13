@@ -43,16 +43,42 @@ def way_ban(tags):
     return None
 
 
+def service(obj):
+    tags = obj.tags
+    if tags.get("shop") == "convenience":
+        kind = "convenience"
+    elif tags.get("amenity") == "fuel":
+        kind = "fuel"
+    else:
+        return
+    if any(
+        tags.get(k) in ("private", "no", "permit")
+        for k in ("access", "vehicle", "motor_vehicle")
+    ):
+        return
+    name = tags.get("name") or tags.get("brand") or tags.get("operator")
+    if not name:
+        return
+    if obj.is_node():
+        return [kind, name, obj.location.lat, obj.location.lon]
+    nodes = [(n.lat, n.lon) for n in obj.nodes if n.location.valid()]
+    if nodes and obj.is_closed():
+        return [kind, name, *(round(sum(v) / len(v), 7) for v in zip(*nodes[:-1]))]
+
+
 def build_rules(pbf, output):
     import osmium as osm
 
     stream = osm.FileProcessor(pbf, osm.osm.NODE | osm.osm.WAY)
-    stream.with_filter(
-        osm.filter.KeyFilter("highway", "railway", "amenity", "emergency")
+    stream.with_locations().with_filter(
+        osm.filter.KeyFilter("highway", "railway", "amenity", "emergency", "shop")
     )
+    services = []
     blocked, points = {}, []
     for obj in stream:
         tags = obj.tags
+        if stop := service(obj):
+            services.append(stop)
         highway = tags.get("highway")
         if obj.is_way():
             if highway and (reason := way_ban(dict(tags))):
@@ -75,9 +101,18 @@ def build_rules(pbf, output):
         "stamp": stream.header.get("osmosis_replication_timestamp"),
         "blocked": blocked,
         "points": points,
+        "services": services,
     }
     Path(output).write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-    print(data["stamp"], "blocked ways", len(blocked), "hazards", len(points))
+    print(
+        data["stamp"],
+        "blocked ways",
+        len(blocked),
+        "hazards",
+        len(points),
+        "services",
+        len(services),
+    )
 
 
 if __name__ == "__main__":
