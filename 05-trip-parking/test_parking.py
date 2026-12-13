@@ -8,6 +8,7 @@ import omi_gate
 import parking
 from omi_gate import SAFE, check, dispatch, intercept
 from parking import TAIWAN, coord, parse, rank, read_tdx, tainan, verified_curbs
+from road_rules import way_ban
 
 NOW = dt.datetime(2026, 12, 13, 12, tzinfo=TAIWAN)
 P = (23.01, 120.2)
@@ -266,6 +267,38 @@ class EvidenceTests(unittest.TestCase):
             )
 
         self.assertEqual(len(accept({})), 1)
+        self.assertEqual(
+            len(accept({"marking": "unmarked", "front_cm": 40, "rear_cm": 40})), 1
+        )
+        for changes in [
+            {"marking": "red"},
+            {"marking": "yellow"},
+            {"marking": "divider"},
+            {"road_kind": "expressway"},
+            {"road_kind": "motorway"},
+            {"rear_cm": 41},
+            {"front_cm": 41},
+            {"front_cm": -1},
+            {"front_cm": float("nan")},
+            {"prohibitions": ["signed_bend"]},
+            {"prohibitions": ["public_entrance"]},
+            {"marking": "unmarked", "free_all_day": False},
+            {"hazard": "crossing"},
+        ]:
+            self.assertFalse(accept(changes), changes)
+        for kind, limit in [
+            ("stop", 10),
+            ("junction", 10),
+            ("fire_exit", 5),
+            ("hydrant", 5),
+        ]:
+            for value in (0, limit, None, -1):
+                self.assertFalse(accept({kind + "_m": value}))
+            self.assertEqual(len(accept({kind + "_m": limit + 0.1})), 1)
+            for direction in (-1, 1):
+                for offset, allowed in [(4.9, False), (5.1, True)]:
+                    pos = (P[0] + direction * (limit + offset) / 111195, P[1])
+                    self.assertEqual(bool(accept({}, [(kind, pos)])), allowed)
         for flag in flags:
             self.assertFalse(accept({flag: False}))
         self.assertFalse(accept({"source": "streetview"}))
@@ -309,6 +342,56 @@ class EvidenceTests(unittest.TestCase):
         ranked = rank(items, P, None, lambda *_: 61)
         self.assertEqual(len(ranked), 1)
         self.assertEqual(ranked[0]["minutes"], 2)
+
+
+class RoadRuleTests(unittest.TestCase):
+    def test_osm_exclusions(self):
+        for tags in [
+            {"highway": "trunk"},
+            {"highway": "motorway_link"},
+            {"motorroad": "yes"},
+            {"expressway": "yes"},
+            {"bridge": "viaduct"},
+            {"tunnel": "yes"},
+            {"junction": "roundabout"},
+            {"parking:both:restriction": "no_stopping"},
+            {"parking:lane:left": "no_parking"},
+            {"parking:right:fee": "yes"},
+            {"parking:condition:both": "ticket"},
+            {"motor_vehicle": "private"},
+        ]:
+            self.assertTrue(way_ban(tags), tags)
+        self.assertIsNone(
+            way_ban({"highway": "tertiary", "bridge": "no", "parking:left:fee": "no"})
+        )
+
+    def test_junction_requires_three_distinct_arms(self):
+        db = Mock()
+        db.execute.return_value = [
+            (1, "R", "[[23.009,120.2],[23.01,120.2],[23.011,120.2]]"),
+            (2, "S", "[[23.01,120.2],[23.01,120.201]]"),
+            (3, "R", "[[23.011,120.2],[23.01,120.2]]"),
+        ]
+        hazards = []
+        self.assertTrue(list(parking.curbs(db, P, junctions=hazards)))
+        self.assertEqual(hazards, [("junction", P)])
+
+    def test_match_map_version_and_apply_restrictions(self):
+        data = Mock()
+        data.is_file.return_value = True
+        data.read_bytes.return_value = b'{"stamp":"v1","blocked":{"1":"bridge"},"points":[["crossing",23.01,120.2]]}'
+        root = Mock()
+        root.__truediv__ = Mock(return_value=data)
+        for version, reason in (("v1", "bridge"), ("v2", "missing_rules")):
+            samples = [{"id": "1/0/0/-1"}, {"id": "2/1/0/1"}]
+            hazards = []
+            self.assertEqual(
+                parking.road_screen(root, root, version, samples, P, hazards),
+                version == "v1",
+            )
+            self.assertEqual(samples[0]["blocked"], reason)
+            self.assertEqual("blocked" in samples[1], version == "v2")
+            self.assertEqual(hazards, [("crossing", P)] if version == "v1" else [])
 
 
 class ParkingEvidenceTests(unittest.TestCase):
@@ -402,6 +485,23 @@ class ParkingEvidenceTests(unittest.TestCase):
             len(self.options(hazards=list(parking.curb_restrictions([row], NOW)))), 1
         )
         self.assertEqual(self.options(NOW.replace(day=29, hour=23)), [])
+        survey = dict(row, marking="unmarked", no_sign_or_marking_ban=True)
+        self.assertEqual(list(parking.curb_restrictions([survey], NOW)), [])
+        hazards = list(parking.curb_restrictions([survey], NOW, white_only=True))
+        self.assertEqual(len(self.options(hazards=hazards)), 1)
+
+    def test_exclusion_applies_to_inferred_bay(self):
+        for changes in (
+            {"marking": "red"},
+            {"marking": "unmarked"},
+            {"prohibitions": ["traffic_island"]},
+            {"fire_exit_m": 5},
+        ):
+            self.edge["bays"] = [dict(self.bay, **changes)]
+            self.assertEqual(len(self.options()), 1)
+        self.edge["bays"] = [self.bay]
+        self.samples[0]["blocked"] = "tunnel"
+        self.assertEqual(len(self.options()), 1)
 
     def test_gate_requires_matching_map_elements(self):
         place = ("甲", "place", P, "w1", {})

@@ -10,6 +10,7 @@ import osmium
 from build_counties import build as boundaries
 from build_index import build as index
 from parking import stamp
+from road_rules import build_rules
 
 
 def state(sequence):
@@ -58,6 +59,7 @@ def stage(base, folder, sequence):
     print(prev, current, count, flush=True)
     boundaries(str(output), str(folder / "counties.json"))
     index(str(output), str(folder / "tw.db"))
+    build_rules(str(output), folder / "road_rules.json")
 
 
 if __name__ == "__main__":

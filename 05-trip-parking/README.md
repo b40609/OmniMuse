@@ -13,7 +13,7 @@
 ## 哪些位置可列入
 
 1. 限一般小客車可用。臺南市需列為公有免費、有一般小型車位、無收費時段或費率、無專用限制，排除共用座標與已知零位。另查收費、民營、即時與 OSM 衝突。TDX 限 24 小時內快照，明列免費、公有、全天、小客車適用，條件不明不採用。免費前幾小時、折抵、空白價格、到處有人停均不算。南科二路立體場因[管理局收費管理要點](https://www.stsp.gov.tw/STSIPA_UPLOAD/Regulation/1748835136963.pdf)與[園區說明](https://w3.stsp.gov.tw/web/WEB/Jsp/Page/cindex.jsp?PageNbr=4&frontTarget=DEFAULT&thisRootID=94)有條件收費，明確排除該座標周邊 35 公尺。
-2. 以目的地 600 公尺內可取得的道路幾何，每段每側最多相隔 20 公尺取樣，向中心線外移約 5 公尺。這是補查清單，不能代替目視、測寬或公告。執行機以 `sh trip.sh <資料目錄> --audit` 從 stdin 讀事件並輸出 review。路肩不要求有格線。路肩可依下列逐點查核，或依末段的實停與航照條件列為候選。
+2. 以目的地 600 公尺內可取得的道路幾何，每段每側最多相隔 20 公尺取樣，向中心線外移約 5 公尺。這是補查清單，不能代替目視、測寬或公告。執行機以 `sh trip.sh <資料目錄> --audit` 從 stdin 讀事件並輸出 review。路肩不要求有格線。詳見[台灣法規、現場檢核與圖資限制](PARKING_LAW.md)。路肩可依下列逐點查核，或依末段的實停與航照條件列為候選。
 3. 受信任目錄的 `curbs.json` 是紀錄陣列。每筆含 sample_id、point、road、side、source（authority 或 field_audit）、reference、checked、expires。須在取樣點 5 公尺內，來源可追溯，檢核時間 24 小時內且有效期涵蓋停留。所有布林檢查見 `parking.py` 的 verified_curbs。包括公共道路、路面邊線、寬度、方向、出入口、行人動線、消防、無禁停、無阻礙、無特殊與臨時管制、全日免費。資料夾必須由可信查核者維護，程式不驗證照片真偽。
 4. 依[道路交通安全規則第 111、112 條](https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=K0040013)，排除禁止臨停處、交岔路口與公車招呼站 10 公尺內、消防栓與消防車出入口 5 公尺內、公共場所出入口、妨礙通行等。程式對已知站點及消防栓或出入口另採 15、10 公尺保守範圍。這是定位誤差緩衝。路口等缺圖條件仍須獨立查核。
 5. 篩選 1.8 公里半徑、步行估計 25 分鐘內，先依步行時間排序，排除同名或相距未滿 60 公尺的重複點。汽車路網逐段檢查，步行路網估至地圖定位點。具名場館若在 map_notes.json 有主要入口對照，且本機圖資同時命中場館和唯一入口，就用入口估時與導航，audit.center 保留原中心，停車點貼路上限 60 公尺、目的地 100 公尺，間隙以每秒 1.2 公尺計。未核實實際出入口、跨越障礙或即時空位。依 [Google Maps URLs](https://developers.google.com/maps/documentation/urls/get-started)產生最多三個依序中途點與無中途點的直達連結。部分客戶端可能忽略中途點。
@@ -22,7 +22,7 @@
 
 Windows 入口為 `pwsh -File C:/osrm-tw/omi-parking-1213/trip.ps1 南科考古館`。WSL Ubuntu 24.04 的資料目錄為 `/mnt/c/osrm-tw/omi-parking-1213`。將 trip.sh、parking.py、omi_gate.py、smoke.py、field_check.py、map_notes.json、trip.ps1 放入同一目錄。trip.sh 啟動既有 Docker 容器並檢查就緒，僅綁定 loopback。重建時使用同一份台灣 PBF 和新目錄。
 
-- 以 `uv run --no-project --with osmium==4.4.0 python build_index.py <PBF> <新目錄>/tw.db` 建索引，改用 build_counties.py 與 counties.json 建縣市界。缺整縣市多邊形時以行政區界補足，未保證所有離島與區界。索引超過 30 天停止推薦。尚未安裝排程自動重建。
+- 以 `uv run --no-project --with osmium==4.4.0 python build_index.py <PBF> <新目錄>/tw.db` 建索引，並以 `uv run --no-project --with osmium==4.4.0 python road_rules.py <PBF> <新目錄>/road_rules.json` 建立同版路側限制。舊版索引可將相同時間戳的限制檔放在執行機資料目錄。改用 build_counties.py 與 counties.json 建縣市界。缺整縣市多邊形時以行政區界補足，未保證所有離島與區界。索引超過 30 天停止推薦。尚未安裝排程自動重建。
 - [OSRM](https://github.com/Project-OSRM/osrm-backend/releases) v26.11.0 各自在獨立目錄使用 foot.lua、car.lua 跑 osrm-extract、osrm-partition、osrm-customize，最後 osrm-routed --algorithm mld。容器 omi-parking-foot 對應 5127、omi-parking-car 對應 5128，皆轉至容器 5000。既有重機路網不共用。
 - `python -B -m unittest -q` 驗證攔截與拒絕條件。在 WSL 執行 `python3 -B smoke.py /mnt/c/osrm-tw/omi-parking-1213` 走完整本機查詢。詳見 [驗證與資料來源](VALIDATION.md)。上線還要以 Muse 實際訊息重播、確認沒有先送模型串流，並在手機點開兩條連結。
 - 其餘出遊、沿路停靠與重機規則見 [方法](方法.md)。
@@ -30,12 +30,12 @@ Windows 入口為 `pwsh -File C:/osrm-tw/omi-parking-1213/trip.ps1 南科考古�
 ## 既有 pc-link 接入與回復
 
 1. 在 Muse 端先備份現行收訊處理器和設定，記錄雜湊及回復路徑。隔離送出端，保留原本的事件解析、定位與行程狀態。不要修改規則檔。
-2. 在執行機本目錄用 `python -B bundle.py parking-shoulders.pyz` 建立新檔，記錄 SHA-256。Muse 可透過既有 SSH 執行固定命令 `wsl.exe -d Ubuntu-24.04 --exec cat /mnt/c/osrm-tw/omi-parking-1213/parking-shoulders.pyz`，以 binary stdout 存到新檔，核對部署端公布的雜湊。不要從範本複製連線設定。
-3. 在 Muse 的收訊服務環境先跑 `python3 -B parking-shoulders.pyz --verify`。正式處理事件時移除 --verify，輸入單一 JSON，依上面接入契約處理 stdout。退出碼 2 仍要讀 hold。只有 pass 放行。會員查詢沿用服務既有的 TDX 環境變數。若僅在 Windows 回放，可透過 SSH 執行下面命令，不帶會員資料。
+2. 在執行機本目錄用 `python -B bundle.py parking-law.pyz` 建立新檔，記錄 SHA-256。Muse 可透過既有 SSH 執行固定命令 `wsl.exe -d Ubuntu-24.04 --exec cat /mnt/c/osrm-tw/omi-parking-1213/parking-law.pyz`，以 binary stdout 存到新檔，核對部署端公布的雜湊。不要從範本複製連線設定。
+3. 在 Muse 的收訊服務環境先跑 `python3 -B parking-law.pyz --verify`。正式處理事件時移除 --verify，輸入單一 JSON，依上面接入契約處理 stdout。退出碼 2 仍要讀 hold。只有 pass 放行。會員查詢沿用服務既有的 TDX 環境變數。若僅在 Windows 回放，可透過 SSH 執行下面命令，不帶會員資料。
 4. 在真實收訊入口注入同一事件，截留送出，核對只回一則、一般模型零呼叫、順序與定位。另驗反例與斷線。若驗收不符，停止發送停車結果並回復處理器備份。
 
 ```text
-wsl.exe -d Ubuntu-24.04 --exec env OMI_PARKING_LOCAL=/mnt/c/osrm-tw/omi-parking-1213 python3 -B /mnt/c/osrm-tw/omi-parking-1213/parking-shoulders.pyz --verify
+wsl.exe -d Ubuntu-24.04 --exec env OMI_PARKING_LOCAL=/mnt/c/osrm-tw/omi-parking-1213 python3 -B /mnt/c/osrm-tw/omi-parking-1213/parking-law.pyz --verify
 ```
 
 受信任資料目錄的 observations.json 接受實停回報陣列。type=white_edge、source=observed_free、reported 為日期，另需 name、road、point。實停紀錄需距同路名最近取樣 8 公尺內，日期不得在未來，至離開時須未滿 30 天。未註日期或過期的紀錄只供補查。
@@ -48,4 +48,4 @@ wsl.exe -d Ubuntu-24.04 --exec env OMI_PARKING_LOCAL=/mnt/c/osrm-tw/omi-parking-
 
 臺中以市府[收費資訊](https://data.gov.tw/dataset/83754)和[位置資料](https://data.gov.tw/dataset/84195)的唯一公有場編號比對。僅採明列免費、全時段適用、有車格且未發現限制的場站。資料來源失效或費率不明不推薦。
 
-升級須同步執行機的 parking.py、map_notes.json 和收訊端閘門套件，舊閘門不接受新增來源。實停資料留在執行機。以 python3 -B field_check.py <資料目錄> <緯度,經度> <套件路徑> 對本機正式資料回放。輸出含起點，只留在私人目錄。
+升級須同步執行機的 parking.py、map_notes.json、road_rules.json 和收訊端閘門套件，舊閘門不接受新增來源。實停資料留在執行機。以 python3 -B field_check.py <資料目錄> <緯度,經度> <套件路徑> 對本機正式資料回放。輸出含起點，只留在私人目錄。

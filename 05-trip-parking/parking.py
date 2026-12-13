@@ -11,7 +11,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
@@ -126,16 +126,20 @@ def nearby(db, p, radius):
     ]
 
 
-def curbs(db, dest, radius=600):
+def curbs(db, dest, radius=600, junctions=None):
     """Coverage list, not parking rights. Sample both sides at <=20 m spacing."""
     y, x = dest
-    dy, dx = radius / 110000, radius / 98000
+    dy, dx = (radius + 30) / 110000, (radius + 30) / 98000
+    neighbors = defaultdict(set)
     sql = """SELECT ref,name,geometry FROM road JOIN bounds USING(ref)
         WHERE south<=? AND north>=? AND west<=? AND east>=? ORDER BY ref"""
     for ref, name, geometry in db.execute(sql, (y + dy, y - dy, x + dx, x - dx)):
         pts = json.loads(geometry)
         for i, (a, b) in enumerate(itertools.pairwise(pts)):
             length = meters(a, b)
+            if junctions is not None and length >= 0.1:
+                neighbors[tuple(a)].add(tuple(b))
+                neighbors[tuple(b)].add(tuple(a))
             if length < 0.1 or meters(dest, a) > radius + length + 6:
                 continue
             n = math.ceil(length / 20)
@@ -155,6 +159,12 @@ def curbs(db, dest, radius=600):
                             "point": point(p),
                             "status": "unverified",
                         }
+    if junctions is not None:
+        junctions.extend(
+            ("junction", p)
+            for p, arms in neighbors.items()
+            if len(arms) >= 3 and meters(p, dest) <= radius + 30
+        )
 
 
 def tainan(data):
@@ -364,14 +374,77 @@ CURB_CHECKS = {
 }
 
 
-def curb_restrictions(records, now):
+# 道路交通安全規則 §111 I 2, §112 I 1. Keep statutory distances
+# separate from the location tolerance used with map points.
+LEGAL_METERS = {"junction": 10, "stop": 10, "hydrant": 5, "fire_exit": 5}
+MAP_BUFFER = 5
+PRECAUTION = 10  # screening only, not a statutory setback for entrances
+CURB_SOURCES = (OBSERVED, INFERRED, "路側查核")
+
+
+def curb_ban(row):
+    """An explicit restriction always overrides positive evidence."""
+    if (
+        any(row.get(k) is False for k in CURB_CHECKS)
+        or row.get("marking", "white_edge") not in ("unmarked", "white_edge", "stall")
+        or row.get("road_kind", "ordinary") != "ordinary"
+        or row.get("prohibitions")
+        or row.get("hazard")
+    ):
+        return True
+    for key, limit in LEGAL_METERS.items():
+        if key + "_m" in row:
+            value = row[key + "_m"]
+            if type(value) not in (float, int) or not limit < value < math.inf:
+                return True
+    for key in ("front_cm", "rear_cm"):
+        if key in row and (
+            type(row[key]) not in (int, float) or not 0 <= row[key] <= 40
+        ):
+            return True
+    return False
+
+
+def road_screen(maps, root, version, sweep, dest, hazards):
+    """The same PBF is required for way IDs and restrictions."""
+    for path in (maps / "road_rules.json", root / "road_rules.json"):
+        if not path.is_file():
+            continue
+        try:
+            rules = json.loads(path.read_bytes())
+            if rules["stamp"] != version or not rules["blocked"] or not rules["points"]:
+                continue
+            nearby_points = [
+                (kind, point((lat, lon)))
+                for kind, lat, lon in rules["points"]
+                if abs(lat - dest[0]) < 0.007 and abs(lon - dest[1]) < 0.008
+            ]
+            for sample in sweep:
+                reason = rules["blocked"].get(sample["id"].split("/")[0])
+                if reason:
+                    sample["blocked"] = reason
+            hazards.extend(nearby_points)
+            return True
+        except (ValueError, TypeError, KeyError, OSError, AttributeError):
+            continue
+    for sample in sweep:
+        sample["blocked"] = "missing_rules"
+    return False
+
+
+def curb_restrictions(records, now, *, white_only=False):
     for row in records:
+        excludes = (
+            row.get("marking", "white_edge") != "white_edge"
+            if white_only
+            else curb_ban(row)
+        )
         if (
             row.get("source") in {"authority", "field_audit"}
-            and any(row.get(k) is False for k in CURB_CHECKS)
+            and excludes
             and stamp(row["checked"]) <= now < stamp(row["expires"])
         ):
-            yield "restriction", point(row["point"])
+            yield row.get("hazard") or "restriction", point(row["point"])
 
 
 def verified_curbs(records, now, hazards, until):
@@ -382,15 +455,14 @@ def verified_curbs(records, now, hazards, until):
             or not row.get("reference")
             or not row.get("side")
             or not all(row.get(k) is True for k in CURB_CHECKS)
+            or curb_ban(row)
             or not 0 <= (now - stamp(row["checked"])).total_seconds() <= 86400
             or not until
             < stamp(row["expires"])
             <= stamp(row["checked"]) + dt.timedelta(days=1)
         ):
             continue
-        if any(
-            meters(p, pos) <= (15 if kind == "stop" else 10) for kind, pos in hazards
-        ):
+        if restricted(p, hazards, ()):
             continue
         if not re.search(
             r"https?://|[\n\r]|私人|禁停|付費|收費", row["road"] + row["side"]
@@ -475,7 +547,9 @@ def closures(notes, now, until):
 
 def restricted(pos, hazards, conflicts):
     return any(meters(pos, p) <= 35 for p in conflicts) or any(
-        meters(pos, p) <= (15 if kind == "stop" else 10) for kind, p in hazards
+        meters(pos, p)
+        <= (LEGAL_METERS[kind] + MAP_BUFFER if kind in LEGAL_METERS else PRECAUTION)
+        for kind, p in hazards
     )
 
 
@@ -502,8 +576,11 @@ def observed_shoulders(root, sweep, choices, hazards, conflicts):
         match = nearest_sample(sweep, row["road"], pos)
         if not match:
             continue
-        blocked = restricted(pos, hazards, conflicts) or any(
-            row.get(k) is False for k in CURB_CHECKS
+        blocked = (
+            match.get("blocked")
+            or restricted(pos, hazards, conflicts)
+            or curb_ban(row)
+            or row.get("marking", "white_edge") != "white_edge"
         )
         leads.append(
             {
@@ -555,7 +632,8 @@ def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until):
             for bay in section["bays"]:
                 pos = point(bay["point"])
                 if (
-                    any(bay.get(k) is False for k in CURB_CHECKS)
+                    curb_ban(bay)
+                    or bay.get("marking", "white_edge") != "white_edge"
                     or not bay.get("photo")
                     or not (
                         bay.get("evidence") == "vehicle_outside_edge"
@@ -573,6 +651,7 @@ def shoulder_options(leads, edges, sweep, hazards, conflicts, now, until):
                 sample = nearest_sample(sweep, lead["road"], pos)
                 if (
                     sample
+                    and not sample.get("blocked")
                     and sample["id"].startswith(way + "/")
                     and sample["id"].endswith("/" + side)
                 ):
@@ -607,11 +686,16 @@ def render(label, dest, choices, origin, finish, leads=(), center=None):
         lines.append(f"{i}. {place}，步行約 {item['minutes']} 分")
     if any(c["source"] in (OBSERVED, INFERRED) for c in choices):
         lines.append(
-            "路肩須整車停在白線外，確認無紅黃線、禁停牌、私人告示或費用，且不擋出入口或通行，否則跳過。"
+            "路肩須整車停在白線外，確認無紅黃線、禁停牌、私人告示或費用。遇彎道、險坡、狹路警告標誌、槽化線、交通島或施工路段就跳過。"
         )
     if any(c["source"] == INFERRED for c in choices):
         lines.append(
             "同段推估依航照及附近實停紀錄，未逐點實停，告示與實際寬度待現場確認。"
+        )
+    if any(c["source"] in CURB_SOURCES for c in choices):
+        lines.append(
+            "白線或無標線都不保證能停。避開路口 10 公尺內、站牌前後各 10 公尺內、消防栓與消防車出入口 5 公尺內，"
+            "勿占行人動線、公共場所出入口或妨礙通行。順向靠右（單行道靠邊），前後輪外側距路緣各不超過 40 公分（道安規則第 111、112 條）。"
         )
     if len(choices) < 3:
         lines.append(f"目前證據足夠的有 {len(choices)} 處，其他路側位置尚待查核。")
@@ -691,11 +775,8 @@ def handle(event, root, now=None, trusted=None):
     maps = Path(os.getenv("OMI_MAP_DIR", root))
     db = sqlite3.connect((maps / "tw.db").resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        if (
-            not 0
-            <= (now - stamp(db.execute("SELECT stamp FROM meta").fetchone()[0])).days
-            <= 30
-        ):
+        version = db.execute("SELECT stamp FROM meta").fetchone()[0]
+        if not 0 <= (now - stamp(version)).days <= 30:
             return hold("路網過期")
         center = resolve(db, target)
         if not center:
@@ -717,16 +798,20 @@ def handle(event, root, now=None, trusted=None):
         origin = event.get("location") or event.get("origin")
         origin = resolve(db, origin) if origin else None
         local = nearby(db, dest, 1850)
-        sweep = list(curbs(db, dest))
+        junctions = []
+        sweep = list(curbs(db, dest, junctions=junctions))
     finally:
         db.close()
     items, warnings, conflicts = [], [], list(closures(notes, now, until))
     city = county(maps, dest)
-    hazards = [
+    hazards = junctions + [
         (kind, pos)
         for _, kind, pos, _, _ in local
         if kind in ("stop", "gate", "hydrant")
     ]
+    screened = road_screen(maps, root, version, sweep, dest, hazards)
+    if not screened:
+        warnings.append("缺同版道路限制資料，路側暫不導航")
     lots = [(name, pos, tags) for name, kind, pos, _, tags in local if kind == "lot"]
     for name, pos, tags in lots:
         if (
@@ -789,14 +874,26 @@ def handle(event, root, now=None, trusted=None):
         # Keep one alternative per physical stretch and require a matching scanned side.
         for name, pos, source, sample, road in active:
             if any(
-                s["id"] == sample and s["road"] == road and meters(s["point"], pos) <= 5
+                not s.get("blocked")
+                and s["id"] == sample
+                and s["road"] == road
+                and meters(s["point"], pos) <= 5
                 for s in sweep
             ):
                 items.append((name, pos, source))
-    leads = observed_shoulders(root, sweep, [], hazards, conflicts)
+    # A current unmarked-road survey can still qualify on its own, but it
+    # contradicts a report that relies on a white edge at the same location.
+    shoulder_hazards = hazards + list(curb_restrictions(records, now, white_only=True))
+    leads = observed_shoulders(root, sweep, [], shoulder_hazards, conflicts)
     items.extend(
         shoulder_options(
-            leads, notes.get("edges", []), sweep, hazards, conflicts, now, until
+            leads,
+            notes.get("edges", []),
+            sweep,
+            shoulder_hazards,
+            conflicts,
+            now,
+            until,
         )
     )
     items = [
@@ -830,6 +927,25 @@ def handle(event, root, now=None, trusted=None):
             "origin": origin,
             "finish": finish,
             "stops": sum(k == "stop" for k, _ in hazards),
+            "road_rules": version if screened else None,
+            "curb_screen": [
+                {
+                    "point": c["point"],
+                    "nearest_m": {
+                        kind: min(
+                            (
+                                round(meters(c["point"], p), 1)
+                                for k, p in hazards
+                                if k == kind
+                            ),
+                            default=None,
+                        )
+                        for kind in (*LEGAL_METERS, "gate", "crossing")
+                    },
+                }
+                for c in choices
+                if c["source"] in CURB_SOURCES
+            ],
             "lots": len(lots),
             "samples": len(sweep),
             "sides": len(

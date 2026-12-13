@@ -6,20 +6,21 @@ id=$1
 case "$id" in ''|*[!0-9]*) exit 2;; esac
 src=$2
 target=/root/omimuse-parking-$id
-for f in tw.osm.pbf tw.db counties.json; do test -s "$src/$f"; done
+for f in tw.osm.pbf tw.db counties.json road_rules.json; do test -s "$src/$f"; done
 python3 -B - "$src" <<'PY'
 import json,sqlite3,sys
 from pathlib import Path
 src=Path(sys.argv[1])
 db=sqlite3.connect((src/"tw.db").resolve().as_uri()+"?mode=ro",uri=True)
 if (db.execute("pragma quick_check").fetchone()!=("ok",)
+    or json.loads((src/"road_rules.json").read_bytes())["stamp"]!=db.execute("select stamp from meta").fetchone()[0]
     or db.execute("select count(*) from road").fetchone()[0]<500000
     or len(json.loads((src/"counties.json").read_bytes()))!=22):
     raise SystemExit("incomplete map")
 print(db.execute("select stamp from meta").fetchone())
 PY
 mkdir "$target"
-cp "$src/tw.osm.pbf" "$src/tw.db" "$src/counties.json" "$target/"
+cp "$src/tw.osm.pbf" "$src/tw.db" "$src/counties.json" "$src/road_rules.json" "$target/"
 image=$(docker inspect omi-parking-foot --format '{{.Image}}')
 for mode in foot car; do
   dir=$target/$mode
