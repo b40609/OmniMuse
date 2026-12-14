@@ -35,17 +35,36 @@ STRATEGY = {
 SERVICES = {"convenience": "超商", "fuel": "加油站"}
 
 
-def vehicle(event):
+DRIVING = r"開車|自駕|開汽車|開小客車|開愛車|開著車|開轎車|開過去|開去"
+YELLOW = r"騎黃牌(?:重機)?|黃牌重機|黃牌(?=去|到|出發|前往)"
+TRANSPORT = re.compile(
+    rf"(?P<neg>不要|不用|不再|不想|不|沒(?:有)?|別)?(?:改(?:成|為)?)?"
+    rf"(?:(?P<car>{DRIVING})|(?P<yellow>{YELLOW})|(?P<other>騎重機|重機|騎車|騎機車|搭車|搭公車|搭高鐵|搭捷運|搭火車))"
+    r"|(?P<switch>改騎|改搭)"
+)
+
+
+def travel_mode(event):
+    """Honor structured input, otherwise process switches and cancellations in order."""
     mode = event.get("mode")
     if mode in ("yellow", "yellow_plate", "黃牌", "黃牌重機"):
         return "yellow"
-    if (
-        not mode
-        and re.search(r"騎黃牌|黃牌重機|黃牌(?:去|到|出發|前往)", event.get("text", ""))
-        and not re.search("不騎黃牌|沒騎黃牌|改開車|改搭", event["text"])
-    ):
-        return "yellow"
-    return "car"
+    if mode:
+        return "car" if mode in ("car", "driving", "汽車", "開車", "drive") else None
+    text = event.get("text", "")
+    current = "car" if re.search("找車位|汽車停車|免費停車", text) else None
+    for match in TRANSPORT.finditer(text):
+        kind = match.lastgroup
+        if match["neg"]:
+            if current == kind or (current == "yellow" and "重機" in match[0]):
+                current = None
+        else:
+            current = kind if kind in ("car", "yellow") else None
+    return current
+
+
+def vehicle(event):
+    return travel_mode(event) or "car"
 
 
 def preferences(event):
@@ -123,6 +142,26 @@ def classify(source):
         if source in (STALL, UNMARKED, "路側查核")
         else "時限現場確認",
     }
+
+
+def verified_choices(choices):
+    """Only documented free lots, checked curbs and actual parking reports count."""
+    return [
+        c
+        for c in choices
+        if c["source"]
+        in (
+            "TDX",
+            ALL_DAY,
+            TAICHUNG,
+            TAINAN_LOT,
+            STALL,
+            "路側查核",
+            UNMARKED,
+            OBSERVED,
+            OSM_LOT,
+        )
+    ]
 
 
 def priority(c, scenario):

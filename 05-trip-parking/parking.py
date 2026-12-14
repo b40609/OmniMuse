@@ -21,6 +21,7 @@ from plans import (
     AERIAL,
     ALL_DAY,
     CURB_SOURCES,
+    DRIVING,
     INFERRED,
     OBSERVED,
     OSM_LOT,
@@ -28,12 +29,16 @@ from plans import (
     STALL,
     STRATEGY,
     TAICHUNG,
+    TRANSPORT,
     UNMARKED,
+    YELLOW,
     classify,
     eligible,
     preferences,
     priority,
+    travel_mode,
     vehicle,
+    verified_choices,
     window,
 )
 
@@ -184,29 +189,39 @@ def curbs(db, dest, radius=600, junctions=None):
         )
 
 
-def tainan(data):
-    if data.get("success") is not True:
+def tainan(data, conflicts=None):
+    if data.get("success") is not True or not data["data"]:
         raise ValueError("臺南資料失敗")
-    counts = Counter(str(r.get("經緯度")) for r in data["data"])
+    located = []
     for row in data["data"]:
         try:
-            if (
-                counts[str(row["經緯度"])] != 1
-                or row["停車場型態"] != "公有免費停車場"
-                or int(row["一般小型車數量"]) <= 0
-                or row["收費時間"] not in EMPTY
-                or row["收費費率"] not in EMPTY
-                or BLOCK.search(row["停車場名稱"] + str(row["備註欄"]))
-                or re.search("慢充|快充|充電專用", row["停車場名稱"])
-                or re.search(r"https?://|[\n\r]", row["停車場名稱"])
-                or str(row["即時車位"]) == "0"
-            ):
-                continue
-            p = point(re.split("[,，]", row["經緯度"]))
-            if 22.8 < p[0] < 23.45 and 119.99 < p[1] < 120.7:
-                yield row["停車場名稱"], p, "臺南市公有免費停車場"
+            pos = point(re.split("[,，]", row["經緯度"]))
         except (KeyError, ValueError, TypeError):
             continue
+        if 22.8 < pos[0] < 23.45 and 119.99 < pos[1] < 120.7:
+            located.append((pos, row))
+    counts = Counter(pos for pos, _ in located)
+    for pos, row in located:
+        try:
+            name = row["停車場名稱"]
+            allowed = (
+                counts[pos] == 1
+                and row["停車場型態"] == "公有免費停車場"
+                and int(row["一般小型車數量"]) > 0
+                and row["收費時間"] in EMPTY
+                and row["收費費率"] in EMPTY
+                and isinstance(name, str)
+                and name.strip()
+                and not BLOCK.search(name + str(row["備註欄"]))
+                and not re.search(r"慢充|快充|充電專用|https?://|[\n\r]", name)
+                and str(row["即時車位"]).strip() != "0"
+            )
+        except (KeyError, ValueError, TypeError, OverflowError):
+            allowed = False
+        if allowed:
+            yield name, pos, "臺南市公有免費停車場"
+        elif conflicts is not None:
+            conflicts.append(pos)
 
 
 CITY_FEEDS = {
@@ -329,6 +344,9 @@ def city_conflicts(feeds, now):
                 continue
 
 
+ALL_DAY_OPEN = re.compile(r"(?:全天|全日|(?<!\d)24小時)開放|開放(?:全天|全日|24小時)")
+
+
 def read_tdx(payload, now, warnings=None):
     """Trusted local TDX city CarPark snapshot. Reject unknown and conditional rates."""
     age = (now - stamp(payload["UpdateTime"])).total_seconds()
@@ -350,7 +368,11 @@ def read_tdx(payload, now, warnings=None):
             yield "", p, "conflict"
             continue
         text = str(row.get("FareDescription", "")).strip().rstrip("。")
-        desc = str(row.get("Description", ""))
+        desc = re.sub(r"\s+", "", str(row.get("Description", "")))
+        # Only an explicit opening period can consume the duration "24小時".
+        # Keep every other duration visible to the restriction check.
+        detail = name + " " + desc
+        restrictions = ALL_DAY_OPEN.sub("全天開放", detail)
         if (
             text in FREE
             and row.get("ChargeTypes") in (None, [], [4], 4)
@@ -361,8 +383,9 @@ def read_tdx(payload, now, warnings=None):
             and not re.search(
                 r"僅|限|最多|最長|專屬|住戶|居民|會員|不得|假日|平日|分鐘|小時|\d\s*元|"
                 r"不開放|非公有|私人|顧客|不可|禁止|時段|不含|禁停|夜間|除外|暫停|"
-                r"[非不](?:全天|全日)|\d{1,2}[:：]\d{2}",
-                re.sub(r"(?<!\d)24小時", "全天", name + desc),
+                r"計費|拖吊|[非不未無沒](?:有|提供|是|為|能|一定|對外)?(?:全天|全日|開放)|"
+                r"全天開放(?:內|後|以內|之內|以後|之後)|(?:全天|全日)[非不未無沒]|(?:前|逾|超過|每次)全天開放|\d{1,2}[:：]\d{2}",
+                restrictions,
             )
             and not any(
                 row.get(k) not in EMPTY
@@ -381,9 +404,7 @@ def read_tdx(payload, now, warnings=None):
             and re.search("24小時|全天|全日", desc)
             and re.search("公有|公共停車場", name + desc)
         ):
-            open_all_day = re.search(
-                r"(?:全天|全日|24小時)開放|開放(?:全天|全日|24小時)", desc
-            )
+            open_all_day = ALL_DAY_OPEN.search(desc)
             yield name, p, ALL_DAY if open_all_day else "TDX"
         else:
             yield name, p, "conflict"
@@ -668,7 +689,11 @@ def rank(items, dest, origin, routing=route, *, mode="car", scenario="outing"):
             )
     chosen = []
     start = origin
-    for item in sorted(walking, key=lambda c: priority(c, scenario)):
+    # A short walk to an estimate must not displace a routable, verified stop.
+    for item in sorted(
+        walking,
+        key=lambda c: (c["source"] in (INFERRED, AERIAL), priority(c, scenario)),
+    ):
         pos = item["point"]
         if any(
             meters(pos, c["point"]) < 60 or c["name"] == item["name"] for c in chosen
@@ -679,10 +704,11 @@ def rank(items, dest, origin, routing=route, *, mode="car", scenario="outing"):
         if routing(pos, dest, mode, 100) is None:
             continue
         chosen.append(item)
-        start = pos
+        if item["source"] not in (INFERRED, AERIAL):
+            start = pos
         if len(chosen) == 3:
             break
-    return chosen
+    return sorted(chosen, key=lambda c: priority(c, scenario))
 
 
 def directions(dest, choices=(), origin=None, mode="car"):
@@ -878,7 +904,9 @@ def render(label, dest, choices, origin, finish, leads=(), center=None, plan=Non
             + stamp(plan["until"]).astimezone(TAIWAN).strftime("%m/%d %H:%M")
             + "（台灣時間）"
         )
-    for i, item in enumerate(choices, 1):
+    stops_to_visit = verified_choices(choices)
+    lines.append(f"已核 {len(stops_to_visit)}/3（依來源紀錄，仍須現場確認）")
+    for i, item in enumerate(stops_to_visit, 1):
         if item["source"] == OBSERVED:
             place = f"{item['name']} {coord(item['point'])}，曾實停免費"
         else:
@@ -887,6 +915,12 @@ def render(label, dest, choices, origin, finish, leads=(), center=None, plan=Non
         lines.append(
             f"{i}. 【{info['kind']}・風險{info['risk']}】{place}，步行約 {item['minutes']} 分｜{info['stay']}"
         )
+    for item in choices:
+        if item["source"] in (INFERRED, AERIAL):
+            lines.append(
+                f"待查推估（不計入、不導航）｜{item['name']}（{item['source']}） "
+                f"{coord(item['point'])}，估計步行 {item['minutes']} 分"
+            )
     if mode == "yellow" and choices:
         lines.append(
             "黃牌可停小型車格，先看車種限制與場規。路邊順向靠邊，前輪或後輪外側距路緣不逾 30 公分（道安規則第 112 條）。Maps 會重算，已設避開高速公路，仍須核對禁行路段。"
@@ -917,14 +951,12 @@ def render(label, dest, choices, origin, finish, leads=(), center=None, plan=Non
                 else ""
             )
         )
+    choices = stops_to_visit
     if len(choices) < 3:
         lines.append(
-            f"目前證據足夠的有 {len(choices)} 處。"
-            + (
-                "無過夜依據的路側與場站均略過。"
-                if scenario == "overnight"
-                else "其他位置尚待查核。"
-            )
+            "無過夜依據的路側與場站均略過。"
+            if scenario == "overnight"
+            else "其他位置尚待查核。"
         )
     for lead in leads:
         pos = point(lead["point"])
@@ -976,40 +1008,52 @@ def render(label, dest, choices, origin, finish, leads=(), center=None, plan=Non
 
 
 def parse(event):
+    if not travel_mode(event):
+        return False, None
+    if event.get("destination"):
+        return True, event["destination"]
+
     text = event.get("text", "")
-    mode = "yellow" if vehicle(event) == "yellow" else event.get("mode")
-    if mode and mode not in {"yellow", "car", "driving", "汽車", "開車", "drive"}:
-        return False, None
-    # An explicit switch supersedes an earlier mention of another vehicle.
-    intent = text[text.rindex("改開車") :] if "改開車" in text else text
-    if not mode and (
-        not re.search(
-            "開車|自駕|開汽車|開小客車|找車位|汽車停車|免費停車|開愛車|開著車|開轎車|開過去|開去",
-            text,
-        )
-        or re.search(
-            "不開車|沒開車|不自駕|改騎|改搭|黃牌|重機",
-            re.sub(r"[不沒]騎(?:黃牌(?:重機)?|重機)", "", intent),
-        )
+    # A later explicit change wins, but a time or an errand is not a destination.
+    target = r"(?:前往|去|往|到|目的地[是為：: ]*|前進)\s*(.+)"
+    transport = rf"(?:改(?:成|為)?)?(?:{DRIVING}|{YELLOW})"
+    prefix = rf"(?:我要|我|現在|今天|明天)?{transport}"
+    dest = None
+    after_mode = False
+    for clause in re.split(
+        r"[，,。！？；;\n]|(?<![不沒別要])(?=改(?:去|往|到|前往))", text
     ):
-        return False, None
-    dest = event.get("destination")
-    if not dest:
-        target = r"(?:去|往|到|目的地[是為：: ]*|前進)\s*([^，。！？\n]+)"
-        match = re.search(target, intent) or re.search(target, text)
+        clause = clause.partition("停到")[0].strip()
+        if not clause:
+            continue
+        if re.search(
+            r"^(?:順路|沿途|途中|路上|中途|沿路|先[去到](?:加油|超商|便利商店))|"
+            r"[不沒別](?:要|再|用)?(?:改)?(?:去|前往|到)",
+            clause,
+        ):
+            after_mode = False
+            continue
+        match = re.search(target, clause)
         if match:
-            dest = re.split(
-                r"開車出發|出發|順路|沿途|過夜|短停|買東西|找免費停車|免費停車|找停車|停車|[，！。？]|附近有|怎麼走|[ ,]+(?:我|現在)?開車",
+            candidate = re.split(
+                rf"改(?:{DRIVING}|{YELLOW})|開車出發|出發|順路|沿途|過夜|短停|買東西|找免費停車|免費停車|找停車|停車|附近有|怎麼走| +(?:我|現在)?開車",
                 match[1],
             )[0].strip()
-        elif re.search(
-            r"[，, ]+(?:我|現在|今天|明天)?(?:開車|自駕|騎黃牌(?:重機)?)", text
+            if candidate:
+                dest = candidate
+        elif (
+            after_mode
+            and not TRANSPORT.search(clause)
+            and not re.search(r"過夜|短停|買東西|找車位|出發|停車|加油|超商", clause)
         ):
-            dest = re.split(r"[，, ]+", text)[0]
-        elif re.search(
-            r"^(?:我要|我|現在)?(?:開車|自駕|騎黃牌(?:重機)?)[，,：: ]+", text
-        ):
-            dest = re.split(r"[，,：: ]+", text)[1]
+            dest = clause
+        after_mode = bool(re.fullmatch(prefix, clause))
+    if not dest:
+        match = re.match(rf"^{prefix}[，,：: ]+([^，,。！？\n]+)", text) or re.match(
+            rf"^([^，,。！？\n]+?)[，, ]+{prefix}", text
+        )
+        if match and not TRANSPORT.search(match[1]):
+            dest = match[1].strip()
     return True, dest
 
 
@@ -1019,6 +1063,9 @@ def hold(reason):
 
 def lot_conflict(name, tags, mode):
     """An explicit restriction also vetoes nearby candidates from other feeds."""
+    label = " ".join(
+        [name, *(tags.get(k, "") for k in ("name", "operator", "description", "note"))]
+    )
     return (
         tags.get("access", "yes") not in ("yes", "public")
         or tags.get("fee", "no") != "no"
@@ -1034,32 +1081,31 @@ def lot_conflict(name, tags, mode):
         or tags.get("opening_hours", "24/7") != "24/7"
         or tags.get("maxstay")
         or tags.get("overnight") == "no"
-        or any(k in tags for k in ("fee:conditional", "access:conditional", "charge"))
-        or BLOCK.search(name)
-    )
-
-
-def mapped_lot(name, tags, pos, dest, mode):
-    """Explicit OSM free public car parks only, subject to the common conflict filter."""
-    label = " ".join(
-        [name, *(tags.get(k, "") for k in ("name", "operator", "description", "note"))]
-    )
-    if (
-        mode != "car"
-        or tags.get("fee") != "no"
-        or tags.get("access") not in ("yes", "public")
-        or tags.get("parking", "surface") != "surface"
         or any(
             k.endswith(":conditional") or k.startswith(("charge", "fee:", "payment:"))
             for k in tags
         )
         or any(k in tags for k in ("emergency", "parking:condition", "restriction"))
-        or lot_conflict(label, tags, mode)
-        or re.search(
-            r"[\x00-\x1f]|https?://|大客車|大型車|貨車|聯結車|無障礙|機車|自行車|巴士|遊覽車|限[定供]|顧客|繳費|每小時|元/|private|paid|customers|reserved",
-            label,
-            re.IGNORECASE,
+        or bool(BLOCK.search(label))
+        or bool(
+            re.search(
+                r"[\x00-\x1f]|https?://|大客車|大型車|貨車|聯結車|無障礙|機車|自行車|巴士|遊覽車|"
+                r"限[定供]|顧客|繳費|每小時|元/|\d\s*元|private|paid|customers|reserved",
+                label,
+                re.IGNORECASE,
+            )
         )
+    )
+
+
+def mapped_lot(name, tags, pos, dest, mode):
+    """Missing proof prevents selection but is not itself a cross-feed veto."""
+    if (
+        mode != "car"
+        or tags.get("fee") != "no"
+        or tags.get("access") not in ("yes", "public")
+        or tags.get("parking", "surface") != "surface"
+        or lot_conflict(name, tags, mode)
     ):
         return None
     if not name or name == "停車場":
@@ -1143,7 +1189,7 @@ def handle(event, root, now=None, trusted=None):
         try:
             feeds = {k: refresh_tainan(root, now, k) for k in CITY_FEEDS}
             conflicts.extend(city_conflicts(feeds, now))
-            items.extend(tainan(feeds["tn"]))
+            items.extend(tainan(feeds["tn"], conflicts))
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             return hold("臺南停車對照資料失效")
     if city == "Taichung":
@@ -1234,11 +1280,12 @@ def handle(event, root, now=None, trusted=None):
     choices = rank(items, dest, origin, mode=mode, scenario=scenario)
     if scenario == "overnight":
         leads = []
-    if mode == "yellow" and not choices:
+    verified = verified_choices(choices)
+    if mode == "yellow" and not verified:
         warnings.append("無符合條件的黃牌候選或路徑，未改用汽車路網")
     detour = (
-        along_route(origin, choices[0]["point"], mode, requested, services)
-        if origin and choices and requested
+        along_route(origin, verified[0]["point"], mode, requested, services)
+        if origin and verified and requested
         else None
     )
     plan = {
@@ -1248,6 +1295,7 @@ def handle(event, root, now=None, trusted=None):
         "requested": requested,
         "detour": detour,
         "options": choices,
+        "verified_count": len(verified),
     }
     leads = [
         lead
@@ -1259,11 +1307,11 @@ def handle(event, root, now=None, trusted=None):
     if any(c["source"] == AERIAL for c in choices):
         warnings.append("航照推估，未實停，白線外淨寬、私人告示及費用待現場確認")
     label = target if isinstance(target, str) else coord(dest)
-    if len(choices) < 3:
+    if len(verified) < 3:
         warnings.append("可靠候選或可驗證路徑不足三處，需補查")
     return {
         "action": "replace",
-        "complete": len(choices) == 3,
+        "complete": len(verified) == 3,
         "choices": choices,
         "reply": render(label, dest, choices, origin, finish, leads, center, plan),
         "leads": leads,

@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from parking import coord, point
+from plans import OBSERVED, verified_choices
 
 PLACES = (
     "北成公園",
@@ -27,6 +28,14 @@ def check_reply(event, result):
         raise ValueError("沒有取得可查核的回覆")
     stops = re.findall(r"(\d+\.\d+,\d+\.\d+)，(?:曾實停免費，)?步行約 (\d+) 分", reply)
     points = [s[0] for s in stops]
+    plan = result["audit"]["plan"]
+    verified = verified_choices(plan["options"])
+    if (
+        points != [coord(c["point"]) for c in verified]
+        or plan["verified_count"] != len(points)
+        or f"已核 {len(points)}/3" not in reply
+    ):
+        raise ValueError("已核資料與回覆不符")
     if (
         result["complete"] is not (len(stops) == 3)
         or len(set(points)) != len(points)
@@ -82,11 +91,15 @@ def run(root, origin, gate):
             flush=True,
         )
         check_reply(event, result)
+        if "location" in event:
+            plan = result["audit"]["plan"]
+            if [c["source"] for c in verified_choices(plan["options"])] != [OBSERVED]:
+                raise ValueError("劍湖山應只有一處實停")
         results.append(result["complete"])
     print(
         f"Janfusun={results[0]} other={sum(results[1:])}/{len(PLACES)}", file=sys.stderr
     )
-    if not results[0] or sum(results[1:]) <= len(PLACES) // 2:
+    if results[0] or sum(results[1:]) <= len(PLACES) // 2:
         raise SystemExit(1)
 
 

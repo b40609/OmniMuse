@@ -57,12 +57,14 @@ def replay():
         flush=True,
     )
     shoulder = dispatch({"text": "劍湖山，開車出發"}, normal)
+    if "已核 1/3" not in shoulder or shoulder.count("待查推估") != 2:
+        raise RuntimeError("推估不得列入已核")
     if "雲212南側（公車站對面） 23.614600,120.577200，曾實停免費" not in shoulder:
         raise RuntimeError("未辨識實停路肩")
     route = re.search(r"https://www\.google\.com/maps/dir/\?\S+", shoulder)
-    if not route or "23.614600,120.577200" not in parse_qs(urlsplit(route[0]).query)[
-        "waypoints"
-    ][0].split("|"):
+    if not route or parse_qs(urlsplit(route[0]).query)["waypoints"] != [
+        "23.614600,120.577200"
+    ]:
         raise RuntimeError("實停路肩未列入導航")
     print(
         json.dumps(

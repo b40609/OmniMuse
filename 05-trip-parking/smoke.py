@@ -55,7 +55,10 @@ def test_live(root):
             )
         if name in ("劍湖山", "北港朝天宮"):
             assert audit.get("samples", 0) > 100
-        complete += int(count == 3)
+        assert result["complete"] is (count == 3)
+        if name == "劍湖山":
+            assert count == 1 and "已核 1/3" in reply
+        complete += int(result["complete"])
     trace = json.loads(
         subprocess.run(
             ["sh", str(root / "trip.sh"), str(root), "--audit"],

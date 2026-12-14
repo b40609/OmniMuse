@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from parking import coord
-from plans import INFERRED, OBSERVED
+from plans import INFERRED, OBSERVED, verified_choices
 
 
 def run(root, origin, gate):
@@ -56,9 +56,12 @@ def run(root, origin, gate):
         options = plan["options"]
         reply = result["reply"]
         assert (plan["scenario"], plan["vehicle"]) == (scenario, mode)
+        verified = verified_choices(options)
+        assert plan["verified_count"] == len(verified)
         assert result["action"] == "replace" and result["complete"] is (
-            len(options) == 3
+            len(verified) == 3
         )
+        assert f"已核 {len(verified)}/3" in reply
         assert "以現場標誌為準" in reply and not re.search("付費|收費|月租|折抵", reply)
         assert all(
             "免費" in o["fee"] and o["kind"] and o["risk"] and o["stay"]
@@ -68,7 +71,7 @@ def run(root, origin, gate):
             parse_qs(urlsplit(url).query)
             for url in re.findall(r"https://www\.google\.com/maps/dir/\?\S+", reply)
         ]
-        points = [coord(c["point"]) for c in options]
+        points = [coord(c["point"]) for c in verified]
         assert (
             re.findall(r"(\d+\.\d+,\d+\.\d+)，(?:曾實停免費，)?步行約 \d+ 分", reply)
             == points
@@ -77,8 +80,8 @@ def run(root, origin, gate):
             assert not options and not links and "無過夜依據" in reply
             continue
         assert (
-            result["complete"]
-            and len(set(points)) == 3
+            len(set(points)) == (1 if i < 3 else 3)
+            and len({coord(c["point"]) for c in options}) == 3
             and len(links) == (3 if i in (4, 5) else 2)
         )
         assert (
@@ -90,7 +93,9 @@ def run(root, origin, gate):
             assert "30 公分" in reply and "40 公分" not in reply
         if i < 3:
             assert options[0]["source"] == (OBSERVED if i == 0 else INFERRED)
-            assert "雲212" in reply and "同段推估" in reply
+            assert [c["source"] for c in verified] == [OBSERVED]
+            assert sum(c["source"] == INFERRED for c in options) == 2
+            assert not result["complete"] and "雲212" in reply and "同段推估" in reply
         if i in (4, 5):
             detour = plan["detour"]
             assert {s["kind"] for s in detour["stops"]} == {"convenience", "fuel"}

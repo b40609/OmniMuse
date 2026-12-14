@@ -20,7 +20,15 @@ from parking import (
     render,
     service_allowed,
 )
-from plans import STRATEGY, classify, eligible, preferences, priority, vehicle
+from plans import (
+    STRATEGY,
+    classify,
+    eligible,
+    preferences,
+    priority,
+    vehicle,
+    verified_choices,
+)
 
 REMOTE_DIR = "/mnt/c/osrm-tw/omi-parking-1213"
 REMOTE = f"wsl.exe -d Ubuntu-24.04 --exec sh {REMOTE_DIR}/trip.sh {REMOTE_DIR} --bridge"
@@ -120,9 +128,12 @@ def check(result, label, request=None):
     dest, finish = point(audit["destination"]), point(audit["finish"])
     origin = point(audit["origin"]) if audit["origin"] else None
     choices = result["choices"]
-    if len(choices) > 3 or result["complete"] is not (len(choices) == 3):
+    verified = verified_choices(choices)
+    if len(choices) > 3 or result["complete"] is not (len(verified) == 3):
         raise ValueError("數量不一致")
     plan = audit.get("plan", {})
+    if plan.get("verified_count", len(verified)) != len(verified):
+        raise ValueError("已核數量不一致")
     scenario = plan.get("scenario", "outing")
     mode = plan.get("vehicle", "car")
     requested = plan.get("requested", [])
@@ -155,7 +166,7 @@ def check(result, label, request=None):
         stops = detour["stops"]
         if (
             not origin
-            or not choices
+            or not verified
             or not stops
             or len({s["kind"] for s in stops}) != len(stops)
             or any(
