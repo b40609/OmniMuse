@@ -329,17 +329,26 @@ def city_conflicts(feeds, now):
                 continue
 
 
-def read_tdx(payload, now):
+def read_tdx(payload, now, warnings=None):
     """Trusted local TDX city CarPark snapshot. Reject unknown and conditional rates."""
     age = (now - stamp(payload["UpdateTime"])).total_seconds()
     if not 0 <= age <= 86400:
         raise ValueError("TDX 時效")
+    malformed = False
     for row in payload["CarParks"]:
-        pos = row.get("CarParkPosition") or row.get("Position")
-        if not pos:
+        # A broken neighbour must not discard fee vetoes elsewhere in the snapshot.
+        try:
+            pos = row.get("CarParkPosition") or row.get("Position")
+            p = point([pos["PositionLat"], pos["PositionLon"]])
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            malformed = True
             continue
-        p = point([pos["PositionLat"], pos["PositionLon"]])
-        name = row["CarParkName"]["Zh_tw"]
+        label = row.get("CarParkName")
+        name = label.get("Zh_tw") if isinstance(label, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            malformed = True
+            yield "", p, "conflict"
+            continue
         text = str(row.get("FareDescription", "")).strip().rstrip("。")
         desc = str(row.get("Description", ""))
         if (
@@ -348,9 +357,12 @@ def read_tdx(payload, now):
             and row.get("ChargeType") in (None, 4)
             and not BLOCK.search(name + desc)
             and not re.search(r"https?://|[\n\r]", name)
+            and "元" not in desc
             and not re.search(
-                "僅|限停|不得|假日|平日|分鐘|每小時|元|不開放|非公有|私人|顧客|不可|禁止|限用|限時|僅供|時段|不含|禁停|限於|夜間|除外|暫停",
-                desc,
+                r"僅|限|最多|最長|專屬|住戶|居民|會員|不得|假日|平日|分鐘|小時|\d\s*元|"
+                r"不開放|非公有|私人|顧客|不可|禁止|時段|不含|禁停|夜間|除外|暫停|"
+                r"[非不](?:全天|全日)|\d{1,2}[:：]\d{2}",
+                re.sub(r"(?<!\d)24小時", "全天", name + desc),
             )
             and not any(
                 row.get(k) not in EMPTY
@@ -375,6 +387,8 @@ def read_tdx(payload, now):
             yield name, p, ALL_DAY if open_all_day else "TDX"
         else:
             yield name, p, "conflict"
+    if malformed and warnings is not None:
+        warnings.append("TDX 部分場站缺欄或座標無效")
 
 
 CURB_CHECKS = {
@@ -966,19 +980,23 @@ def parse(event):
     mode = "yellow" if vehicle(event) == "yellow" else event.get("mode")
     if mode and mode not in {"yellow", "car", "driving", "汽車", "開車", "drive"}:
         return False, None
+    # An explicit switch supersedes an earlier mention of another vehicle.
+    intent = text[text.rindex("改開車") :] if "改開車" in text else text
     if not mode and (
         not re.search(
             "開車|自駕|開汽車|開小客車|找車位|汽車停車|免費停車|開愛車|開著車|開轎車|開過去|開去",
             text,
         )
-        or re.search("不開車|沒開車|不自駕|改騎|改搭|黃牌|重機", text)
+        or re.search(
+            "不開車|沒開車|不自駕|改騎|改搭|黃牌|重機",
+            re.sub(r"[不沒]騎(?:黃牌(?:重機)?|重機)", "", intent),
+        )
     ):
         return False, None
     dest = event.get("destination")
     if not dest:
-        match = re.search(
-            r"(?:去|往|到|目的地[是為：: ]*|前進)\s*([^，。！？\n]+)", text
-        )
+        target = r"(?:去|往|到|目的地[是為：: ]*|前進)\s*([^，。！？\n]+)"
+        match = re.search(target, intent) or re.search(target, text)
         if match:
             dest = re.split(
                 r"開車出發|出發|順路|沿途|過夜|短停|買東西|找免費停車|免費停車|找停車|停車|[，！。？]|附近有|怎麼走|[ ,]+(?:我|現在)?開車",
@@ -1004,8 +1022,15 @@ def lot_conflict(name, tags, mode):
     return (
         tags.get("access", "yes") not in ("yes", "public")
         or tags.get("fee", "no") != "no"
-        or tags.get("motorcycle" if mode == "yellow" else "motorcar")
-        in ("no", "private", "customers")
+        or any(
+            tags.get(key, "yes") not in ("yes", "public")
+            or key + ":conditional" in tags
+            for key in (
+                "vehicle",
+                "motor_vehicle",
+                "motorcycle" if mode == "yellow" else "motorcar",
+            )
+        )
         or tags.get("opening_hours", "24/7") != "24/7"
         or tags.get("maxstay")
         or tags.get("overnight") == "no"
@@ -1024,10 +1049,6 @@ def mapped_lot(name, tags, pos, dest, mode):
         or tags.get("fee") != "no"
         or tags.get("access") not in ("yes", "public")
         or tags.get("parking", "surface") != "surface"
-        or any(
-            tags.get(k, "yes") not in ("yes", "public")
-            for k in ("vehicle", "motor_vehicle", "motorcar")
-        )
         or any(
             k.endswith(":conditional") or k.startswith(("charge", "fee:", "payment:"))
             for k in tags
@@ -1124,7 +1145,7 @@ def handle(event, root, now=None, trusted=None):
             conflicts.extend(city_conflicts(feeds, now))
             items.extend(tainan(feeds["tn"]))
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-            warnings.append("臺南來源失效")
+            return hold("臺南停車對照資料失效")
     if city == "Taichung":
         try:
             for name, pos, source in list(taichung(*taichung_feeds(root, now))):
@@ -1140,7 +1161,7 @@ def handle(event, root, now=None, trusted=None):
             csv.Error,
             subprocess.SubprocessError,
         ):
-            warnings.append("臺中來源失效")
+            return hold("臺中停車對照資料失效")
     feeds = list(root.glob("tdx-*.json"))
     snapshots = trusted.get("tdx", [])
     if not feeds and not snapshots:
@@ -1148,7 +1169,7 @@ def handle(event, root, now=None, trusted=None):
     for path in feeds + snapshots:
         try:
             payload = json.loads(path.read_bytes()) if isinstance(path, Path) else path
-            for name, pos, source in list(read_tdx(payload, now)):
+            for name, pos, source in read_tdx(payload, now, warnings):
                 if source == "conflict":
                     conflicts.append(pos)
                 else:
