@@ -1,0 +1,218 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import net from 'node:net';
+import { supervise } from './supervisor.mjs';
+import { connectorArgs, launch, openServe, owner } from './network.mjs';
+
+const origin = 'https://pc.example.ts.net:18545';
+const authority = new URL(origin).host;
+const runtime = join(import.meta.dirname, 'fixtures', 'origin.mjs');
+const cli = join(import.meta.dirname, 'fixtures', 'cli.mjs');
+const machine = 'http://127.0.0.1:18544';
+const base = { TCP: {}, Web: {}, AllowFunnel: {} };
+for (const port of [18780, 2388, 3773, 5000, 8770]) {
+  base.TCP[port] = { HTTPS: true };
+  base.Web['pc.example.ts.net:' + port] = { Handlers: { '/': { Proxy: 'http://127.0.0.1:' + port } } };
+}
+const userStatus = {
+  BackendState: 'Running', Self: { DNSName: 'pc.example.ts.net.', UserID: 1, Online: true,
+    TailscaleIPs: ['100.64.0.1'] }, User: { 1: { LoginName: 'owner@example.test' } },
+  Peer: {
+    phone: { UserID: 1, TailscaleIPs: ['100.64.0.2'] },
+    friend: { UserID: 2, TailscaleIPs: ['100.64.0.3'] },
+    tagged: { UserID: 1, Tags: ['tag:other'], TailscaleIPs: ['100.64.0.4'] },
+  },
+};
+
+function temporaryHome() {
+  const output = join(import.meta.dirname, '.test-output');
+  mkdirSync(output, { recursive: true });
+  return mkdtempSync(join(output, 'service-'));
+}
+
+async function localPorts() {
+  const ports = {};
+  const servers = [];
+  try {
+    for (const name of ['upstream', 'private', 'public', 'metrics']) {
+      const server = net.createServer();
+      servers.push(server);
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      ports[name] = server.address().port;
+    }
+    return ports;
+  } finally {
+    await Promise.all(servers.map(s => new Promise(resolve => s.close(resolve))));
+  }
+}
+
+async function eventually(check) {
+  const deadline = Date.now() + 8000;
+  do {
+    if (await check()) return;
+    await delay(60);
+  } while (Date.now() < deadline);
+  assert.fail('condition not reached');
+}
+
+function readTrace(home) {
+  return readFileSync(join(home, 'lifecycle.txt'), 'utf8').trim().split('\n');
+}
+
+test('real CLI processes, idempotence, runtime crash and health recovery, EOF shutdown', { timeout: 30_000 }, async t => {
+  const ports = await localPorts();
+  const home = temporaryHome();
+  const env = { ...process.env, OMNIMUSE_HOME: home, OMNIMUSE_PRIVATE_ORIGIN: origin,
+    TEST_RUNTIME_PORT: String(ports.upstream), TEST_PORTS: JSON.stringify(ports) };
+  const command = async action => {
+    const result = await promisify(execFile)(process.execPath, [cli, action], { windowsHide: true, timeout: 10000, env });
+    assert.equal(result.stderr, '');
+    return JSON.parse(result.stdout);
+  };
+  t.after(() => command('stop'));
+  assert.equal((await command('status')).running, false);
+  const started = await command('start');
+  assert.equal(started.ready, true);
+  assert.deepEqual(started.components, { runtime: 'ready', serve: 'off', tunnel: 'off' });
+  assert.equal((await command('start')).pid, started.pid);
+  assert.deepEqual(readTrace(home), ['runtime started']);
+  assert.equal((await fetch('http://127.0.0.1:' + ports.private + '/')).status, 403);
+  const endpoint = 'http://127.0.0.1:' + ports.upstream;
+  const initial = await (await fetch(endpoint + '/')).json();
+  await (await fetch(endpoint + '/exit')).text();
+  await eventually(async () => {
+    const state = await command('status');
+    return state.ready && state.restarts.runtime === 1;
+  });
+  const second = await (await fetch(endpoint + '/')).json();
+  assert.notEqual(second.pid, initial.pid);
+  await (await fetch(endpoint + '/stall')).text();
+  await eventually(async () => {
+    const state = await command('status');
+    return state.ready && state.restarts.runtime === 2;
+  });
+  const stopped = await command('stop');
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.shutdownFailed, false);
+  assert.deepEqual(readTrace(home), ['runtime started', 'runtime started', 'runtime EOF', 'runtime started', 'runtime EOF']);
+  t.diagnostic('runtime restarts=' + stopped.restarts.runtime + ' EOF=2');
+  assert.deepEqual(await command('stop'), { running: false });
+  assert.deepEqual(await command('status'), { running: false });
+  assert.equal((await command('start')).ready, true);
+  await command('stop');
+  for (const port of [ports.upstream, ports.private, ports.public]) {
+    const socket = net.connect(port, '127.0.0.1');
+    assert.equal((await once(socket, 'error'))[0].code, 'ECONNREFUSED');
+  }
+});
+
+test('owner device filtering, foreground-only Serve lifecycle, fail closed on conflict and Funnel', async () => {
+  assert.deepEqual(owner(userStatus, authority).allowedIps, ['100.64.0.1', '100.64.0.2']);
+  assert.throws(() => owner(userStatus, 'other.example.ts.net:18545'));
+  assert.throws(() => owner({ ...userStatus, BackendState: 'Stopped' }, authority));
+  const before = structuredClone(base);
+  let current = base, running = false;
+  const read = async cmd => cmd === 'status' ? userStatus : current;
+  const start = (file, args) => {
+    assert.match(file, /^tailscale(\.exe)?$/);
+    assert.deepEqual(args, ['serve', '--https=18545', machine]);
+    running = true;
+    return { get running() { return running; }, close() { running = false; current = base; } };
+  };
+  for (const conflict of [{ TCP: { 18545: {} } }, { Web: { [authority]: {} } },
+    { AllowFunnel: { [authority]: true } }, { Foreground: { another: {} } }]) {
+    current = { ...base, ...conflict };
+    await assert.rejects(openServe(authority, { read, start }), /conflict/);
+    assert.equal(running, false);
+  }
+  current = base;
+  const session = await openServe(authority, { read, start });
+  assert.equal(session.identity(), null);
+  assert.equal(await session.check(), false);
+  current = { ...base, Foreground: { ours: {
+    Web: { [authority]: { Handlers: { '/': { Proxy: machine } } } },
+  } } };
+  assert.equal(await session.check(), true);
+  assert.equal(session.identity().login, 'owner@example.test');
+  current.Foreground.ours.AllowFunnel = { [authority]: true };
+  await assert.rejects(session.check(), /listener/);
+  await session.close();
+  assert.equal(session.identity(), null);
+  assert.deepEqual(current, before);
+});
+
+test('connector arguments use only a file path, mock network edges reconnect independently', { timeout: 15_000 }, async t => {
+  assert.throws(() => connectorArgs('relative'));
+  assert.deepEqual(connectorArgs(runtime), ['tunnel', '--no-autoupdate', '--loglevel', 'error',
+    '--metrics', '127.0.0.1:18547', 'run', '--token-file', runtime]);
+  const ports = await localPorts();
+  const home = temporaryHome();
+  const env = { ...process.env, OMNIMUSE_HOME: home, OMNIMUSE_PRIVATE_ORIGIN: origin };
+  const previous = process.env.TEST_RUNTIME_PORT;
+  process.env.TEST_RUNTIME_PORT = String(ports.upstream);
+  const local = process.env.OMNIMUSE_LOCAL_TEST;
+  delete process.env.OMNIMUSE_LOCAL_TEST;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TEST_RUNTIME_PORT;
+    else process.env.TEST_RUNTIME_PORT = previous;
+    if (local !== undefined) process.env.OMNIMUSE_LOCAL_TEST = local;
+  });
+  let serveChild, restorations = 0;
+  const supervisor = await supervise({ home, privateOrigin: origin, tunnel: true, serve: true,
+    tunnelFile: runtime }, {
+    runtime, ports, pollMs: 60, retryMs: 60, startupMs: 3000,
+    startTunnel: file => {
+      assert.equal(file, runtime);
+      return launch(process.execPath, [runtime, String(ports.metrics)], { env });
+    },
+    startServe: async () => {
+      const child = serveChild = launch(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+      return {
+        child, check: async () => child.running, identity: () => owner(userStatus, authority),
+        async close() {
+          await child.close();
+          if (!restorations) throw new Error('status unavailable');
+        },
+        async restored() { return ++restorations >= 2; },
+      };
+    },
+  });
+  t.after(supervisor.close);
+  await eventually(() => supervisor.status().ready);
+  await (await fetch('http://127.0.0.1:' + ports.metrics + '/exit')).text();
+  await eventually(() => supervisor.status().ready && supervisor.status().restarts.tunnel === 1);
+  await serveChild.close();
+  await eventually(() => supervisor.status().ready && supervisor.status().restarts.serve === 1);
+  assert.equal(restorations, 2);
+  assert.deepEqual(supervisor.status().restarts, { runtime: 0, serve: 1, tunnel: 1 });
+  const result = await supervisor.close();
+  assert.equal(result.running, false);
+  assert.equal(result.shutdownFailed, false);
+  assert.deepEqual(result.components, { runtime: 'stopped', serve: 'stopped', tunnel: 'stopped' });
+  assert.equal(readTrace(home).filter(v => v === 'runtime EOF').length, 1);
+});
+
+test('production flags are unavailable in local-test profile and occupied origin is rejected', async t => {
+  const home = temporaryHome();
+  const ports = await localPorts();
+  const server = net.createServer();
+  server.listen(ports.upstream, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  await assert.rejects(supervise({ home, privateOrigin: origin }, { runtime, ports }), { code: 'EADDRINUSE' });
+  const local = process.env.OMNIMUSE_LOCAL_TEST;
+  process.env.OMNIMUSE_LOCAL_TEST = '1';
+  try {
+    await assert.rejects(supervise({ home, privateOrigin: origin, serve: true }, { runtime, ports }), /Local test only/);
+  } finally {
+    if (local === undefined) delete process.env.OMNIMUSE_LOCAL_TEST;
+    else process.env.OMNIMUSE_LOCAL_TEST = local;
+  }
+});
