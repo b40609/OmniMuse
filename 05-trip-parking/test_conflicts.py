@@ -160,11 +160,23 @@ class CrossFeed(unittest.TestCase):
             "不一定全天開放",
             "不提供全天開放",
             "全天開放，前 24 小時免費",
+            "無法全天開放",
+            "無法24小時開放",
+            "不再全天開放",
+            "不再開放24小時",
+            "不保證全天開放",
+            "全天開放，當日免費，隔日另計",
+            "全天開放，逾時另計",
+            "24小時開放，前一天免費",
         ):
             with self.subTest(note=note):
                 row = {**FREE, "Description": "公有小型車" + note}
                 self.assertEqual(self.result(row, scenario="overnight")["choices"], [])
                 self.assertEqual(self.result(row)["choices"], [])
+        row = {**FREE, "Description": "公有小型車全年無休全天開放"}
+        self.assertEqual(
+            self.result(row, scenario="overnight")["choices"][0]["source"], p.ALL_DAY
+        )
 
     def test_final_vehicle_and_destination_reach_backend(self):
         for mode, text in (
@@ -195,6 +207,27 @@ class CrossFeed(unittest.TestCase):
             (None, "不要改開車去六福村"),
             (None, "沒改開車去六福村"),
             (None, "開車去六福村，改搭高鐵"),
+            (None, "開車去六福村，改搭計程車"),
+            (None, "開車去六福村，改騎白牌"),
+            ("car", "開車去六福村，不再改去南科考古館"),
+            ("car", "開車去六福村，不用改去南科考古館"),
+            ("car", "開車去六福村，沒有改去南科考古館"),
+            ("car", "開車去六福村，不想去南科考古館"),
+            ("car", "開車去六福村，今天不往南科考古館"),
+            ("car", "開車去六福村，玩到晚上"),
+            ("car", "開車去六福村，待到明早"),
+            ("car", "開車去六福村，到現場再看"),
+            ("car", "開車去六福村，我順路去加油"),
+            ("car", "開車去六福村，想先去超商買水"),
+            ("car", "原本騎黃牌去六福村，今天不騎黃牌，開車去就好"),
+            ("car", "去六福村改成開車"),
+            ("car", "開車去六福村，不改搭計程車"),
+            ("car", "開車去六福村，不改搭客運"),
+            ("car", "開車去六福村，不改騎白牌"),
+            ("car", "開車去六福村，不是騎黃牌"),
+            (None, "不是開車去六福村"),
+            (None, "並非開車去六福村"),
+            (None, "沒有要開車去六福村"),
         ):
             with self.subTest(text=text):
                 normal = Mock(return_value="normal")

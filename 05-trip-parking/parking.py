@@ -383,7 +383,8 @@ def read_tdx(payload, now, warnings=None):
             and not re.search(
                 r"僅|限|最多|最長|專屬|住戶|居民|會員|不得|假日|平日|分鐘|小時|\d\s*元|"
                 r"不開放|非公有|私人|顧客|不可|禁止|時段|不含|禁停|夜間|除外|暫停|"
-                r"計費|拖吊|[非不未無沒](?:有|提供|是|為|能|一定|對外)?(?:全天|全日|開放)|"
+                r"計費|拖吊|另計|逾時|超時|隔日|當日免費|前一天|"
+                r"[非不未無沒](?:有|提供|是|為|能|法|再|保證|一定|對外)?(?:全天|全日|開放)|"
                 r"全天開放(?:內|後|以內|之內|以後|之後)|(?:全天|全日)[非不未無沒]|(?:前|逾|超過|每次)全天開放|\d{1,2}[:：]\d{2}",
                 restrictions,
             )
@@ -1018,17 +1019,24 @@ def parse(event):
     target = r"(?:前往|去|往|到|目的地[是為：: ]*|前進)\s*(.+)"
     transport = rf"(?:改(?:成|為)?)?(?:{DRIVING}|{YELLOW})"
     prefix = rf"(?:我要|我|現在|今天|明天)?{transport}"
+    neg_head = r"(?:[不沒別](?:要|再|用|有|想|是)?|並非|沒有(?:要|再)?)"
+    explicit_change = (
+        rf"(?:改(?:去|往|到|前往)|目的地[是為：: ]*|改(?:成|為)?(?:{DRIVING}|{YELLOW}))"
+    )
+    split_text = re.sub(
+        rf"(?P<neg>{neg_head})?(?P<chg>改(?:去|往|到|前往))",
+        lambda m: m[0] if m["neg"] else "\n" + m["chg"],
+        text,
+    )
     dest = None
     after_mode = False
-    for clause in re.split(
-        r"[，,。！？；;\n]|(?<![不沒別要])(?=改(?:去|往|到|前往))", text
-    ):
+    for clause in re.split(r"[，,。！？；;\n]", split_text):
         clause = clause.partition("停到")[0].strip()
         if not clause:
             continue
         if re.search(
-            r"^(?:順路|沿途|途中|路上|中途|沿路|先[去到](?:加油|超商|便利商店))|"
-            r"[不沒別](?:要|再|用)?(?:改)?(?:去|前往|到)",
+            rf"(?:順路|沿途|途中|路上|中途|沿路|先[去到](?:加油|超商|便利商店))|"
+            rf"{neg_head}(?:改)?(?:去|往|到|前往|前進)",
             clause,
         ):
             after_mode = False
@@ -1036,10 +1044,10 @@ def parse(event):
         match = re.search(target, clause)
         if match:
             candidate = re.split(
-                rf"改(?:{DRIVING}|{YELLOW})|開車出發|出發|順路|沿途|過夜|短停|買東西|找免費停車|免費停車|找停車|停車|附近有|怎麼走| +(?:我|現在)?開車",
+                rf"改(?:成|為)?(?:{DRIVING}|{YELLOW})|開車出發|出發|順路|沿途|過夜|短停|買東西|找免費停車|免費停車|找停車|停車|附近有|怎麼走| +(?:我|現在)?開車",
                 match[1],
             )[0].strip()
-            if candidate:
+            if candidate and (dest is None or re.search(explicit_change, clause)):
                 dest = candidate
         elif (
             after_mode
