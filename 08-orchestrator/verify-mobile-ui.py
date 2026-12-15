@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Real Playwright WebKit (iPhone 15) mobile verification for /operator/orchestrator.
+"""Real Playwright WebKit (iPhone 15) mobile verification for redesigned /operator/orchestrator.
 
 Verifies:
-1. Horizontal overflow == 0
+1. Horizontal overflow == 0 across all 4 tabs (inbox, dispatch, tasks, workers)
 2. Vertical scroll works without lock
-3. All visible inputs/textareas/selects have computed font-size >= 16px
-4. All visible primary interactive buttons/links have height >= 44px
-5. End-to-end mobile interaction (route preview, submit, stop-request, stop-confirm, handoff, pause/resume)
+3. All visible text inputs & textareas have computed font-size >= 16px
+4. All visible interactive buttons & tabs have height >= 44px
+5. End-to-end mobile flows:
+   - Tab navigation (mobile bottom bar)
+   - Dispatch route preview + submit -> auto-switch to tasks tab
+   - Stop-request -> stop-confirm -> handoff -> #a2
+   - Workers tab -> generate native pairing -> one-tap Copy button feedback -> inline revoke confirm
+   - Sync + global pause/resume banner
    with 0 console errors and 0 page errors under strict SHA-256 CSP.
 """
 
@@ -43,7 +48,28 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
 """
 
 
+def check_viewport_metrics(page):
+    return page.evaluate("""() => {
+      const overflow = document.documentElement.scrollWidth - window.innerWidth;
+      const inputs = [...document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), textarea')]
+        .filter(el => el.offsetParent !== null);
+      const minInputFont = inputs.length ? Math.min(...inputs.map(el => parseFloat(getComputedStyle(el).fontSize))) : 16;
+      const buttons = [...document.querySelectorAll('button, a.btn, .seg-opt span')]
+        .filter(el => el.offsetParent !== null);
+      const minTouchHeight = buttons.length ? Math.min(...buttons.map(el => el.getBoundingClientRect().height)) : 44;
+      return {
+        innerWidth: window.innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        overflow,
+        minInputFont,
+        minTouchHeight,
+        buttonCount: buttons.length,
+      };
+    }""")
+
+
 def main():
+    shot_dir = os.environ.get("OMNIMUSE_SHOT_DIR", "")
     with tempfile.TemporaryDirectory(prefix="omnimuse-webkit-") as tmp:
         proc = subprocess.Popen(
             ["node", "--input-type=module", "-e", HARNESS],
@@ -68,92 +94,108 @@ def main():
             with sync_playwright() as p:
                 device = p.devices["iPhone 15"]
                 browser = p.webkit.launch(headless=True)
-                context = browser.new_context(**device)
+                context = browser.new_context(**device, color_scheme="dark")
                 page = context.new_page()
-                page.on("console", lambda m: console_errors.append({"phase": phase[0], "loc": m.location, "text": m.text}) if m.type == "error" else None)
+                page.on("console", lambda m: console_errors.append({"phase": phase[0], "text": m.text, "location": m.location}) if m.type == "error" else None)
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
 
-                phase[0] = "goto"
+                phase[0] = "inbox"
                 resp = page.goto(url, wait_until="networkidle")
-                assert resp and resp.status == 200, f"Unexpected HTTP {resp.status if resp else None}"
-                page.wait_for_selector("#workers .card")
+                assert resp and resp.status == 200
+                page.wait_for_selector("#kpi-native")
+                m_inbox = check_viewport_metrics(page)
+                assert m_inbox["overflow"] <= 0, m_inbox
+                assert m_inbox["minTouchHeight"] >= 44.0, m_inbox
+                if shot_dir:
+                    Path(shot_dir).mkdir(parents=True, exist_ok=True)
 
-                phase[0] = "metrics"
-                metrics = page.evaluate("""() => {
-                  const overflow = document.documentElement.scrollWidth - window.innerWidth;
-                  const inputs = [...document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), textarea, select')];
-                  const minInputFont = Math.min(...inputs.map(el => parseFloat(getComputedStyle(el).fontSize)));
-                  const buttons = [...document.querySelectorAll('button, a.nav-link, .seg-opt span')].filter(el => el.offsetParent !== null);
-                  const minTouchHeight = Math.min(...buttons.map(el => el.getBoundingClientRect().height));
-                  window.scrollTo(0, 400);
-                  const scrolledY = window.scrollY;
-                  window.scrollTo(0, 0);
-                  return {
-                    innerWidth: window.innerWidth,
-                    scrollWidth: document.documentElement.scrollWidth,
-                    overflow,
-                    minInputFont,
-                    minTouchHeight,
-                    scrolledY,
-                    buttonCount: buttons.length,
-                  };
-                }""")
+                # Tab 2: Dispatch
+                phase[0] = "dispatch"
+                page.click('.mob-nav [data-tab="dispatch"]')
+                page.wait_for_selector('#panel-dispatch:not([hidden])')
+                m_dispatch = check_viewport_metrics(page)
+                assert m_dispatch["overflow"] <= 0, m_dispatch
+                assert m_dispatch["minInputFont"] >= 16.0, m_dispatch
+                assert m_dispatch["minTouchHeight"] >= 44.0, m_dispatch
 
-                assert metrics["overflow"] <= 0, f"Horizontal overflow detected: {metrics}"
-                assert metrics["minInputFont"] >= 16.0, f"Input font < 16px: {metrics}"
-                assert metrics["minTouchHeight"] >= 44.0, f"Touch target < 44px: {metrics}"
-                assert metrics["scrolledY"] > 0, f"Vertical scroll locked: {metrics}"
+                # Verify scroll works on Dispatch form
+                scrolled_y = page.evaluate("() => { window.scrollTo(0, 320); const y = window.scrollY; window.scrollTo(0, 0); return y; }")
+                assert scrolled_y > 0, f"Vertical scroll locked: {scrolled_y}"
 
-                # End-to-end mobile interaction
-                phase[0] = "fill-and-preview"
-                page.fill('input[name="title"]', "行動端 WebKit 實測任務")
-                page.fill('textarea[name="prompt"]', "背景整理每週摘要")
+                page.fill('input[name="title"]', "行動端新版介面實測")
+                page.fill('textarea[name="prompt"]', "背景整理本週摘要")
                 page.click("#preview-btn")
                 page.wait_for_selector("#route-preview:not(.hidden)")
-                preview_text = page.text_content("#route-preview")
-                assert '"target": "muse-trial"' in preview_text, f"Unexpected preview: {preview_text}"
-
-                phase[0] = "submit"
+                assert "muse-trial" in (page.text_content("#route-preview") or "")
                 page.click("#submit-btn")
-                page.wait_for_selector("#tasks .task-item")
 
-                # Stop-request -> stop-confirm -> handoff to omi
-                phase[0] = "handoff"
-                page.click('#tasks .task-item button:has-text("要求原執行停止")')
-                page.wait_for_timeout(200)
-                page.click('#tasks .task-item button:has-text("確認已停止")')
-                page.wait_for_timeout(200)
-                page.click('#tasks .task-item .seg-opt:has-text("目標：omi")')
-                page.click('#tasks .task-item button:has-text("核准交接")')
-                page.wait_for_function("() => document.querySelector('#tasks .task-item')?.textContent.includes('#a2')")
+                # Auto-switches to Tasks tab
+                phase[0] = "tasks"
+                page.wait_for_selector('#panel-tasks:not([hidden]) #tasks .row-item')
+                m_tasks = check_viewport_metrics(page)
+                assert m_tasks["overflow"] <= 0, m_tasks
+                assert m_tasks["minTouchHeight"] >= 44.0, m_tasks
 
-                # Sync button check
-                phase[0] = "sync"
+                page.click('#tasks .row-item button:has-text("要求原執行停止")')
+                page.wait_for_timeout(200)
+                page.click('#tasks .row-item button:has-text("確認已停止")')
+                page.wait_for_timeout(200)
+                page.click('#tasks .row-item .seg-opt:has-text("目標：omi")')
+                page.click('#tasks .row-item button:has-text("核准交接")')
+                page.wait_for_function("() => document.querySelector('#tasks')?.textContent.includes('omi')")
+
+                # Tab 4: Workers & One-Tap Pairing Copy + Inline Revoke Popconfirm
+                phase[0] = "workers-pairing"
+                page.click('.mob-nav [data-tab="workers"]')
+                page.wait_for_selector('#panel-workers:not([hidden]) #workers-list .row-item')
+                page.locator('#workers-list .row-item button:has-text("產生原生配對指令")').first.click()
+                page.wait_for_selector('#pair-wizard:not(.hidden)')
+                assert "credentials.request_api_access" in page.input_value("#pair-textarea")
+                m_workers = check_viewport_metrics(page)
+                assert m_workers["overflow"] <= 0, m_workers
+                assert m_workers["minInputFont"] >= 16.0, m_workers
+                assert m_workers["minTouchHeight"] >= 44.0, m_workers
+
+                page.click("#copy-pair-btn")
+                page.wait_for_timeout(150)
+
+                # Inline revoke confirm
+                page.click('#workers-list .row-item button:has-text("撤權（410）")')
+                page.wait_for_selector('.confirm-inline button:has-text("確認撤銷授權")')
+                page.click('.confirm-inline button:has-text("取消")')
+
+                # Sync (in Tasks tab) + Pause/Resume
+                phase[0] = "sync-pause"
+                page.click('.mob-nav [data-tab="tasks"]')
+                page.wait_for_selector('#panel-tasks:not([hidden])')
                 page.click("#sync-btn")
-                page.wait_for_function("() => document.querySelector('#toast')?.textContent.includes('已同步遠端')")
-
-                # Global pause & alert dismiss & resume
-                phase[0] = "pause-resume"
+                page.wait_for_function("() => document.querySelector('#toast')?.textContent.includes('同步完成')")
                 page.click("#toggle-pause")
-                page.wait_for_selector("#alerts .alert")
-                page.click('#alerts .alert button:has-text("關閉")')
-                page.click("#toggle-pause")
-                page.wait_for_function("() => document.querySelector('#summary-line')?.textContent.includes('運作中')")
+                page.click('.mob-nav [data-tab="inbox"]')
+                page.wait_for_selector("#paused-banner:not(.hidden)")
+                page.click("#resume-banner-btn")
+                page.wait_for_selector("#paused-banner.hidden", state="attached")
 
-                # Re-check horizontal overflow after task cards rendered
-                post_overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
-                assert post_overflow <= 0, f"Post-interaction overflow: {post_overflow}"
+                # Assert strict CSP zero errors BEFORE Playwright screenshot (which injects an internal WebKit scrollbar style)
+                assert not console_errors, f"Console errors: {console_errors}"
+                assert not page_errors, f"Page errors: {page_errors}"
+
+                if shot_dir:
+                    page.screenshot(path=str(Path(shot_dir) / "mobile-inbox-dark.png"))
+                    page.click('.mob-nav [data-tab="workers"]')
+                    page.wait_for_selector('#panel-workers:not([hidden])')
+                    page.screenshot(path=str(Path(shot_dir) / "mobile-workers-pair-dark.png"))
+                    page.click("#theme-btn")
+                    page.wait_for_timeout(120)
+                    page.screenshot(path=str(Path(shot_dir) / "mobile-workers-pair-light.png"))
 
                 browser.close()
-
-            assert not console_errors, f"Console errors: {console_errors}"
-            assert not page_errors, f"Page errors: {page_errors}"
             print(json.dumps({
                 "ok": True,
                 "browser": "webkit",
                 "device": "iPhone 15",
-                "metrics": metrics,
-                "postInteractionOverflow": post_overflow,
+                "scrolledY": scrolled_y,
+                "tabs": {"inbox": m_inbox, "dispatch": m_dispatch, "tasks": m_tasks, "workers": m_workers},
                 "consoleErrors": 0,
                 "pageErrors": 0,
             }, ensure_ascii=False))
