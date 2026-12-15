@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, openSync, 
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { POLL, requireThat } from '../trial/policy.mjs'
-import { observeWake, selectNextIssue } from './policy.mjs'
+import { observeWake, selectNextIssue, shouldRingDoorbell } from './policy.mjs'
 
 export const bindingPath = w => '/api/companies/' + w.companyId + '/agents/' + w.agentId + '/muse-binding'
 export const issuesPath = w => '/api/companies/' + w.companyId + '/issues?' + new URLSearchParams({
@@ -131,6 +131,9 @@ export async function watchWake({
   checkHealth,
   readTraffic,
   dispatch,
+  probeBacklog = null,
+  ringDoorbell = null,
+  doorbellState = {},
   isPaused = () => false,
   onPause = () => {},
   emit = () => {},
@@ -141,6 +144,7 @@ export async function watchWake({
 }) {
   const link = {}
   const lastDispatchedAt = new Map()
+  const lastProbedAt = new Map()
   const multiWorker = config.workers.length > 1
   let heartbeatAt = 0
   while (!signal?.aborted) {
@@ -196,6 +200,38 @@ export async function watchWake({
           emit({ worker: w.name, action: 'error', message: error?.message || 'dispatch-failed' })
         }
       }
+    } else if (healthy && !link.online && !paused && probeBacklog && ringDoorbell) {
+      for (const w of config.workers) {
+        if (!w.doorbellEmail) continue
+        const lastProbe = lastProbedAt.get(w.name) || 0
+        if (ts - lastProbe < config.doorbellPollMs) continue
+        lastProbedAt.set(w.name, ts)
+        try {
+          const decision = await probeBacklog(w, {
+            now: ts,
+            online: false,
+            requireBindingContact: false,
+            contactTtlMs: config.contactTtlMs,
+          })
+          const bell = shouldRingDoorbell(doorbellState, w, decision, ts, {
+            cooldownMs: config.doorbellCooldownMs,
+            maxPerDay: config.doorbellMaxPerDay,
+            maxAttemptsPerIssue: config.doorbellMaxAttemptsPerIssue,
+          })
+          if (bell.action === 'ring') {
+            await ringDoorbell(w, bell, ts)
+            emit({
+              worker: w.name,
+              action: 'doorbell-sent',
+              to: bell.to,
+              issueId: bell.issueId,
+              identifier: bell.identifier,
+            })
+          }
+        } catch (error) {
+          emit({ worker: w.name, action: 'doorbell-error', message: error?.message || 'doorbell-failed' })
+        }
+      }
     }
     if (ts >= heartbeatAt) {
       emit({
@@ -220,5 +256,7 @@ export function wakePaths(dataRoot) {
     config: join(root, 'workers.json'),
     pause: join(root, 'pause.json'),
     events: join(root, 'events.jsonl'),
+    doorbellEnv: join(root, 'doorbell.env'),
+    doorbellState: join(root, 'doorbell-state.json'),
   }
 }

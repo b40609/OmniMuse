@@ -5,8 +5,9 @@ import { appendFileSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } fro
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { PUBLIC } from '../trial/policy.mjs'
-import { observeWake, permitWakeWrite, selectNextIssue, validateConfig } from './policy.mjs'
+import { observeWake, permitWakeWrite, selectNextIssue, shouldRingDoorbell, validateConfig } from './policy.mjs'
 import { dispatchWorker, tailJournal, watchWake } from './dispatcher.mjs'
+import { loadDoorbellTransport, recordDoorbellSent, sendDoorbellMail } from './doorbell.mjs'
 
 const ORIGIN = 'https://itri-pc.tailb1f9ce.ts.net:18545'
 const COMPANY = '99d67e16-952a-4fd4-b258-4ffcb6af1cb2'
@@ -284,4 +285,136 @@ test('CLI refuses write commands without explicit --approved-wake flag', async (
     promisify(execFile)(process.execPath, [cli, 'once'], { windowsHide: true, timeout: 5000 }),
     err => err.code === 1 && /explicit-approval-required|use-absolute-linux-paths/.test(err.stdout || ''),
   )
+})
+
+test('validateConfig restricts doorbellEmail strictly to @muse.ai', () => {
+  const ok = validateConfig({
+    workers: [{ ...WORKER_A, doorbellEmail: 'omnimuse-mochi@muse.ai' }],
+  }, ORIGIN)
+  assert.equal(ok.workers[0].doorbellEmail, 'omnimuse-mochi@muse.ai')
+  assert.throws(
+    () => validateConfig({ workers: [{ ...WORKER_A, doorbellEmail: 'someone@gmail.com' }] }, ORIGIN),
+    /invalid-doorbell-email/,
+  )
+  assert.throws(
+    () => validateConfig({ workers: [{ ...WORKER_A, doorbellEmail: 'bad\r\n@muse.ai' }] }, ORIGIN),
+    /invalid-doorbell-email/,
+  )
+})
+
+test('shouldRingDoorbell enforces cooldown, daily cap, per-issue cap, and UTC day rollover', () => {
+  const w = { ...WORKER_A, doorbellEmail: 'omnimuse-mochi@muse.ai' }
+  const dec = { action: 'promote', issueId: ISSUE_1, identifier: 'OMT-1' }
+  const state = {}
+  const t0 = Date.parse('2026-12-15T08:00:00.000Z')
+
+  assert.equal(shouldRingDoorbell(state, w, dec, t0).action, 'ring')
+  recordDoorbellSent(state, w.name, ISSUE_1, t0)
+
+  // Cooldown blocks immediate re-send
+  assert.equal(shouldRingDoorbell(state, w, dec, t0 + 60_000, { cooldownMs: 900_000 }).reason, 'doorbell-cooldown')
+
+  // After cooldown, second attempt on same issue is allowed (maxAttemptsPerIssue=2)
+  assert.equal(shouldRingDoorbell(state, w, dec, t0 + 900_000, { cooldownMs: 900_000 }).action, 'ring')
+  recordDoorbellSent(state, w.name, ISSUE_1, t0 + 900_000)
+
+  // Third attempt on same issue is blocked
+  assert.equal(
+    shouldRingDoorbell(state, w, dec, t0 + 2 * 900_000, { cooldownMs: 900_000, maxAttemptsPerIssue: 2 }).reason,
+    'doorbell-issue-limit',
+  )
+
+  // Different issue respects daily cap
+  const dec2 = { action: 'promote', issueId: ISSUE_2, identifier: 'OMT-2' }
+  assert.equal(
+    shouldRingDoorbell(state, w, dec2, t0 + 2 * 900_000, { cooldownMs: 900_000, maxPerDay: 2 }).reason,
+    'doorbell-daily-limit',
+  )
+
+  // Next UTC day resets daily count
+  const nextDay = Date.parse('2026-12-16T00:05:00.000Z')
+  assert.equal(
+    shouldRingDoorbell(state, w, dec2, nextDay, { cooldownMs: 900_000, maxPerDay: 2 }).action,
+    'ring',
+  )
+})
+
+test('loadDoorbellTransport and sendDoorbellMail support resend and reject missing config', async () => {
+  assert.equal(loadDoorbellTransport({}), null)
+  const transport = loadDoorbellTransport({
+    OMNIMUSE_DOORBELL_MODE: 'resend',
+    OMNIMUSE_RESEND_API_KEY: 're_test_dummy',
+    OMNIMUSE_DOORBELL_FROM: 'wake@example.test',
+  })
+  assert.equal(transport.mode, 'resend')
+  let called = null
+  const res = await sendDoorbellMail(
+    transport,
+    { workerName: 'muse-trial', to: 'omnimuse-mochi@muse.ai', issueId: ISSUE_1, identifier: 'OMT-3' },
+    async (url, init) => {
+      called = { url, body: JSON.parse(init.body), auth: init.headers.Authorization }
+      return { ok: true, status: 200 }
+    },
+  )
+  assert.deepEqual(res, { ok: true, mode: 'resend' })
+  assert.equal(called.url, 'https://api.resend.com/emails')
+  assert.deepEqual(called.body.to, ['omnimuse-mochi@muse.ai'])
+  assert.match(called.body.subject, /muse-trial/)
+})
+
+test('watchWake rings doorbell once while VM sleeps, then promotes backlog immediately on wake', async () => {
+  const w = { ...WORKER_A, doorbellEmail: 'omnimuse-mochi@muse.ai' }
+  const cfg = validateConfig({
+    workers: [w],
+    doorbellPollMs: 30_000,
+    doorbellCooldownMs: 900_000,
+  }, ORIGIN)
+  const store = [
+    { id: ISSUE_1, identifier: 'OMT-9', assigneeAgentId: AGENT_A, status: 'backlog', priority: 'high', statusVersion: 0, createdAt: '2026-12-15T00:00:00Z' },
+  ]
+  const api = {
+    async get(path) { return path.includes('/muse-binding') ? makeConnection() : store },
+    async patch(path, body) {
+      const id = path.split('/').pop()
+      const item = store.find(i => i.id === id)
+      item.status = body.status
+      item.statusVersion += 1
+      return item
+    },
+  }
+  const bellState = {}
+  const rings = []
+  const logs = []
+  const base = 1_797_320_000_000
+  const steps = [
+    { ts: base, traffic: [] },
+    { ts: base + 35_000, traffic: [] }, // still sleeping within cooldown -> must NOT ring again
+    { ts: base + 60_000, traffic: [{ at: base + 59_000, route: 'signal', status: 200 }] }, // VM woke -> promote
+  ]
+  let idx = 0
+  const ac = new AbortController()
+  await watchWake({
+    config: cfg,
+    checkHealth: async () => true,
+    readTraffic: () => steps[idx].traffic,
+    dispatch: (worker, opts) => dispatchWorker(api, worker, opts),
+    probeBacklog: (worker, opts) => dispatchWorker(api, worker, { ...opts, dryRun: true }),
+    ringDoorbell: async (worker, bell, ts) => {
+      rings.push({ worker: worker.name, to: bell.to, issueId: bell.issueId })
+      recordDoorbellSent(bellState, worker.name, bell.issueId, ts)
+    },
+    doorbellState: bellState,
+    emit: rec => logs.push(rec),
+    now: () => steps[idx].ts,
+    sleep: async () => {
+      idx++
+      if (idx >= steps.length) ac.abort()
+    },
+    signal: ac.signal,
+  })
+  assert.equal(rings.length, 1)
+  assert.equal(rings[0].to, 'omnimuse-mochi@muse.ai')
+  assert.equal(store[0].status, 'todo')
+  assert.ok(logs.some(e => e.action === 'doorbell-sent' && e.identifier === 'OMT-9'))
+  assert.ok(logs.some(e => e.action === 'promoted' && e.identifier === 'OMT-9'))
 })

@@ -8,6 +8,13 @@ import { pin } from '../trial/storage.mjs'
 import { health } from '../trial/cli.mjs'
 import { observeWake, validateConfig } from './policy.mjs'
 import { emitEvent, tailJournal, wakePaths, watchWake } from './dispatcher.mjs'
+import {
+  loadDoorbellTransport,
+  readDoorbellState,
+  recordDoorbellSent,
+  sendDoorbellMail,
+  writeDoorbellState,
+} from './doorbell.mjs'
 
 const APPROVAL = '--approved-wake'
 const HELP = [
@@ -121,10 +128,12 @@ export async function main(args = process.argv.slice(2)) {
         requireBindingContact: cfg.workers.length > 1,
       }))
     }
+    const doorbellConfigured = Boolean(loadDoorbellTransport(process.env, cfg.paths.doorbellEnv))
     return emit({
       local: ok,
       online: link.online,
       paused: existsSync(cfg.paths.pause),
+      doorbellConfigured,
       lastSignalAt: link.last ?? null,
       workers,
     })
@@ -157,11 +166,27 @@ export async function main(args = process.argv.slice(2)) {
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   const readTraffic = tailJournal(cfg.traffic, { startAtEnd: true, minTimestamp: Date.now() - cfg.signalTtlMs * 2 })
+  const doorbellTransport = loadDoorbellTransport(process.env, cfg.paths.doorbellEnv)
+  const doorbellState = readDoorbellState(cfg.paths.doorbellState)
   await watchWake({
     config: cfg,
     checkHealth: () => health(),
     readTraffic,
     dispatch: (w, opts) => runBridge(cfg, 'dispatch', w, opts),
+    probeBacklog: doorbellTransport ? (w, opts) => runBridge(cfg, 'status', w, opts) : null,
+    ringDoorbell: doorbellTransport
+      ? async (w, bell, ts) => {
+        await sendDoorbellMail(doorbellTransport, {
+          workerName: w.name,
+          to: bell.to,
+          issueId: bell.issueId,
+          identifier: bell.identifier,
+        })
+        recordDoorbellSent(doorbellState, w.name, bell.issueId, ts)
+        writeDoorbellState(cfg.paths.doorbellState, doorbellState)
+      }
+      : null,
+    doorbellState,
     isPaused: () => existsSync(cfg.paths.pause),
     onPause: why => writePause(cfg.paths.pause, why),
     emit: record => emitEvent(cfg.paths.events, record),

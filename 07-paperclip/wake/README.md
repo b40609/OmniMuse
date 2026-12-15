@@ -25,11 +25,19 @@ Paperclip 直接建立並指派 `todo` 任務給 Muse 時，上游強制鎖定 1
       "companyId": "<公司 UUID>",
       "agentId": "<代理 UUID>",
       "bindingId": "<綁定 UUID>",
-      "generation": 1
+      "generation": 1,
+      "doorbellEmail": "omnimuse-mochi@muse.ai"
     }
   ]
 }
 ```
+
+### 自動門鈴喚醒（選用）
+
+若在 worker 中設定 `doorbellEmail`（嚴格限定 `@muse.ai`）並在 `$OMNIMUSE_DATA/wake/doorbell.env`（`0600`，勿入 Git）提供寄信憑證，當 VM 休眠（`online=false`）且偵測到可晉升之 `backlog` 任務時，`watch` 會自動寄出 1 封無敏感內容的門鈴信喚醒 VM（預設每 worker 冷卻 15 分鐘、每日上限 24 封、同單最多 2 次）：
+
+- **SMTPS 465（如 Gmail App Password）**：`OMNIMUSE_DOORBELL_MODE=smtp`、`OMNIMUSE_SMTP_HOST=smtp.gmail.com`、`OMNIMUSE_SMTP_PORT=465`、`OMNIMUSE_SMTP_USER`、`OMNIMUSE_SMTP_PASS`、`OMNIMUSE_SMTP_FROM`
+- **Resend API**：`OMNIMUSE_DOORBELL_MODE=resend`、`OMNIMUSE_RESEND_API_KEY`、`OMNIMUSE_DOORBELL_FROM`
 
 ## 指令
 
