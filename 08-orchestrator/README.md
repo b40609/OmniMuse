@@ -36,6 +36,9 @@ node 08-orchestrator/cli.mjs stop-request <taskId> <attemptId> --reason quota-42
 node 08-orchestrator/cli.mjs stop-confirm <taskId> <attemptId>
 node 08-orchestrator/cli.mjs handoff <taskId> --to omi --reason mochi-exhausted
 
+# 同步 Paperclip 遠端進行中／已完成狀態與結果文件摘要回台帳
+node 08-orchestrator/cli.mjs sync
+
 # 緊急全域暫停 / 恢復
 node 08-orchestrator/cli.mjs pause maintenance
 node 08-orchestrator/cli.mjs resume

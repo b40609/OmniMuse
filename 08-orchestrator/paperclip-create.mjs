@@ -16,8 +16,10 @@ async function main() {
   const worker = (cfg.workers || []).find(w => w.name === workerName);
   if (!worker) throw new Error(`worker-not-configured:${workerName}`);
 
-  const loaderPath = join(upstream, 'node_modules/tsx/dist/loader.mjs');
-  if (!existsSync(loaderPath)) throw new Error('tsx-loader-missing');
+  const loaderPath = ['cli', 'server', '.']
+    .map(pkg => join(upstream, pkg, 'node_modules/tsx/dist/loader.mjs'))
+    .find(existsSync);
+  if (!loaderPath) throw new Error('tsx-loader-missing');
 
   // Re-exec with tsx loader if not already loaded
   if (!process.env.OMNIMUSE_TSX_LOADED) {

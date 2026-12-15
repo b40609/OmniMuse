@@ -223,6 +223,16 @@ const css = `
     border-left: 3px solid #c5d5db;
     font-size: 14px;
   }
+  .summary-box {
+    background: #eef6f6;
+    border: 1px solid #b5d2d1;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
   .handoff-bar {
     display: flex;
     flex-wrap: wrap;
@@ -456,12 +466,18 @@ const js = `
       for (const a of task.attempts) {
         const line = document.createElement('div');
         line.textContent = a.attemptId + ' → ' + a.worker + ' [' + a.status + ' / stop=' + a.stopState + ']' +
-          (a.externalRef?.identifier ? ' (' + a.externalRef.identifier + ')' : '') +
-          (a.summary ? ' — ' + a.summary.slice(0, 80) : '');
+          (a.externalRef?.identifier ? ' (' + a.externalRef.identifier + ':' + (a.externalRef.status || '') + ')' : '');
         attemptsDiv.append(line);
       }
 
       item.append(head, meta, attemptsDiv);
+
+      if (cur?.summary) {
+        const sumBox = document.createElement('pre');
+        sumBox.className = 'summary-box';
+        sumBox.textContent = cur.summary;
+        item.append(sumBox);
+      }
 
       if (cur && task.status !== 'done' && task.status !== 'cancelled') {
         const actions = document.createElement('div');
@@ -627,6 +643,20 @@ const js = `
     } catch (err) { pushAlert(err.message); }
   });
 
+  $('sync-btn').addEventListener('click', async () => {
+    const btn = $('sync-btn');
+    btn.disabled = true;
+    try {
+      const res = await api('/sync', 'POST', {});
+      showToast('已同步遠端：檢查 ' + res.checked + ' 筆，更新 ' + res.updated + ' 筆');
+      await refresh();
+    } catch (err) {
+      pushAlert('遠端同步失敗：' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $('refresh-btn').addEventListener('click', () => refresh().then(() => showToast('已刷新台帳')));
   refresh();
 `;
@@ -664,6 +694,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     </div>
     <div class="top-actions">
       <a class="nav-link" href="/operator">Paperclip 登入</a>
+      <button id="sync-btn" type="button" class="secondary">同步遠端進度</button>
       <button id="refresh-btn" type="button" class="secondary">重新整理</button>
       <button id="toggle-pause" type="button" class="danger">暫停全部派工</button>
     </div>

@@ -127,6 +127,11 @@ def main():
                 page.click('#tasks .task-item button:has-text("核准交接")')
                 page.wait_for_function("() => document.querySelector('#tasks .task-item')?.textContent.includes('#a2')")
 
+                # Sync button check
+                phase[0] = "sync"
+                page.click("#sync-btn")
+                page.wait_for_function("() => document.querySelector('#toast')?.textContent.includes('已同步遠端')")
+
                 # Global pause & alert dismiss & resume
                 phase[0] = "pause-resume"
                 page.click("#toggle-pause")

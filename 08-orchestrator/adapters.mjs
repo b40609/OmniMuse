@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const execFileAsync = promisify(execFile);
 const paperclipBridgePath = fileURLToPath(new URL('./paperclip-create.mjs', import.meta.url));
+const paperclipSyncPath = fileURLToPath(new URL('./paperclip-sync.mjs', import.meta.url));
 
 export function buildTaskPromptBody(task, attempt) {
   const lines = [
@@ -149,6 +150,158 @@ async function dispatchToLocalT3(task, attempt, messageBody, {
     externalRef: { channel: 't3', threadId, runId },
     status: 'dispatched',
   };
+}
+
+export function mapPaperclipStatusToAttemptPatch(remote, currentAttempt) {
+  if (!remote || remote.ok === false || !remote.remoteStatus) return null;
+  const prevRef = currentAttempt?.externalRef || { channel: 'paperclip', issueId: remote.issueId };
+  const nextRef = {
+    ...prevRef,
+    channel: 'paperclip',
+    issueId: remote.issueId,
+    identifier: remote.identifier || prevRef.identifier || null,
+    status: remote.remoteStatus,
+    ...(remote.resultDocumentId ? { resultDocumentId: remote.resultDocumentId } : {}),
+  };
+
+  let nextStatus = currentAttempt?.status || 'dispatched';
+  let error = currentAttempt?.error ?? null;
+  if (remote.remoteStatus === 'done') {
+    nextStatus = 'done';
+    error = null;
+  } else if (remote.remoteStatus === 'in_progress' || remote.remoteStatus === 'in_review') {
+    nextStatus = 'in_progress';
+  } else if (remote.remoteStatus === 'blocked') {
+    nextStatus = 'failed';
+    error = 'paperclip-blocked';
+  } else if (remote.remoteStatus === 'cancelled') {
+    nextStatus = 'cancelled';
+  } else if (remote.remoteStatus === 'backlog' || remote.remoteStatus === 'todo') {
+    nextStatus = 'dispatched';
+  }
+
+  const nextSummary = remote.summary !== null && remote.summary !== undefined
+    ? remote.summary
+    : (currentAttempt?.summary ?? null);
+
+  const changed = nextStatus !== currentAttempt?.status
+    || nextSummary !== (currentAttempt?.summary ?? null)
+    || error !== (currentAttempt?.error ?? null)
+    || nextRef.status !== prevRef.status
+    || nextRef.identifier !== (prevRef.identifier ?? null)
+    || nextRef.resultDocumentId !== prevRef.resultDocumentId;
+
+  if (!changed) return null;
+  return {
+    status: nextStatus,
+    externalRef: nextRef,
+    summary: nextSummary,
+    error,
+  };
+}
+
+export async function fetchPaperclipIssueStates(items, {
+  wslUser = 'omnimuse',
+  upstream = '/opt/omnimuse/89c6e38a/repo',
+  dataDir = '/var/lib/omnimuse',
+  origin = process.env.OMNIMUSE_PRIVATE_ORIGIN || 'https://itri-pc.tailb1f9ce.ts.net:18545',
+  timeoutMs = 25_000,
+  syncAdapter = null,
+} = {}) {
+  if (!items.length) return [];
+  if (syncAdapter) return syncAdapter(items);
+  const payload = JSON.stringify({
+    items,
+    origin,
+    upstream,
+    workersConfig: `${dataDir}/wake/workers.json`,
+  });
+  let scriptPath = paperclipSyncPath;
+  if (process.platform === 'win32') {
+    const { stdout: wslPath } = await execFileAsync('wsl.exe', ['-e', 'wslpath', '-u', scriptPath], {
+      timeout: 5000, windowsHide: true,
+    });
+    scriptPath = wslPath.trim();
+  }
+  const args = process.platform === 'win32'
+    ? ['-e', '/sbin/runuser', '-u', wslUser, '--', 'env',
+      `HOME=${dataDir}`, `PAPERCLIP_HOME=${dataDir}/paperclip`, 'PAPERCLIP_TELEMETRY_DISABLED=1',
+      'TSX_DISABLE_CACHE=1', '/opt/omnimuse/89c6e38a/node/bin/node', scriptPath, payload]
+    : [scriptPath, payload];
+  const exe = process.platform === 'win32' ? 'wsl.exe' : process.execPath;
+  const { stdout } = await execFileAsync(exe, args, {
+    timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+  });
+  const parsed = JSON.parse(stdout.trim());
+  return Array.isArray(parsed.results) ? parsed.results : [];
+}
+
+export async function syncPaperclipTasks(ledger, { taskId = null, ...options } = {}) {
+  const tasks = taskId ? [ledger.getTask(taskId)].filter(Boolean) : ledger.listTasks();
+  const targets = [];
+  for (const task of tasks) {
+    if (['done', 'cancelled'].includes(task.status)) continue;
+    const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    if (!cur || cur.externalRef?.channel !== 'paperclip' || !cur.externalRef?.issueId) continue;
+    targets.push({ task, attempt: cur, issueId: cur.externalRef.issueId });
+  }
+  if (!targets.length) {
+    return { ok: true, checked: 0, updated: 0, results: [] };
+  }
+  const remoteList = await fetchPaperclipIssueStates(
+    targets.map(t => ({ issueId: t.issueId, taskId: t.task.taskId, attemptId: t.attempt.attemptId })),
+    options,
+  );
+  const byIssue = new Map(remoteList.map(r => [r.issueId, r]));
+  let updatedCount = 0;
+  const results = [];
+  for (const target of targets) {
+    const remote = byIssue.get(target.issueId);
+    if (!remote || remote.ok === false) {
+      results.push({
+        taskId: target.task.taskId,
+        attemptId: target.attempt.attemptId,
+        issueId: target.issueId,
+        updated: false,
+        error: remote?.error || 'missing-remote-state',
+      });
+      continue;
+    }
+    const patch = mapPaperclipStatusToAttemptPatch(remote, target.attempt);
+    if (!patch) {
+      results.push({
+        taskId: target.task.taskId,
+        attemptId: target.attempt.attemptId,
+        issueId: target.issueId,
+        identifier: remote.identifier || target.attempt.externalRef?.identifier || null,
+        remoteStatus: remote.remoteStatus,
+        updated: false,
+      });
+      continue;
+    }
+    const applied = ledger.recordAttemptUpdate(target.task.taskId, target.attempt.attemptId, patch);
+    ledger.appendEvent('remote-synced', {
+      taskId: target.task.taskId,
+      attemptId: target.attempt.attemptId,
+      issueId: target.issueId,
+      identifier: remote.identifier || null,
+      remoteStatus: remote.remoteStatus,
+      attemptStatus: applied.attempt.status,
+      hasSummary: Boolean(applied.attempt.summary),
+    });
+    updatedCount++;
+    results.push({
+      taskId: target.task.taskId,
+      attemptId: target.attempt.attemptId,
+      issueId: target.issueId,
+      identifier: remote.identifier || null,
+      remoteStatus: remote.remoteStatus,
+      status: applied.attempt.status,
+      hasSummary: Boolean(applied.attempt.summary),
+      updated: true,
+    });
+  }
+  return { ok: true, checked: targets.length, updated: updatedCount, results };
 }
 
 export function readDefaultMemorySources(dataDir) {

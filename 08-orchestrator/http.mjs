@@ -4,7 +4,7 @@
 import { PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
-import { dispatchAttemptLive, probeResidentInfrastructure } from './adapters.mjs';
+import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 import { renderOrchestratorPage } from './ui.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -55,6 +55,7 @@ export function createOrchestratorHandler({
   dataDir,
   dispatchLive = dispatchAttemptLive,
   probeLive = probeResidentInfrastructure,
+  syncLive = (ledger, opts) => syncPaperclipTasks(ledger, opts),
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
 
@@ -112,6 +113,13 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && sub === '/resume') {
         await readJsonBody(req);
         sendJson(res, 200, { ok: true, paused: ledger.resume() });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/sync') {
+        const body = await readJsonBody(req);
+        const synced = await syncLive(ledger, { taskId: body.taskId || null });
+        sendJson(res, 200, synced);
         return true;
       }
 

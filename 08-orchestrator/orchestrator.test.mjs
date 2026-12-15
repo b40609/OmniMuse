@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { decideRoute, evaluateHandoff } from './policy.mjs';
 import { isAllowedMemoryPath, sliceMemory, validateMemorySources, withSingleInferenceSlot } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
-import { buildTaskPromptBody } from './adapters.mjs';
+import { buildTaskPromptBody, mapPaperclipStatusToAttemptPatch, syncPaperclipTasks } from './adapters.mjs';
 import { startProxies } from '../07-paperclip/service/proxy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -440,4 +440,73 @@ test('private proxy mounts /operator/orchestrator & /operator/api/* securely, st
   });
   assert.equal(okHandoff.code, 200);
   assert.equal(JSON.parse(okHandoff.body).attempt.worker, 'omi');
+
+  const syncRes = await httpReq(privPort, '/operator/api/sync', {
+    method: 'POST',
+    headers: ownerPostHeaders,
+    body: JSON.stringify({}),
+  });
+  assert.equal(syncRes.code, 200);
+  assert.equal(JSON.parse(syncRes.body).checked, 0);
+});
+
+test('syncPaperclipTasks reconciles remote backlog->in_progress->done with result summary and handles blocked', async () => {
+  const dir = makeTempDir('omnimuse-orch-sync-');
+  try {
+    const ledger = new OrchestratorLedger(dir);
+    const s1 = ledger.submitTask({ title: '同步任務 A', prompt: '產生結果文件' });
+    const s2 = ledger.submitTask({ title: '同步任務 B', prompt: '模擬阻塞任務' });
+
+    ledger.recordAttemptUpdate(s1.task.taskId, s1.attempt.attemptId, {
+      status: 'dispatched',
+      externalRef: { channel: 'paperclip', issueId: 'iss-1', identifier: 'OMT-901', status: 'backlog' },
+    });
+    ledger.recordAttemptUpdate(s2.task.taskId, s2.attempt.attemptId, {
+      status: 'dispatched',
+      externalRef: { channel: 'paperclip', issueId: 'iss-2', identifier: 'OMT-902', status: 'backlog' },
+    });
+
+    // Pass 1: iss-1 in_progress, iss-2 still backlog -> only iss-1 updated
+    const r1 = await syncPaperclipTasks(ledger, {
+      syncAdapter: async () => [
+        { ok: true, issueId: 'iss-1', identifier: 'OMT-901', remoteStatus: 'in_progress', summary: null },
+        { ok: true, issueId: 'iss-2', identifier: 'OMT-902', remoteStatus: 'backlog', summary: null },
+      ],
+    });
+    assert.equal(r1.checked, 2);
+    assert.equal(r1.updated, 1);
+    assert.equal(ledger.getTask(s1.task.taskId).status, 'in_progress');
+    assert.equal(ledger.getTask(s2.task.taskId).status, 'dispatched');
+
+    // Pass 2: iss-1 done with summary, iss-2 blocked
+    const r2 = await syncPaperclipTasks(ledger, {
+      syncAdapter: async () => [
+        { ok: true, issueId: 'iss-1', identifier: 'OMT-901', remoteStatus: 'done', resultDocumentId: 'doc-1', summary: 'SYNC-RESULT-OK' },
+        { ok: true, issueId: 'iss-2', identifier: 'OMT-902', remoteStatus: 'blocked', summary: null },
+      ],
+    });
+    assert.equal(r2.checked, 2);
+    assert.equal(r2.updated, 2);
+    const t1 = ledger.getTask(s1.task.taskId);
+    const t2 = ledger.getTask(s2.task.taskId);
+    assert.equal(t1.status, 'done');
+    assert.equal(t1.attempts[0].summary, 'SYNC-RESULT-OK');
+    assert.equal(t1.attempts[0].externalRef.resultDocumentId, 'doc-1');
+    assert.equal(t2.status, 'blocked');
+    assert.equal(t2.attempts[0].error, 'paperclip-blocked');
+
+    // Pass 3: already-done t1 is skipped on subsequent sync
+    assert.equal(mapPaperclipStatusToAttemptPatch({ ok: false }, t1.attempts[0]), null);
+    const r3 = await syncPaperclipTasks(ledger, {
+      syncAdapter: async items => {
+        assert.equal(items.length, 1);
+        assert.equal(items[0].issueId, 'iss-2');
+        return [{ ok: true, issueId: 'iss-2', identifier: 'OMT-902', remoteStatus: 'blocked', summary: null }];
+      },
+    });
+    assert.equal(r3.checked, 1);
+    assert.equal(r3.updated, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

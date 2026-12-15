@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
-import { dispatchAttemptLive, probeResidentInfrastructure } from './adapters.mjs';
+import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 
 const HELP = [
   'OmniMuse Orchestrator CLI (P1 MVP)',
@@ -21,6 +21,7 @@ const HELP = [
   '  node cli.mjs quota <omi|muse-trial|t3> <available|exhausted|unknown> [--reason "..."] [--daily-cap N] [--disable|--enable] [--revoke|--grant]',
   '  node cli.mjs pause [reason] | resume',
   '  node cli.mjs slice --project <name> --query "..." [--max-chars 2400]',
+  '  node cli.mjs sync [--task-id <taskId>]',
   '  node cli.mjs events [--limit 30]',
 ];
 
@@ -80,6 +81,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   if (cmd === 'events') {
     return emit({ events: ledger.readEvents(Number(flags.limit) || 30) });
+  }
+  if (cmd === 'sync') {
+    const synced = await syncPaperclipTasks(ledger, { taskId: flags['task-id'] || rest[0] || null });
+    return emit(synced);
   }
   if (cmd === 'slice') {
     return emit(sliceMemory({
