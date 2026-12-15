@@ -1,0 +1,11 @@
+*.env
+.env*
+*.jsonl
+*.tar.gz
+*.pem
+*.key
+*.token
+approved.json
+*.log
+__pycache__/
+node_modules/
