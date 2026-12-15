@@ -47,5 +47,9 @@ node 08-orchestrator/cli.mjs resume
 ## 離線與整合測試
 
 ~~~powershell
-node --test 08-orchestrator/orchestrator.test.mjs
+node --test 08-orchestrator/orchestrator.test.mjs 08-orchestrator/native/native.test.mjs
 ~~~
+
+## 去 Paperclip 原生協定（階段 N1）
+
+詳見 [OmniMuse Native Muse 協定](native/README.md)（零 Paperclip、零 PostgreSQL、零 WSL，完整繼承 OAuth2 PKCE、無憑證 `signal`、`410` 撤權拆鉤、獨立背景挑戰、提問接續與 SHA-256 校驗）。

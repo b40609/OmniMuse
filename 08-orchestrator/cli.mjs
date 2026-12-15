@@ -7,6 +7,8 @@ import { PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
+import { NativeProtocolStore } from './native/store.mjs';
+import { buildNativeSetupInstruction } from './native/assets.mjs';
 
 const HELP = [
   'OmniMuse Orchestrator CLI (P1 MVP)',
@@ -23,6 +25,11 @@ const HELP = [
   '  node cli.mjs pause [reason] | resume',
   '  node cli.mjs slice --project <name> --query "..." [--max-chars 2400]',
   '  node cli.mjs sync [--task-id <taskId>]',
+  '  node cli.mjs attention',
+  '  node cli.mjs answer <taskId> <requestId> --text "..."',
+  '  node cli.mjs freeze-tree <taskId> [--reason "..."]',
+  '  node cli.mjs native-pair <workerId> [--label "..."] [--doorbell xxx@muse.ai] [--public-origin https://...]',
+  '  node cli.mjs native-bindings | native-revoke <bindingId>',
   '  node cli.mjs events [--limit 30]',
 ];
 
@@ -90,6 +97,41 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (cmd === 'sync') {
     const synced = await syncPaperclipTasks(ledger, { taskId: flags['task-id'] || rest[0] || null });
     return emit(synced);
+  }
+  if (cmd === 'attention') {
+    return emit(ledger.getAttentionInbox());
+  }
+  if (cmd === 'answer') {
+    const [taskId, requestId] = rest;
+    return emit({ ok: true, ...ledger.answerQuestion(taskId, requestId, flags.text || rest[2]) });
+  }
+  if (cmd === 'freeze-tree') {
+    return emit({ ok: true, ...ledger.freezeTaskTree(rest[0], flags.reason) });
+  }
+  if (cmd === 'native-bindings') {
+    const store = new NativeProtocolStore(dataDir);
+    return emit({ bindings: store.listBindings() });
+  }
+  if (cmd === 'native-pair') {
+    const store = new NativeProtocolStore(dataDir);
+    const publicOrigin = flags['public-origin'] || env.OMNIMUSE_PUBLIC_ORIGIN || 'https://muse.omnikit.dpdns.org';
+    const { binding, ticket } = store.createPairing({
+      workerId: rest[0],
+      workerLabel: flags.label || rest[0],
+      doorbellEmail: flags.doorbell || null,
+    });
+    const setupInstruction = buildNativeSetupInstruction({
+      publicOrigin,
+      bindingId: binding.bindingId,
+      workerId: binding.workerId,
+      workerLabel: binding.workerLabel,
+      ticket,
+    });
+    return emit({ ok: true, binding, setupInstruction });
+  }
+  if (cmd === 'native-revoke') {
+    const store = new NativeProtocolStore(dataDir);
+    return emit({ ok: true, binding: store.revokeBinding(rest[0], { reason: flags.reason }) });
   }
   if (cmd === 'slice') {
     return emit(sliceMemory({

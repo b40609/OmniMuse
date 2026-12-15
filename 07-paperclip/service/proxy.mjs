@@ -241,6 +241,11 @@ export async function startProxies({
     upgrade(req, socket, head, board(req));
   });
   const publicServer = http.createServer((req, res) => {
+    const reqPath = req.url.split('?')[0];
+    if (req.headers.host === PUBLIC_HOST && reqPath.startsWith('/api/omnimuse/v1/') && orchestratorHandler?.native) {
+      Promise.resolve(orchestratorHandler.native.handlePublicRequest(req, res)).catch(() => deny(res, 502));
+      return;
+    }
     machine(req, res).catch(() => deny(res, 502));
   });
   publicServer.on('upgrade', (_req, socket) => socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'));

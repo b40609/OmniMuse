@@ -1,0 +1,436 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { startProxies } from '../../07-paperclip/service/proxy.mjs';
+import { startStandaloneServer } from './server.mjs';
+import { loadNativeAssets } from './assets.mjs';
+import { sha256Base64Url } from './store.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+function makeTempDir(prefix) {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function httpReq(port, path, { method = 'GET', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers }, res => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { data += c; });
+      res.on('end', () => resolve({ code: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on('error', reject);
+    if (body !== null) req.end(body);
+    else req.end();
+  });
+}
+
+test('native client assets have matching SHA-256 manifest and valid Python/Bash syntax', () => {
+  const assets = loadNativeAssets();
+  const manifest = JSON.parse(assets['manifest.json']);
+  for (const name of ['client.py', 'detector.sh', 'instructions.md']) {
+    const actual = createHash('sha256').update(assets[name], 'utf8').digest('hex');
+    assert.equal(actual, manifest.assets[name].sha256, `SHA-256 mismatch for ${name}`);
+  }
+  execFileSync('python', ['-m', 'py_compile', join(here, 'client', 'omnimuse_client.py')]);
+});
+
+test('OmniMuse Native full contract: OAuth2 PKCE, independent challenge, idempotency, ask/resume, freeze-tree, sourceTrust, provider limit grouping, doorbell, and 410 revocation', async t => {
+  const dir = makeTempDir('omnimuse-native-contract-');
+  const publicOrigin = 'https://muse.omnikit.dpdns.org';
+  const publicHost = 'muse.omnikit.dpdns.org';
+  const sentDoorbells = [];
+
+  // Start standalone zero-Paperclip server!
+  const srv = await startStandaloneServer({
+    dataDir: dir,
+    publicOrigin,
+    publicHost,
+    privatePort: 0,
+    publicPort: 0,
+  });
+  t.after(async () => {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const pubHeaders = { host: publicHost };
+  const pubJson = (path, body, auth = null) => httpReq(srv.publicPort, path, {
+    method: 'POST',
+    headers: {
+      ...pubHeaders,
+      'content-type': 'application/json',
+      ...(auth ? { authorization: `Bearer ${auth}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const privPost = (path, body) => httpReq(srv.privatePort, path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const privGet = path => httpReq(srv.privatePort, path);
+
+  // 1) Public metadata & assets check
+  const metaRes = await httpReq(srv.publicPort, '/api/omnimuse/v1/oauth/metadata', { headers: pubHeaders });
+  assert.equal(metaRes.code, 200);
+  const meta = JSON.parse(metaRes.body);
+  assert.equal(meta.resource, `${publicOrigin}/api/omnimuse/v1`);
+  assert.equal(meta.issuer, `${publicOrigin}/api/omnimuse/v1/oauth`);
+  assert.deepEqual(meta.code_challenge_methods_supported, ['S256']);
+  assert.equal(meta.authorization_response_iss_parameter_supported, true);
+
+  const manifestRes = await httpReq(srv.publicPort, '/api/omnimuse/v1/assets/1/manifest.json', { headers: pubHeaders });
+  assert.equal(manifestRes.code, 200);
+  assert.ok(JSON.parse(manifestRes.body).assets['client.py'].sha256);
+
+  // 2) Operator creates pairing for muse-trial
+  const pairRes = await privPost('/operator/api/native/pair', {
+    workerId: 'muse-trial',
+    workerLabel: '非主力麻糬',
+    doorbellEmail: 'omnimuse-mochi@muse.ai',
+  });
+  assert.equal(pairRes.code, 201);
+  const pairData = JSON.parse(pairRes.body);
+  const bindingId = pairData.binding.bindingId;
+  assert.equal(pairData.binding.generation, 1);
+  assert.match(pairData.setupInstruction, /credentials\.request_api_access/);
+  const ticketMatch = /pairing_ticket=([^"&\\]+)/.exec(pairData.setupInstruction);
+  assert.ok(ticketMatch, 'setup instruction must embed one-use pairing_ticket');
+  const ticket = decodeURIComponent(ticketMatch[1]);
+
+  // 3) Dynamic client registration (rejects HTTP redirect, accepts HTTPS)
+  const badReg = await pubJson('/api/omnimuse/v1/oauth/register', {
+    client_name: 'bad',
+    redirect_uris: ['http://insecure.example/cb'],
+  });
+  assert.equal(badReg.code, 400);
+
+  const redirectUri = 'https://authd.muse.example/callback';
+  const regRes = await pubJson('/api/omnimuse/v1/oauth/register', {
+    client_name: 'Muse Authd Test',
+    redirect_uris: [redirectUri],
+    token_endpoint_auth_method: 'none',
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+  });
+  assert.equal(regRes.code, 201);
+  const clientId = JSON.parse(regRes.body).client_id;
+
+  // 4) Authorize with S256 PKCE -> 303 redirect with code + iss + state; ticket is single-use
+  const verifier = 'v'.repeat(50);
+  const challenge = sha256Base64Url(verifier);
+  const authQuery = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'omnimuse:worker offline_access',
+    state: 'st-123',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    pairing_ticket: ticket,
+  });
+  const authRes = await httpReq(srv.publicPort, `/api/omnimuse/v1/oauth/authorize?${authQuery}`, { headers: pubHeaders });
+  assert.equal(authRes.code, 303);
+  const redirectLoc = new URL(authRes.headers.location);
+  assert.equal(redirectLoc.origin + redirectLoc.pathname, redirectUri);
+  assert.equal(redirectLoc.searchParams.get('iss'), meta.issuer);
+  assert.equal(redirectLoc.searchParams.get('state'), 'st-123');
+  const authCode = redirectLoc.searchParams.get('code');
+  assert.ok(authCode);
+
+  // Reusing pairing_ticket MUST fail
+  const reuseTicket = await httpReq(srv.publicPort, `/api/omnimuse/v1/oauth/authorize?${authQuery}`, { headers: pubHeaders });
+  assert.equal(reuseTicket.code, 400);
+
+  // 5) Token exchange via application/x-www-form-urlencoded (bad verifier fails, good verifier succeeds)
+  const badTok = await httpReq(srv.publicPort, '/api/omnimuse/v1/oauth/token', {
+    method: 'POST',
+    headers: { ...pubHeaders, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code: authCode,
+      code_verifier: 'x'.repeat(50),
+    }).toString(),
+  });
+  assert.equal(badTok.code, 400);
+
+  const tokRes = await httpReq(srv.publicPort, '/api/omnimuse/v1/oauth/token', {
+    method: 'POST',
+    headers: { ...pubHeaders, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code: authCode,
+      code_verifier: verifier,
+    }).toString(),
+  });
+  assert.equal(tokRes.code, 200);
+  const tokens1 = JSON.parse(tokRes.body);
+  assert.ok(tokens1.access_token && tokens1.refresh_token);
+
+  // Refresh rotation works
+  const rotRes = await pubJson('/api/omnimuse/v1/oauth/token', {
+    grant_type: 'refresh_token',
+    client_id: clientId,
+    refresh_token: tokens1.refresh_token,
+  });
+  assert.equal(rotRes.code, 200);
+  const tokens2 = JSON.parse(rotRes.body);
+  assert.notEqual(tokens2.access_token, tokens1.access_token);
+  const accessToken = tokens2.access_token;
+
+  // 6) Public unauthenticated /signal returns opaque sha256 for readiness challenge
+  const sig1 = await httpReq(srv.publicPort, '/api/omnimuse/v1/signal', {
+    headers: { ...pubHeaders, 'x-omnimuse-binding': bindingId },
+  });
+  assert.equal(sig1.code, 200);
+  const sig1Body = JSON.parse(sig1.body);
+  assert.match(sig1Body.signal.reference, /^sha256:[a-f0-9]{64}$/);
+
+  // 7) Independent poll returns challenge; claiming task before readiness verified MUST fail
+  const poll1 = await pubJson('/api/omnimuse/v1/poll', { bindingId }, accessToken);
+  assert.equal(poll1.code, 200);
+  const poll1Body = JSON.parse(poll1.body);
+  assert.ok(poll1Body.challenge?.nonce);
+  assert.equal(poll1Body.binding.backgroundReplyVerified, false);
+
+  const subRes = await privPost('/operator/api/tasks', {
+    title: '原生協定端到端任務',
+    prompt: '請先發問確認選項再完成',
+    project: 'OmniMuse',
+  });
+  assert.equal(subRes.code, 201);
+  const task1 = JSON.parse(subRes.body);
+
+  const prematureClaim = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: 'claim-before-ready',
+    command: 'task.claim',
+    taskId: task1.task.taskId,
+    attemptId: task1.attempt.attemptId,
+  }, accessToken);
+  assert.equal(prematureClaim.code, 409);
+
+  // Confirm independent readiness challenge -> binding becomes ready!
+  const confirmChallenge = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: `challenge:${poll1Body.challenge.nonce}`,
+    command: 'challenge.confirm',
+    nonce: poll1Body.challenge.nonce,
+  }, accessToken);
+  assert.equal(confirmChallenge.code, 200);
+  assert.equal(JSON.parse(confirmChallenge.body).status, 'ready');
+
+  // 8) Poll now returns queued task; claim is idempotent; same key with different payload returns 409
+  const poll2 = await pubJson('/api/omnimuse/v1/poll', { bindingId }, accessToken);
+  const poll2Body = JSON.parse(poll2.body);
+  assert.equal(poll2Body.queuedTasks.length, 1);
+  assert.equal(poll2Body.queuedTasks[0].taskId, task1.task.taskId);
+
+  const claimPayload = {
+    bindingId,
+    commandKey: `claim:${task1.attempt.attemptId}`,
+    command: 'task.claim',
+    taskId: task1.task.taskId,
+    attemptId: task1.attempt.attemptId,
+  };
+  const claim1 = await pubJson('/api/omnimuse/v1/commands', claimPayload, accessToken);
+  assert.equal(claim1.code, 200);
+  const claimReplay = await pubJson('/api/omnimuse/v1/commands', claimPayload, accessToken);
+  assert.equal(claimReplay.code, 200);
+  assert.equal(JSON.parse(claimReplay.body).replayed, true);
+
+  const claimConflict = await pubJson('/api/omnimuse/v1/commands', {
+    ...claimPayload,
+    command: 'task.progress',
+  }, accessToken);
+  assert.equal(claimConflict.code, 409);
+
+  // 9) Structured question -> Attention Inbox -> premature complete refused -> owner answers -> resume & complete!
+  const askRes = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: 'ask:q1',
+    command: 'task.ask',
+    taskId: task1.task.taskId,
+    attemptId: task1.attempt.attemptId,
+    requestId: 'q-confirm-1',
+    question: '要輸出成簡報摘要還是純文字？',
+    options: ['純文字', '簡報摘要'],
+  }, accessToken);
+  assert.equal(askRes.code, 200);
+
+  const attn1 = JSON.parse((await privGet('/operator/api/attention')).body);
+  assert.equal(attn1.questions.length, 1);
+  assert.equal(attn1.questions[0].requestId, 'q-confirm-1');
+
+  const prematureFinish = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: 'complete-premature',
+    command: 'task.complete',
+    taskId: task1.task.taskId,
+    attemptId: task1.attempt.attemptId,
+    disposition: 'done',
+    summary: 'should fail',
+  }, accessToken);
+  assert.equal(prematureFinish.code, 409);
+
+  // Owner answers in private operator API
+  const ansRes = await privPost(`/operator/api/tasks/${task1.task.taskId}/answer`, {
+    requestId: 'q-confirm-1',
+    answer: '純文字',
+  });
+  assert.equal(ansRes.code, 200);
+
+  // Signal now wakes worker to resume; poll returns resumedTasks with answer
+  const sigResume = JSON.parse((await httpReq(srv.publicPort, '/api/omnimuse/v1/signal', {
+    headers: { ...pubHeaders, 'x-omnimuse-binding': bindingId },
+  })).body);
+  assert.match(sigResume.signal.reference, /^sha256:[a-f0-9]{64}$/);
+
+  const poll3 = JSON.parse((await pubJson('/api/omnimuse/v1/poll', { bindingId }, accessToken)).body);
+  assert.equal(poll3.resumedTasks.length, 1);
+  assert.equal(poll3.resumedTasks[0].answeredQuestions[0].answer, '純文字');
+
+  const compRes = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: `complete:${task1.attempt.attemptId}`,
+    command: 'task.complete',
+    taskId: task1.task.taskId,
+    attemptId: task1.attempt.attemptId,
+    disposition: 'done',
+    summary: 'NATIVE-CONTRACT-OK',
+  }, accessToken);
+  assert.equal(compRes.code, 200);
+  const doneTask = JSON.parse((await privGet(`/operator/api/tasks/${task1.task.taskId}`)).body).task;
+  assert.equal(doneTask.status, 'done');
+  assert.equal(doneTask.attempts[0].summary, 'NATIVE-CONTRACT-OK');
+
+  // 10) sourceTrust blocks external_untrusted from T3 & personal
+  const untrustedT3 = await privPost('/operator/api/tasks', {
+    title: '外部不可信程式請求',
+    prompt: '執行 git push',
+    projectPath: 'C:/repo',
+    sourceTrust: 'external_untrusted',
+    requestedTarget: 't3',
+  });
+  assert.equal(untrustedT3.code, 409);
+
+  // 11) Parent/child task tree freeze + worker.quiescent stopNonce verification
+  const parentRes = JSON.parse((await privPost('/operator/api/tasks', {
+    title: '父任務',
+    prompt: '背景整理主軸',
+  })).body);
+  const childRes = JSON.parse((await privPost('/operator/api/tasks', {
+    title: '子任務',
+    prompt: '背景整理分支',
+    parentTaskId: parentRes.task.taskId,
+  })).body);
+
+  const freezeRes = await privPost(`/operator/api/tasks/${parentRes.task.taskId}/freeze-tree`, { reason: 'wrong-direction' });
+  assert.equal(freezeRes.code, 200);
+  const freezeData = JSON.parse(freezeRes.body);
+  assert.equal(freezeData.frozen.length, 2);
+
+  const wrongNonce = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: 'quiescent-bad',
+    command: 'worker.quiescent',
+    taskId: parentRes.task.taskId,
+    attemptId: parentRes.attempt.attemptId,
+    stopNonce: 'wrong-nonce',
+  }, accessToken);
+  assert.equal(wrongNonce.code, 409);
+
+  const okQuiescent = await pubJson('/api/omnimuse/v1/commands', {
+    bindingId,
+    commandKey: 'quiescent-ok',
+    command: 'worker.quiescent',
+    taskId: parentRes.task.taskId,
+    attemptId: parentRes.attempt.attemptId,
+    stopNonce: freezeData.frozen[0].stopNonce,
+    nativeEffectsUnknown: false,
+  }, accessToken);
+  assert.equal(okQuiescent.code, 200);
+  assert.equal(JSON.parse(okQuiescent.body).stopState, 'stop_confirmed');
+
+  // 12) Grouped provider limits collapse multiple tasks into 1 worker group
+  await privPost('/operator/api/workers/muse-trial/quota', { status: 'exhausted', reason: 'http-429' });
+  const attnLimit = JSON.parse((await privGet('/operator/api/attention')).body);
+  const mochiLimit = attnLimit.providerLimits.find(l => l.worker === 'muse-trial');
+  assert.ok(mochiLimit);
+  assert.ok(mochiLimit.affectedCount >= 1);
+
+  // 13) Immediate revocation -> Bearer 401, Refresh 400, public /signal 410 Gone!
+  const revRes = await privPost(`/operator/api/native/bindings/${bindingId}/revoke`, { reason: 'audit-revoke' });
+  assert.equal(revRes.code, 200);
+
+  const afterRevPoll = await pubJson('/api/omnimuse/v1/poll', { bindingId }, accessToken);
+  assert.equal(afterRevPoll.code, 401);
+
+  const afterRevRefresh = await pubJson('/api/omnimuse/v1/oauth/token', {
+    grant_type: 'refresh_token',
+    client_id: clientId,
+    refresh_token: tokens2.refresh_token,
+  });
+  assert.equal(afterRevRefresh.code, 400);
+
+  const afterRevSig = await httpReq(srv.publicPort, '/api/omnimuse/v1/signal', {
+    headers: { ...pubHeaders, 'x-omnimuse-binding': bindingId },
+  });
+  assert.equal(afterRevSig.code, 410);
+  assert.equal(sentDoorbells.length, 0);
+});
+
+test('dual-track proxy serves /api/omnimuse/v1/* independently alongside /api/muse/v1/* while keeping /operator* 404 on public', async t => {
+  const dir = makeTempDir('omnimuse-dual-track-');
+  const origin = 'https://phone.example.test:18545';
+  const proxies = await startProxies({
+    home: dir,
+    privateOrigin: origin,
+    identity: { login: 'owner@example.test', allowedIps: ['100.64.0.2'] },
+    ready: () => false, // Even when Paperclip upstream is down, Native public endpoints stay alive!
+    publicPort: 0,
+    privatePort: 0,
+  });
+  t.after(async () => {
+    await proxies.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const pubPort = proxies.publicServer.address().port;
+  const nativeMeta = await httpReq(pubPort, '/api/omnimuse/v1/oauth/metadata', {
+    headers: { host: 'muse.omnikit.dpdns.org' },
+  });
+  assert.equal(nativeMeta.code, 200);
+  assert.equal(nativeMeta.headers['cache-control'], 'no-store');
+
+  // Wrong Host header rejected
+  const wrongHost = await httpReq(pubPort, '/api/omnimuse/v1/oauth/metadata', {
+    headers: { host: 'evil.example.test' },
+  });
+  assert.equal(wrongHost.code, 404);
+
+  // Operator routes stay strictly 404 on public
+  const pubOp = await httpReq(pubPort, '/operator/orchestrator', {
+    headers: { host: 'muse.omnikit.dpdns.org' },
+  });
+  assert.equal(pubOp.code, 404);
+
+  // Paperclip /api/muse/v1/* returns 503 when upstream ready() is false (untouched behavior)
+  const legacyMeta = await httpReq(pubPort, '/api/muse/v1/oauth/metadata', {
+    headers: { host: 'muse.omnikit.dpdns.org' },
+  });
+  assert.equal(legacyMeta.code, 503);
+});

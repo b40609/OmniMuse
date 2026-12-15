@@ -6,6 +6,9 @@ import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 import { renderOrchestratorPage } from './ui.mjs';
+import { NativeProtocolStore } from './native/store.mjs';
+import { createNativeMuseProtocol } from './native/protocol.mjs';
+import { buildNativeSetupInstruction } from './native/assets.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const JSON_HEADERS = Object.freeze({
@@ -53,13 +56,24 @@ function errorStatus(err) {
 
 export function createOrchestratorHandler({
   dataDir,
+  publicOrigin = process.env.OMNIMUSE_PUBLIC_ORIGIN || 'https://muse.omnikit.dpdns.org',
+  doorbellEnvFile = process.env.OMNIMUSE_DOORBELL_ENV || null,
   dispatchLive = dispatchAttemptLive,
   probeLive = probeResidentInfrastructure,
   syncLive = (ledger, opts) => syncPaperclipTasks(ledger, opts),
+  doorbellSender = undefined,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
+  const nativeStore = new NativeProtocolStore(dataDir);
+  const native = createNativeMuseProtocol({
+    store: nativeStore,
+    ledger,
+    publicOrigin,
+    doorbellEnvFile,
+    ...(doorbellSender ? { doorbellSender } : {}),
+  });
 
-  return async function handleOrchestrator(req, res) {
+  async function handleOrchestrator(req, res) {
     const parsedUrl = new URL(req.url, 'https://local.invalid');
     const path = parsedUrl.pathname;
 
@@ -76,10 +90,61 @@ export function createOrchestratorHandler({
     try {
       if (req.method === 'GET' && sub === '/status') {
         const summary = ledger.getSummary();
+        summary.nativeBindings = nativeStore.listBindings();
         if (parsedUrl.searchParams.get('probe') === '1') {
           summary.liveProbe = await probeLive();
         }
         sendJson(res, 200, summary);
+        return true;
+      }
+
+      if (req.method === 'GET' && sub === '/attention') {
+        sendJson(res, 200, ledger.getAttentionInbox());
+        return true;
+      }
+
+      if (req.method === 'GET' && sub === '/native/bindings') {
+        sendJson(res, 200, { bindings: nativeStore.listBindings(), publicOrigin });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/pair') {
+        const body = await readJsonBody(req);
+        const workerId = String(body.workerId || '').trim();
+        const workerLabel = String(body.workerLabel || workerId).trim();
+        const doorbellEmail = body.doorbellEmail ? String(body.doorbellEmail).trim() : null;
+        const { binding, ticket } = nativeStore.createPairing({
+          workerId,
+          workerLabel,
+          doorbellEmail,
+          replaceBindingId: body.replaceBindingId || null,
+        });
+        const setupInstruction = buildNativeSetupInstruction({
+          publicOrigin,
+          bindingId: binding.bindingId,
+          workerId: binding.workerId,
+          workerLabel: binding.workerLabel,
+          ticket,
+        });
+        ledger.appendEvent('native-pairing-created', {
+          bindingId: binding.bindingId,
+          worker: binding.workerId,
+          generation: binding.generation,
+        });
+        sendJson(res, 201, { ok: true, binding, setupInstruction, expiresAt: binding.ticketExpiresAt });
+        return true;
+      }
+
+      const revokeBindingMatch = /^\/native\/bindings\/([a-f0-9-]+)\/revoke$/.exec(sub);
+      if (req.method === 'POST' && revokeBindingMatch) {
+        const body = await readJsonBody(req);
+        const binding = nativeStore.revokeBinding(revokeBindingMatch[1], { reason: body.reason || 'operator-revoked' });
+        ledger.appendEvent('native-binding-revoked', {
+          bindingId: binding.bindingId,
+          worker: binding.workerId,
+          generation: binding.generation,
+        });
+        sendJson(res, 200, { ok: true, binding });
         return true;
       }
 
@@ -152,11 +217,23 @@ export function createOrchestratorHandler({
           sources,
         });
         const submitted = ledger.submitTask(body, { contextSlice });
+        let doorbell = null;
         if (body.live === true && !submitted.deduplicated) {
+          const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);
+          if (activeNative && activeNative.status === 'ready') {
+            // Native worker handles queued task directly via /api/omnimuse/v1/poll + built-in doorbell
+            try {
+              doorbell = await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
+            } catch (err) {
+              doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
+            }
+            sendJson(res, 201, { ok: true, live: true, mode: 'native', doorbell, ...submitted });
+            return true;
+          }
           try {
             const live = await dispatchLive(submitted.task, submitted.attempt);
             const updated = ledger.recordAttemptUpdate(submitted.task.taskId, submitted.attempt.attemptId, live);
-            sendJson(res, 201, { ok: true, live: true, ...updated, decision: submitted.decision });
+            sendJson(res, 201, { ok: true, live: true, mode: 'paperclip-or-t3', ...updated, decision: submitted.decision });
             return true;
           } catch (err) {
             ledger.recordAttemptUpdate(submitted.task.taskId, submitted.attempt.attemptId, {
@@ -177,10 +254,28 @@ export function createOrchestratorHandler({
         return true;
       }
 
-      const actionMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/(report|stop-request|stop-confirm|handoff)$/.exec(sub);
+      const actionMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/(report|stop-request|stop-confirm|handoff|answer|freeze-tree)$/.exec(sub);
       if (req.method === 'POST' && actionMatch) {
         const [, taskId, action] = actionMatch;
         const body = await readJsonBody(req);
+        if (action === 'answer') {
+          const result = ledger.answerQuestion(taskId, body.requestId, body.answer);
+          let doorbell = null;
+          if (result.attempt?.worker) {
+            try {
+              doorbell = await native.maybeRingDoorbell(result.attempt.worker, taskId);
+            } catch {
+              doorbell = null;
+            }
+          }
+          sendJson(res, 200, { ok: true, doorbell, ...result });
+          return true;
+        }
+        if (action === 'freeze-tree') {
+          const result = ledger.freezeTaskTree(taskId, body.reason);
+          sendJson(res, 200, { ok: true, ...result });
+          return true;
+        }
         if (action === 'report') {
           const result = ledger.recordAttemptUpdate(taskId, body.attemptId, {
             status: body.status,
@@ -250,5 +345,10 @@ export function createOrchestratorHandler({
       });
       return true;
     }
-  };
+  }
+
+  handleOrchestrator.native = native;
+  handleOrchestrator.nativeStore = nativeStore;
+  handleOrchestrator.ledger = ledger;
+  return handleOrchestrator;
 }

@@ -4,10 +4,11 @@
 export const WORKERS = Object.freeze(['omi', 'muse-trial', 't3']);
 export const KINDS = Object.freeze(['auto', 'code', 'background', 'personal']);
 export const PRIORITIES = Object.freeze(['critical', 'high', 'medium', 'low']);
+export const SOURCE_TRUST_LEVELS = Object.freeze(['owner', 'worker', 'external_untrusted']);
 export const QUOTA_STATES = Object.freeze(['unknown', 'available', 'exhausted']);
 export const STOP_STATES = Object.freeze(['none', 'stop_requested', 'stop_confirmed', 'stop_unknown']);
 export const ATTEMPT_STATUSES = Object.freeze([
-  'queued', 'dispatched', 'in_progress', 'done', 'failed', 'timed_out', 'stopped', 'cancelled',
+  'queued', 'dispatched', 'in_progress', 'waiting_input', 'done', 'failed', 'timed_out', 'stopped', 'cancelled',
 ]);
 export const TERMINAL_ATTEMPT_STATUSES = new Set(['done', 'failed', 'timed_out', 'stopped', 'cancelled']);
 
@@ -145,6 +146,7 @@ export function checkWorkerEligibility(worker, {
   requiresPersonalContext = false,
   t3Allowed = true,
   activeT3Attempts = 0,
+  sourceTrust = 'owner',
 } = {}) {
   const reasons = [];
   if (globalPaused) reasons.push('global-paused');
@@ -154,6 +156,10 @@ export function checkWorkerEligibility(worker, {
   if (worker.providerQuota?.status === 'exhausted') reasons.push('provider-quota-exhausted');
   if (dailyUsed >= (worker.selfBudget?.dailyTaskCap ?? 0)) reasons.push('self-budget-exceeded');
   if (requiresPersonalContext && !worker.personalContextAllowed) reasons.push('personal-context-not-permitted');
+  if (sourceTrust === 'external_untrusted') {
+    if (worker.id === 't3') reasons.push('untrusted-source-cannot-trigger-t3');
+    if (requiresPersonalContext) reasons.push('untrusted-source-cannot-access-personal');
+  }
   if (worker.id === 't3') {
     if (!t3Allowed) reasons.push('t3-permission-denied');
     if (activeT3Attempts > 0) reasons.push('t3-single-gate-busy');
@@ -165,7 +171,7 @@ export function countActiveAttempts(tasks = [], workerId) {
   let count = 0;
   for (const task of tasks) {
     const active = (task.attempts || []).find(a => a.attemptId === task.currentAttemptId);
-    if (active && active.worker === workerId && ['queued', 'dispatched', 'in_progress'].includes(active.status)) {
+    if (active && active.worker === workerId && ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(active.status)) {
       count++;
     }
   }
@@ -177,6 +183,10 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
   const tasks = state.tasks || [];
   const globalPaused = Boolean(state.paused?.active);
   const t3Allowed = input.t3Allowed !== false;
+  const sourceTrust = input.sourceTrust || 'owner';
+  if (!SOURCE_TRUST_LEVELS.includes(sourceTrust)) {
+    throw new PolicyError('invalid-source-trust', `Invalid sourceTrust: ${sourceTrust}`);
+  }
   const requiresPersonalContext = Boolean(input.requiresPersonalContext);
   const { kind, reason: kindReason } = classifyTaskKind(input);
   const effectivePersonal = requiresPersonalContext || kind === 'personal';
@@ -217,6 +227,7 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
         requiresPersonalContext: effectivePersonal,
         t3Allowed,
         activeT3Attempts: activeT3,
+        sourceTrust,
       }),
     };
   };
@@ -341,6 +352,7 @@ export function evaluateHandoff({
     requiresPersonalContext: requiresPersonal,
     t3Allowed,
     activeT3Attempts,
+    sourceTrust: task.sourceTrust || 'owner',
   });
   for (const r of elig.reasons) reasons.push(r);
 

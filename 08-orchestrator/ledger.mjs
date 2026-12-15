@@ -10,6 +10,7 @@ import {
   PRIORITIES,
   PolicyError,
   QUOTA_STATES,
+  SOURCE_TRUST_LEVELS,
   WORKERS,
   countActiveAttempts,
   countWorkerTasksToday,
@@ -106,7 +107,10 @@ export class OrchestratorLedger {
         activeAttempts: countActiveAttempts(state.tasks, id),
       };
     }
-    const counts = { total: state.tasks.length, queued: 0, dispatched: 0, in_progress: 0, blocked: 0, done: 0, failed: 0, cancelled: 0 };
+    const counts = {
+      total: state.tasks.length, queued: 0, dispatched: 0, in_progress: 0,
+      waiting_input: 0, blocked: 0, done: 0, failed: 0, cancelled: 0,
+    };
     let pendingStopConfirm = 0;
     for (const t of state.tasks) {
       if (counts[t.status] !== undefined) counts[t.status]++;
@@ -119,6 +123,86 @@ export class OrchestratorLedger {
       workers,
       counts,
       pendingStopConfirm,
+      attention: this.getAttentionInbox(state),
+    };
+  }
+
+  // Unified Attention / Decision Inbox + Grouped Provider Limits (inspired by Paperclip attention.ts)
+  getAttentionInbox(preloadedState = null) {
+    const state = preloadedState || this.load();
+    const questions = [];
+    const stopConfirmations = [];
+    const limitGroups = new Map();
+
+    for (const task of state.tasks) {
+      if (task.status === 'done' || task.status === 'cancelled') continue;
+      const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+      if (!cur) continue;
+      if (task.status === 'waiting_input' && task.pendingQuestion) {
+        questions.push({
+          kind: 'question',
+          taskId: task.taskId,
+          attemptId: cur.attemptId,
+          worker: cur.worker,
+          title: task.title,
+          requestId: task.pendingQuestion.requestId,
+          question: task.pendingQuestion.question,
+          options: task.pendingQuestion.options || [],
+          askedAt: task.pendingQuestion.askedAt,
+        });
+      }
+      if (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown') {
+        stopConfirmations.push({
+          kind: 'stop_confirmation',
+          taskId: task.taskId,
+          attemptId: cur.attemptId,
+          worker: cur.worker,
+          title: task.title,
+          stopState: cur.stopState,
+          stopReason: cur.stopReason || null,
+          updatedAt: cur.updatedAt,
+        });
+      }
+      const w = state.workers[cur.worker];
+      if (w?.providerQuota?.status === 'exhausted') {
+        if (!limitGroups.has(cur.worker)) {
+          limitGroups.set(cur.worker, {
+            kind: 'provider_limit',
+            worker: cur.worker,
+            label: w.label,
+            reason: w.providerQuota.reason || 'provider-quota-exhausted',
+            updatedAt: w.providerQuota.updatedAt,
+            affectedTaskIds: [],
+          });
+        }
+        limitGroups.get(cur.worker).affectedTaskIds.push(task.taskId);
+      }
+    }
+
+    // Also include exhausted workers even when 0 active tasks so operator knows before submitting
+    for (const [id, w] of Object.entries(state.workers)) {
+      if (w.providerQuota?.status === 'exhausted' && !limitGroups.has(id)) {
+        limitGroups.set(id, {
+          kind: 'provider_limit',
+          worker: id,
+          label: w.label,
+          reason: w.providerQuota.reason || 'provider-quota-exhausted',
+          updatedAt: w.providerQuota.updatedAt,
+          affectedTaskIds: [],
+        });
+      }
+    }
+
+    const providerLimits = [...limitGroups.values()].map(g => ({
+      ...g,
+      affectedCount: g.affectedTaskIds.length,
+    }));
+
+    return {
+      totalItems: questions.length + stopConfirmations.length + providerLimits.length,
+      questions,
+      stopConfirmations,
+      providerLimits,
     };
   }
 
@@ -180,8 +264,16 @@ export class OrchestratorLedger {
     if (!PRIORITIES.includes(priority)) {
       throw new PolicyError('invalid-priority', `Invalid priority: ${priority}`);
     }
+    const sourceTrust = input.sourceTrust || 'owner';
+    if (!SOURCE_TRUST_LEVELS.includes(sourceTrust)) {
+      throw new PolicyError('invalid-source-trust', `Invalid sourceTrust: ${sourceTrust}`);
+    }
 
     const state = this.load();
+    const parentTaskId = input.parentTaskId ? String(input.parentTaskId).trim() : null;
+    if (parentTaskId && !state.tasks.some(t => t.taskId === parentTaskId)) {
+      throw new PolicyError('parent-task-not-found', `Parent task not found: ${parentTaskId}`);
+    }
     const idempotencyKey = input.idempotencyKey ? String(input.idempotencyKey).trim().slice(0, 120) : null;
     if (idempotencyKey) {
       const existing = state.tasks.find(t => t.idempotencyKey === idempotencyKey);
@@ -222,6 +314,7 @@ export class OrchestratorLedger {
     };
     const task = {
       taskId,
+      parentTaskId,
       idempotencyKey,
       title: title.slice(0, 160),
       prompt,
@@ -229,9 +322,12 @@ export class OrchestratorLedger {
       projectPath: input.projectPath ? String(input.projectPath).trim().slice(0, 260) : null,
       kind: decision.kind,
       priority,
+      sourceTrust,
       requiresPersonalContext: Boolean(input.requiresPersonalContext || decision.kind === 'personal'),
       status: 'queued',
       currentAttemptId: attemptId,
+      pendingQuestion: null,
+      answeredQuestions: [],
       contextSlice,
       attempts: [attempt],
       createdAt,
@@ -295,11 +391,12 @@ export class OrchestratorLedger {
 
     const isCurrent = task.currentAttemptId === attemptId;
     if (isCurrent) {
-      if (attempt.status === 'done') task.status = 'done';
+      if (attempt.status === 'done') { task.status = 'done'; task.pendingQuestion = null; }
+      else if (attempt.status === 'waiting_input') task.status = 'waiting_input';
       else if (attempt.status === 'in_progress') task.status = 'in_progress';
       else if (attempt.status === 'dispatched') task.status = 'dispatched';
       else if (attempt.status === 'queued') task.status = 'queued';
-      else if (attempt.status === 'cancelled') task.status = 'cancelled';
+      else if (attempt.status === 'cancelled') { task.status = 'cancelled'; task.pendingQuestion = null; }
       else if (['failed', 'timed_out', 'stopped'].includes(attempt.status)) task.status = 'blocked';
       task.updatedAt = nowIso(nowMs);
     }
@@ -326,11 +423,125 @@ export class OrchestratorLedger {
     }
     attempt.stopState = 'stop_requested';
     attempt.stopReason = String(reason || 'operator-stop-request').slice(0, 200);
+    attempt.stopNonce = attempt.stopNonce || randomUUID();
     attempt.updatedAt = nowIso(nowMs);
     if (task.currentAttemptId === attemptId) task.updatedAt = nowIso(nowMs);
     this.save(state);
-    this.appendEvent('stop-requested', { taskId, attemptId, reason: attempt.stopReason }, nowMs);
+    this.appendEvent('stop-requested', { taskId, attemptId, stopNonce: attempt.stopNonce, reason: attempt.stopReason }, nowMs);
     return { task, attempt };
+  }
+
+  // Structured ask/resume on the same task & attempt (Paperclip structured question heritage)
+  askQuestion(taskId, attemptId, { requestId, question, options = [] } = {}, nowMs = Date.now()) {
+    const cleanReqId = String(requestId || '').trim();
+    const cleanQuestion = String(question || '').trim();
+    if (!cleanReqId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$/.test(cleanReqId)) {
+      throw new PolicyError('invalid-request-id', 'Valid requestId is required');
+    }
+    if (!cleanQuestion) throw new PolicyError('question-required', 'Question text is required');
+    const cleanOptions = Array.isArray(options) ? options.map(o => String(o).trim()).filter(Boolean).slice(0, 8) : [];
+
+    const state = this.load();
+    const task = state.tasks.find(t => t.taskId === taskId);
+    if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    if (task.currentAttemptId !== attemptId) {
+      throw new PolicyError('stale-attempt', 'Cannot ask question from a non-current attempt');
+    }
+    const attempt = task.attempts.find(a => a.attemptId === attemptId);
+    if (!attempt || attempt.status === 'done' || attempt.status === 'cancelled') {
+      throw new PolicyError('attempt-not-active', 'Attempt is not active');
+    }
+    const ts = nowIso(nowMs);
+    task.pendingQuestion = {
+      requestId: cleanReqId,
+      attemptId,
+      question: cleanQuestion.slice(0, 2000),
+      options: cleanOptions,
+      askedAt: ts,
+    };
+    task.status = 'waiting_input';
+    attempt.status = 'waiting_input';
+    attempt.updatedAt = ts;
+    task.updatedAt = ts;
+    this.save(state);
+    this.appendEvent('question-asked', { taskId, attemptId, requestId: cleanReqId }, nowMs);
+    return { task, attempt, question: task.pendingQuestion };
+  }
+
+  answerQuestion(taskId, requestId, answer, nowMs = Date.now()) {
+    const cleanAnswer = String(answer || '').trim();
+    if (!cleanAnswer) throw new PolicyError('answer-required', 'Answer text is required');
+    const state = this.load();
+    const task = state.tasks.find(t => t.taskId === taskId);
+    if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    if (!task.pendingQuestion || task.pendingQuestion.requestId !== requestId) {
+      throw new PolicyError('question-not-found', `Pending question not found: ${requestId}`);
+    }
+    const attempt = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    const ts = nowIso(nowMs);
+    const answered = {
+      ...task.pendingQuestion,
+      answer: cleanAnswer.slice(0, 4000),
+      answeredAt: ts,
+      consumedAt: null,
+    };
+    task.answeredQuestions = Array.isArray(task.answeredQuestions) ? task.answeredQuestions : [];
+    task.answeredQuestions.push(answered);
+    task.pendingQuestion = null;
+    task.status = 'in_progress';
+    if (attempt) {
+      attempt.status = 'in_progress';
+      attempt.updatedAt = ts;
+    }
+    task.updatedAt = ts;
+    this.save(state);
+    this.appendEvent('question-answered', { taskId, attemptId: task.currentAttemptId, requestId }, nowMs);
+    return { task, attempt, answered };
+  }
+
+  // Freeze entire parent + descendant task tree (inspired by Paperclip issueTreeHolds)
+  freezeTaskTree(rootTaskId, reason = 'operator-tree-freeze', nowMs = Date.now()) {
+    const cleanReason = String(reason || 'operator-tree-freeze').slice(0, 200);
+    const state = this.load();
+    const root = state.tasks.find(t => t.taskId === rootTaskId);
+    if (!root) throw new PolicyError('task-not-found', `Task not found: ${rootTaskId}`);
+
+    const collected = new Set([rootTaskId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const t of state.tasks) {
+        if (t.parentTaskId && collected.has(t.parentTaskId) && !collected.has(t.taskId)) {
+          collected.add(t.taskId);
+          grew = true;
+        }
+      }
+    }
+
+    const ts = nowIso(nowMs);
+    const frozen = [];
+    const affectedWorkers = new Set();
+    for (const t of state.tasks) {
+      if (!collected.has(t.taskId)) continue;
+      if (t.status === 'done' || t.status === 'cancelled') continue;
+      const cur = t.attempts.find(a => a.attemptId === t.currentAttemptId);
+      if (!cur || cur.status === 'done' || cur.status === 'cancelled') continue;
+      cur.stopState = 'stop_requested';
+      cur.stopReason = cleanReason;
+      cur.stopNonce = cur.stopNonce || randomUUID();
+      cur.updatedAt = ts;
+      t.updatedAt = ts;
+      affectedWorkers.add(cur.worker);
+      frozen.push({ taskId: t.taskId, attemptId: cur.attemptId, worker: cur.worker, stopNonce: cur.stopNonce });
+    }
+    this.save(state);
+    this.appendEvent('task-tree-frozen', {
+      rootTaskId,
+      reason: cleanReason,
+      frozenCount: frozen.length,
+      affectedWorkers: [...affectedWorkers],
+    }, nowMs);
+    return { rootTaskId, frozen, affectedWorkers: [...affectedWorkers] };
   }
 
   confirmStop(taskId, attemptId, {

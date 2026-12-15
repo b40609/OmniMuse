@@ -323,6 +323,9 @@ const js = `
   const $ = id => document.getElementById(id);
   const alertsEl = $('alerts');
   const workersEl = $('workers');
+  const attentionEl = $('attention-list');
+  const nativeBindingsEl = $('native-bindings');
+  const pairOutputEl = $('pair-output');
   const tasksEl = $('tasks');
   const eventsEl = $('events');
   const previewEl = $('route-preview');
@@ -380,6 +383,162 @@ const js = `
     if (['exhausted', 'failed', 'blocked', 'stop_unknown'].includes(status)) return 'pill err';
     if (['stop_requested', 'timed_out', 'queued', 'dispatched', 'in_progress'].includes(status)) return 'pill warn';
     return 'pill';
+  }
+
+  function renderAttention(attention) {
+    attentionEl.textContent = '';
+    if (!attention || attention.totalItems === 0) {
+      const ok = document.createElement('div');
+      ok.className = 'meta';
+      ok.textContent = '目前沒有需要你拍板的待決事項。';
+      attentionEl.append(ok);
+      return;
+    }
+
+    for (const q of attention.questions || []) {
+      const box = document.createElement('div');
+      box.className = 'task-item';
+      const head = document.createElement('div');
+      head.className = 'task-head';
+      const title = document.createElement('div');
+      title.className = 'task-title';
+      title.textContent = '【工作者提問】' + q.title + ' (' + q.worker + ')';
+      const pill = document.createElement('span');
+      pill.className = 'pill warn';
+      pill.textContent = 'waiting_input';
+      head.append(title, pill);
+
+      const qText = document.createElement('div');
+      qText.textContent = q.question;
+
+      const ansInput = document.createElement('input');
+      ansInput.type = 'text';
+      ansInput.placeholder = '輸入回覆讓原任務接續執行…';
+
+      const row = document.createElement('div');
+      row.className = 'btn-row';
+      for (const opt of q.options || []) {
+        const ob = document.createElement('button');
+        ob.type = 'button';
+        ob.className = 'secondary';
+        ob.textContent = '選：' + opt;
+        ob.addEventListener('click', () => { ansInput.value = opt; });
+        row.append(ob);
+      }
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.className = 'primary';
+      sendBtn.textContent = '送出回覆並接續原任務';
+      sendBtn.addEventListener('click', async () => {
+        const val = ansInput.value.trim();
+        if (!val) return pushAlert('請先輸入回覆內容');
+        try {
+          await api('/tasks/' + encodeURIComponent(q.taskId) + '/answer', 'POST', {
+            requestId: q.requestId, answer: val,
+          });
+          showToast('已送出答覆，原任務將接續執行');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      row.append(sendBtn);
+      box.append(head, qText, ansInput, row);
+      attentionEl.append(box);
+    }
+
+    for (const s of attention.stopConfirmations || []) {
+      const box = document.createElement('div');
+      box.className = 'task-item';
+      const head = document.createElement('div');
+      head.className = 'task-head';
+      const title = document.createElement('div');
+      title.className = 'task-title';
+      title.textContent = '【待確認停止】' + s.title + ' (' + s.worker + ')';
+      const pill = document.createElement('span');
+      pill.className = 'pill err';
+      pill.textContent = s.stopState;
+      head.append(title, pill);
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = '任務 ' + s.taskId + ' · 原因：' + (s.stopReason || 'operator-stop');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'primary';
+      btn.textContent = '確認已安全停止';
+      btn.addEventListener('click', async () => {
+        try {
+          await api('/tasks/' + encodeURIComponent(s.taskId) + '/stop-confirm', 'POST', {
+            attemptId: s.attemptId, confirmed: true, uncertainExternalAction: false, progressShareable: true,
+          });
+          showToast('已確認停止');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      box.append(head, meta, btn);
+      attentionEl.append(box);
+    }
+
+    for (const lim of attention.providerLimits || []) {
+      const box = document.createElement('div');
+      box.className = 'task-item';
+      const head = document.createElement('div');
+      head.className = 'task-head';
+      const title = document.createElement('div');
+      title.className = 'task-title';
+      title.textContent = '【額度限流歸併】' + lim.label + ' (' + lim.worker + ')';
+      const pill = document.createElement('span');
+      pill.className = 'pill err';
+      pill.textContent = '影響 ' + lim.affectedCount + ' 筆';
+      head.append(title, pill);
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = '原因：' + lim.reason + (lim.affectedTaskIds.length ? ' · 任務：' + lim.affectedTaskIds.join(', ') : '');
+      box.append(head, meta);
+      attentionEl.append(box);
+    }
+  }
+
+  function renderNativeBindings(bindings) {
+    nativeBindingsEl.textContent = '';
+    if (!bindings || !bindings.length) {
+      const empty = document.createElement('div');
+      empty.className = 'meta';
+      empty.textContent = '尚未建立原生 Muse 綁定（現有 Paperclip 通道仍照常運作）。';
+      nativeBindingsEl.append(empty);
+      return;
+    }
+    for (const b of bindings.slice(0, 6)) {
+      const row = document.createElement('div');
+      row.className = 'task-item';
+      const head = document.createElement('div');
+      head.className = 'task-head';
+      const title = document.createElement('div');
+      title.className = 'task-title';
+      title.textContent = b.workerLabel + ' (' + b.workerId + ') · gen ' + b.generation;
+      const pill = document.createElement('span');
+      pill.className = pillClass(b.status === 'ready' ? 'available' : b.status === 'revoked' ? 'exhausted' : 'queued');
+      pill.textContent = b.status + (b.backgroundReplyVerified ? ' · 背景已驗' : '');
+      head.append(title, pill);
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = 'bindingId: ' + b.bindingId + (b.doorbellEmail ? ' · 門鈴: ' + b.doorbellEmail : '') +
+        (b.lastSignalAt ? ' · 最後訊號: ' + b.lastSignalAt : '');
+      row.append(head, meta);
+      if (b.status !== 'revoked') {
+        const revBtn = document.createElement('button');
+        revBtn.type = 'button';
+        revBtn.className = 'danger';
+        revBtn.textContent = '撤權並發出 410 停鉤';
+        revBtn.addEventListener('click', async () => {
+          try {
+            await api('/native/bindings/' + encodeURIComponent(b.bindingId) + '/revoke', 'POST', { reason: 'operator-ui-revoke' });
+            showToast('已撤銷 ' + b.workerId + ' gen ' + b.generation);
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        row.append(revBtn);
+      }
+      nativeBindingsEl.append(row);
+    }
   }
 
   function renderWorkers(summary) {
@@ -458,7 +617,9 @@ const js = `
       const meta = document.createElement('div');
       meta.className = 'meta';
       meta.textContent = '分類：' + task.kind + ' · 優先：' + task.priority +
+        ' · 信任：' + (task.sourceTrust || 'owner') +
         ' · 嘗試：' + task.attempts.length + ' · 停止狀態：' + (cur?.stopState || 'none') +
+        (task.parentTaskId ? ' · 父單：' + task.parentTaskId : '') +
         (task.contextSlice?.sliceCount ? ' · 記憶切片 ' + task.contextSlice.sliceCount + ' 段' : '');
 
       const attemptsDiv = document.createElement('div');
@@ -543,7 +704,19 @@ const js = `
           } catch (err) { pushAlert('交接被守衛攔截：' + err.message); }
         });
 
-        actions.append(stopReqBtn, stopOkBtn, targetGroup, handoffBtn);
+        const freezeBtn = document.createElement('button');
+        freezeBtn.type = 'button';
+        freezeBtn.className = 'warn';
+        freezeBtn.textContent = '凍結任務樹';
+        freezeBtn.addEventListener('click', async () => {
+          try {
+            const res = await api('/tasks/' + encodeURIComponent(task.taskId) + '/freeze-tree', 'POST', { reason: 'operator-ui-freeze-tree' });
+            showToast('已凍結整樹 ' + res.frozen.length + ' 筆任務');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+
+        actions.append(stopReqBtn, stopOkBtn, freezeBtn, targetGroup, handoffBtn);
         item.append(actions);
       }
 
@@ -573,6 +746,8 @@ const js = `
         ' · 待決停止 ' + statusData.pendingStopConfirm;
       pauseBtn.textContent = statusData.paused.active ? '恢復派工' : '暫停全部派工';
       pauseBtn.className = statusData.paused.active ? 'primary' : 'danger';
+      renderAttention(statusData.attention);
+      renderNativeBindings(statusData.nativeBindings || []);
       renderWorkers(statusData);
       renderTasks(tasksData.tasks || []);
       renderEvents(eventsData.events || []);
@@ -643,6 +818,19 @@ const js = `
     } catch (err) { pushAlert(err.message); }
   });
 
+  async function createNativePairing(workerId, workerLabel, doorbellEmail) {
+    try {
+      const res = await api('/native/pair', 'POST', { workerId, workerLabel, doorbellEmail });
+      pairOutputEl.classList.remove('hidden');
+      pairOutputEl.textContent = res.setupInstruction;
+      showToast('已產生 ' + workerId + ' 原生配對指令（10 分鐘內有效）');
+      await refresh();
+    } catch (err) { pushAlert('配對產生失敗：' + err.message); }
+  }
+
+  $('pair-mochi-btn').addEventListener('click', () => createNativePairing('muse-trial', '非主力麻糬', 'omnimuse-mochi@muse.ai'));
+  $('pair-omi-btn').addEventListener('click', () => createNativePairing('omi', '主力 Omi', 'ibd@muse.ai'));
+
   $('sync-btn').addEventListener('click', async () => {
     const btn = $('sync-btn');
     btn.disabled = true;
@@ -703,8 +891,23 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
   <div id="alerts" aria-live="polite"></div>
 
   <section class="card">
+    <h2>待你拍板（Attention Inbox）</h2>
+    <div id="attention-list" class="task-list"></div>
+  </section>
+
+  <section class="card">
     <h2>系統狀態總覽</h2>
     <div id="summary-line" class="meta">讀取中…</div>
+  </section>
+
+  <section class="card">
+    <h2>OmniMuse Native 原生連線（去 Paperclip 雙軌）</h2>
+    <div class="btn-row">
+      <button id="pair-mochi-btn" type="button" class="secondary">產生麻糬原生配對指令</button>
+      <button id="pair-omi-btn" type="button" class="secondary">產生 Omi 原生配對指令</button>
+    </div>
+    <pre id="pair-output" class="preview-box hidden"></pre>
+    <div id="native-bindings" class="task-list"></div>
   </section>
 
   <section id="workers" class="grid" aria-label="執行者狀態"></section>
