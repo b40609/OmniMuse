@@ -13,6 +13,7 @@ function guardFetch(origin, pauseFile, online) {
     const target = new URL(url)
     requireThat(target.origin === origin && target.pathname.startsWith('/api/'), 'wrong-origin')
     const method = (init?.method || 'GET').toUpperCase()
+    let nextInit = init
     if (method !== 'GET') {
       const body = init?.body ? JSON.parse(String(init.body)) : null
       requireThat(permitWakeWrite({
@@ -22,8 +23,11 @@ function guardFetch(origin, pauseFile, online) {
         online,
         paused: existsSync(pauseFile),
       }), 'write-refused')
+      const headers = new Headers(init?.headers)
+      if (!headers.has('origin')) headers.set('origin', origin)
+      nextInit = { ...init, headers }
     }
-    return send(url, { ...init, redirect: 'error', signal: init?.signal || AbortSignal.timeout(15_000) })
+    return send(url, { ...nextInit, redirect: 'error', signal: init?.signal || AbortSignal.timeout(15_000) })
   }
 }
 
