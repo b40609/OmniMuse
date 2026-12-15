@@ -39,6 +39,8 @@ Paperclip 直接建立並指派 `todo` 任務給 Muse 時，上游強制鎖定 1
 - **SMTPS 465（如 Gmail App Password）**：`OMNIMUSE_DOORBELL_MODE=smtp`、`OMNIMUSE_SMTP_HOST=smtp.gmail.com`、`OMNIMUSE_SMTP_PORT=465`、`OMNIMUSE_SMTP_USER`、`OMNIMUSE_SMTP_PASS`、`OMNIMUSE_SMTP_FROM`
 - **Resend API**：`OMNIMUSE_DOORBELL_MODE=resend`、`OMNIMUSE_RESEND_API_KEY`、`OMNIMUSE_DOORBELL_FROM`
 
+> **Meta Muse 喚醒前置條件（實測確認）**：每一隻要使用自動門鈴喚醒的 Muse 帳號，都必須由使用者本人先在該帳號的 **`Settings > Connectors > Muse Mail`** 將寄件信箱（`OMNIMUSE_SMTP_USER` / `OMNIMUSE_DOORBELL_FROM`）驗證為 **`ACTIVE` owner**（`muse-mail owners list` 可查）。未驗證寄件人的來信即使 SMTP 送達且無退信，Meta Muse 仍會將其歸類為外部未信任內容而不啟動 mail worker 喚醒 VM。
+
 ## 指令
 
 ```sh
