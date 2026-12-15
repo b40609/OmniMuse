@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { entry } from '../runtime/entry.mjs';
+import { createOrchestratorHandler } from '../../08-orchestrator/http.mjs';
 import { appendFileSync, lstatSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream';
@@ -160,12 +161,15 @@ function upgrade(req, socket, head, options) {
 
 export async function startProxies({
   home = process.env.OMNIMUSE_HOME, privateOrigin = process.env.OMNIMUSE_PRIVATE_ORIGIN,
-  identity = null, allowCleanup = false, ready = () => true,
+  identity = null, allowCleanup = false, ready = () => true, orchestrator = null,
   upstreamPort = PORTS.upstream, publicPort = PORTS.public, privatePort = PORTS.private,
 } = {}) {
   const authority = checkOrigin(privateOrigin);
   if (!isAbsolute(home)) throw new Error('Absolute OMNIMUSE_HOME required');
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  const orchestratorHandler = orchestrator || createOrchestratorHandler({
+    dataDir: process.env.OMNIMUSE_ORCHESTRATOR_DIR || join(home, 'orchestrator'),
+  });
   const log = join(home, 'traffic.jsonl');
   const existing = lstatSync(log, { throwIfNoEntry: false });
   if (existing && !existing.isFile()) throw new Error('Invalid traffic file');
@@ -219,6 +223,11 @@ export async function startProxies({
   });
   const privateServer = http.createServer((req, res) => {
     if (!authorized(req)) return deny(res, 403);
+    const reqPath = req.url.split('?')[0];
+    if (reqPath === '/operator/orchestrator' || reqPath.startsWith('/operator/api/')) {
+      Promise.resolve(orchestratorHandler(req, res)).catch(() => deny(res, 500));
+      return;
+    }
     if (!ready()) return deny(res, 503);
     if (req.method === 'GET' && req.url === '/operator') return entry(res);
     forward(req, res, board(req));

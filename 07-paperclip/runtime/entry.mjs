@@ -17,6 +17,8 @@ const css = `
   :focus-visible { outline:3px solid #0675b2; outline-offset:3px }
   button:disabled { opacity:.7 }
   p { color:#a32221 }
+  .orch-link { display:block; margin-top:16px; padding:12px 14px; text-align:center; border-radius:6px;
+    border:1px solid #708890; background:white; color:#112932; text-decoration:none; font-weight:600 }
 `;
 const js = `
   const form = document.querySelector('form');
@@ -61,7 +63,7 @@ fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></s
 <label>操作員信箱<input type="email" name="email" value="operator@example.test" autocomplete="username" required></label>
 <label>密碼<input type="password" name="password" autocomplete="current-password" required></label>
 <button type="submit">登入管理頁</button><p role="alert"></p>
-</form></main><script>${js}</script></html>`;
+</form><a class="orch-link" href="/operator/orchestrator">前往 OmniMuse Orchestrator 調度台</a></main><script>${js}</script></html>`;
 
 export function entry(res) {
   res.writeHead(200, headers);
