@@ -418,3 +418,160 @@ test('watchWake rings doorbell once while VM sleeps, then promotes backlog immed
   assert.ok(logs.some(e => e.action === 'doorbell-sent' && e.identifier === 'OMT-9'))
   assert.ok(logs.some(e => e.action === 'promoted' && e.identifier === 'OMT-9'))
 })
+
+test('watchWake rings doorbell for a sleeping worker independently while another worker stays online', async () => {
+  const workerA = { ...WORKER_A, doorbellEmail: 'omnimuse-mochi@muse.ai' }
+  const workerB = {
+    name: 'omi',
+    companyId: COMPANY,
+    agentId: AGENT_B,
+    bindingId: BINDING_B,
+    generation: 1,
+    doorbellEmail: 'ibd@muse.ai',
+  }
+  const cfg = validateConfig({
+    workers: [workerA, workerB],
+    cooldownMs: 10_000,
+    contactTtlMs: 90_000,
+    doorbellPollMs: 30_000,
+    doorbellCooldownMs: 900_000,
+  }, ORIGIN)
+  const base = 1_797_330_000_000
+  const contactAt = {
+    [AGENT_A]: base - 600_000, // muse-trial asleep (10 min stale)
+    [AGENT_B]: base - 5_000,   // omi awake
+  }
+  const store = [
+    { id: ISSUE_1, identifier: 'OMT-10', assigneeAgentId: AGENT_A, status: 'backlog', priority: 'high', statusVersion: 0, createdAt: '2026-12-15T00:00:00Z' },
+  ]
+  const api = {
+    async get(path) {
+      if (path.includes('/muse-binding')) {
+        const isB = path.includes(AGENT_B)
+        return makeConnection({
+          binding: {
+            id: isB ? BINDING_B : BINDING_A,
+            lastReceiverContactAt: new Date(isB ? contactAt[AGENT_B] : contactAt[AGENT_A]).toISOString(),
+          },
+        })
+      }
+      return store
+    },
+    async patch(path, body) {
+      const id = path.split('/').pop()
+      const item = store.find(i => i.id === id)
+      item.status = body.status
+      item.statusVersion += 1
+      return item
+    },
+  }
+  const bellState = {}
+  const rings = []
+  const logs = []
+  const steps = [
+    // tick 0: omi keeps link.online=true, muse-trial is worker-sleeping with backlog -> rings muse-trial only
+    { ts: base, traffic: [{ at: base - 1_000, route: 'signal', status: 200 }] },
+    // tick 1 (+35s): muse-trial still sleeping within doorbellCooldownMs -> must NOT ring again
+    { ts: base + 35_000, traffic: [{ at: base + 34_000, route: 'signal', status: 200 }] },
+    // tick 2 (+50s): muse-trial wakes up from doorbell -> lastReceiverContactAt refreshes -> promoted to todo
+    { ts: base + 50_000, wakeA: true, traffic: [{ at: base + 49_000, route: 'signal', status: 200 }] },
+  ]
+  let idx = 0
+  const ac = new AbortController()
+  await watchWake({
+    config: cfg,
+    checkHealth: async () => true,
+    readTraffic: () => {
+      const step = steps[idx]
+      contactAt[AGENT_B] = step.ts - 2_000
+      if (step.wakeA) contactAt[AGENT_A] = step.ts - 1_000
+      return step.traffic
+    },
+    dispatch: (worker, opts) => dispatchWorker(api, worker, opts),
+    probeBacklog: (worker, opts) => dispatchWorker(api, worker, { ...opts, dryRun: true }),
+    ringDoorbell: async (worker, bell, ts) => {
+      rings.push({ worker: worker.name, to: bell.to, issueId: bell.issueId })
+      recordDoorbellSent(bellState, worker.name, bell.issueId, ts)
+    },
+    doorbellState: bellState,
+    emit: rec => logs.push(rec),
+    now: () => steps[idx].ts,
+    sleep: async () => {
+      idx++
+      if (idx >= steps.length) ac.abort()
+    },
+    signal: ac.signal,
+  })
+  assert.equal(rings.length, 1)
+  assert.equal(rings[0].worker, 'muse-trial')
+  assert.equal(rings[0].to, 'omnimuse-mochi@muse.ai')
+  assert.equal(store[0].status, 'todo')
+  assert.ok(logs.some(e => e.worker === 'muse-trial' && e.action === 'doorbell-sent' && e.identifier === 'OMT-10'))
+  assert.ok(logs.some(e => e.worker === 'muse-trial' && e.action === 'promoted' && e.identifier === 'OMT-10'))
+})
+
+test('watchWake isolates doorbell failure on a sleeping worker without blocking awake worker dispatch', async () => {
+  const workerA = { ...WORKER_A, doorbellEmail: 'omnimuse-mochi@muse.ai' }
+  const workerB = {
+    name: 'omi',
+    companyId: COMPANY,
+    agentId: AGENT_B,
+    bindingId: BINDING_B,
+    generation: 1,
+    doorbellEmail: 'ibd@muse.ai',
+  }
+  const cfg = validateConfig({
+    workers: [workerA, workerB],
+    cooldownMs: 10_000,
+    contactTtlMs: 90_000,
+    doorbellPollMs: 30_000,
+  }, ORIGIN)
+  const base = 1_797_340_000_000
+  const store = [
+    { id: ISSUE_1, identifier: 'OMT-11', assigneeAgentId: AGENT_A, status: 'backlog', priority: 'high', statusVersion: 0, createdAt: '2026-12-15T00:00:00Z' },
+    { id: ISSUE_2, identifier: 'OMT-12', assigneeAgentId: AGENT_B, status: 'backlog', priority: 'medium', statusVersion: 0, createdAt: '2026-12-15T00:01:00Z' },
+  ]
+  const api = {
+    async get(path) {
+      if (path.includes('/muse-binding')) {
+        const isB = path.includes(AGENT_B)
+        return makeConnection({
+          binding: {
+            id: isB ? BINDING_B : BINDING_A,
+            lastReceiverContactAt: new Date(isB ? base - 2_000 : base - 600_000).toISOString(),
+          },
+        })
+      }
+      return store
+    },
+    async patch(path, body) {
+      const id = path.split('/').pop()
+      const item = store.find(i => i.id === id)
+      item.status = body.status
+      item.statusVersion += 1
+      return item
+    },
+  }
+  const logs = []
+  let ran = false
+  const ac = new AbortController()
+  await watchWake({
+    config: cfg,
+    checkHealth: async () => true,
+    readTraffic: () => [{ at: base - 1_000, route: 'signal', status: 200 }],
+    dispatch: (worker, opts) => dispatchWorker(api, worker, opts),
+    probeBacklog: (worker, opts) => dispatchWorker(api, worker, { ...opts, dryRun: true }),
+    ringDoorbell: async () => { throw new Error('smtp-down') },
+    doorbellState: {},
+    emit: rec => logs.push(rec),
+    now: () => base,
+    sleep: async () => {
+      if (!ran) { ran = true; ac.abort() }
+    },
+    signal: ac.signal,
+  })
+  assert.equal(store[0].status, 'backlog')
+  assert.equal(store[1].status, 'todo')
+  assert.ok(logs.some(e => e.worker === 'muse-trial' && e.action === 'doorbell-error' && e.message === 'smtp-down'))
+  assert.ok(logs.some(e => e.worker === 'omi' && e.action === 'promoted' && e.identifier === 'OMT-12'))
+})

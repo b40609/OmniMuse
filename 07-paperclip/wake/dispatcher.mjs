@@ -147,6 +147,37 @@ export async function watchWake({
   const lastProbedAt = new Map()
   const multiWorker = config.workers.length > 1
   let heartbeatAt = 0
+  const maybeRingDoorbell = async (w, ts) => {
+    if (!w.doorbellEmail || !probeBacklog || !ringDoorbell) return
+    const lastProbe = lastProbedAt.get(w.name) || 0
+    if (ts - lastProbe < config.doorbellPollMs) return
+    lastProbedAt.set(w.name, ts)
+    try {
+      const decision = await probeBacklog(w, {
+        now: ts,
+        online: false,
+        requireBindingContact: false,
+        contactTtlMs: config.contactTtlMs,
+      })
+      const bell = shouldRingDoorbell(doorbellState, w, decision, ts, {
+        cooldownMs: config.doorbellCooldownMs,
+        maxPerDay: config.doorbellMaxPerDay,
+        maxAttemptsPerIssue: config.doorbellMaxAttemptsPerIssue,
+      })
+      if (bell.action === 'ring') {
+        await ringDoorbell(w, bell, ts)
+        emit({
+          worker: w.name,
+          action: 'doorbell-sent',
+          to: bell.to,
+          issueId: bell.issueId,
+          identifier: bell.identifier,
+        })
+      }
+    } catch (error) {
+      emit({ worker: w.name, action: 'doorbell-error', message: error?.message || 'doorbell-failed' })
+    }
+  }
   while (!signal?.aborted) {
     const ts = now()
     let healthy = false
@@ -195,6 +226,11 @@ export async function watchWake({
           if (result.action === 'promoted' || (wokeNow && result.reason !== 'backlog-empty')) {
             emit(result)
           }
+          if (result.action === 'skip' && result.reason === 'worker-sleeping') {
+            if (healthy) await maybeRingDoorbell(w, ts)
+          } else {
+            lastProbedAt.delete(w.name)
+          }
         } catch (error) {
           lastDispatchedAt.set(w.name, ts)
           emit({ worker: w.name, action: 'error', message: error?.message || 'dispatch-failed' })
@@ -202,35 +238,7 @@ export async function watchWake({
       }
     } else if (healthy && !link.online && !paused && probeBacklog && ringDoorbell) {
       for (const w of config.workers) {
-        if (!w.doorbellEmail) continue
-        const lastProbe = lastProbedAt.get(w.name) || 0
-        if (ts - lastProbe < config.doorbellPollMs) continue
-        lastProbedAt.set(w.name, ts)
-        try {
-          const decision = await probeBacklog(w, {
-            now: ts,
-            online: false,
-            requireBindingContact: false,
-            contactTtlMs: config.contactTtlMs,
-          })
-          const bell = shouldRingDoorbell(doorbellState, w, decision, ts, {
-            cooldownMs: config.doorbellCooldownMs,
-            maxPerDay: config.doorbellMaxPerDay,
-            maxAttemptsPerIssue: config.doorbellMaxAttemptsPerIssue,
-          })
-          if (bell.action === 'ring') {
-            await ringDoorbell(w, bell, ts)
-            emit({
-              worker: w.name,
-              action: 'doorbell-sent',
-              to: bell.to,
-              issueId: bell.issueId,
-              identifier: bell.identifier,
-            })
-          }
-        } catch (error) {
-          emit({ worker: w.name, action: 'doorbell-error', message: error?.message || 'doorbell-failed' })
-        }
+        await maybeRingDoorbell(w, ts)
       }
     }
     if (ts >= heartbeatAt) {
