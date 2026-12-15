@@ -93,20 +93,43 @@ export async function openServe(authority, { read = readStatus, start = launch, 
     child, restored,
     identity: () => child.running && Date.now() < until ? identity : null,
     async check() {
-      const [status, current] = await Promise.all([read('status'), read('serve', 'status')]);
-      const next = owner(status, authority);
-      if (next.login !== identity.login) throw new Error('Tailscale owner changed');
-      const { Foreground, ...rest } = current;
+      let status, current;
+      try {
+        [status, current] = await Promise.all([read('status'), read('serve', 'status')]);
+      } catch {
+        until = 0;
+        return false;
+      }
+      const { Foreground, ...rest } = current ?? {};
       const { Foreground: _initial, ...original } = baseline;
       const entries = Object.values(Foreground ?? {});
-      if (!isDeepStrictEqual(rest, original) || entries.length > 1) throw new Error('Serve configuration changed');
-      if (!entries.length) { until = 0; return false; }
-      const fg = entries[0];
-      if (!noFunnel(fg) || Object.keys(fg.Web ?? {}).length !== 1 ||
-          Object.keys(fg.Web[authority]?.Handlers ?? {}).length !== 1 ||
-          fg.Web[authority]?.Handlers?.['/']?.Proxy !== target) {
-        throw new Error('Unexpected Serve listener');
+      if (!isDeepStrictEqual(rest, original) || entries.length > 1) {
+        until = 0;
+        throw new Error('Serve configuration changed');
       }
+      if (entries.length) {
+        const fg = entries[0];
+        if (!noFunnel(fg) || Object.keys(fg.Web ?? {}).length !== 1 ||
+            Object.keys(fg.Web[authority]?.Handlers ?? {}).length !== 1 ||
+            fg.Web[authority]?.Handlers?.['/']?.Proxy !== target) {
+          until = 0;
+          throw new Error('Unexpected Serve listener');
+        }
+      }
+      if (status?.BackendState === 'Running' && status?.Self?.Online === false &&
+          status.Self?.DNSName?.replace(/\.$/, '') + ':' + PORTS.serve === authority &&
+          status.User?.[status.Self?.UserID]?.LoginName === identity.login) {
+        until = 0;
+        return false;
+      }
+      let next;
+      try { next = owner(status, authority); }
+      catch (error) { until = 0; throw error; }
+      if (next.login !== identity.login) {
+        until = 0;
+        throw new Error('Tailscale owner changed');
+      }
+      if (!entries.length) { until = 0; return false; }
       identity = next;
       until = Date.now() + 25_000;
       return true;

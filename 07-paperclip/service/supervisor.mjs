@@ -61,7 +61,7 @@ export async function supervise({
   serve = false, tunnel = false, allowCleanup = false, tunnelFile = process.env.OMNIMUSE_TUNNEL_FILE,
 } = {}, {
   ports = PORTS, runtime = runtimePath, startServe = openServe, startTunnel = openTunnel,
-  pollMs = 5000, startupMs = 120_000, retryMs = 1000,
+  pollMs = 5000, startupMs = 120_000, retryMs = 1000, missLimit = 3,
 } = {}) {
   const authority = checkOrigin(privateOrigin);
   if (tunnel) validateTunnel(tunnelFile);
@@ -74,6 +74,7 @@ export async function supervise({
   const state = { runtime: 'starting', serve: serve ? 'waiting' : 'off', tunnel: tunnel ? 'waiting' : 'off' };
   const restarts = { runtime: 0, serve: 0, tunnel: 0 };
   const errors = { runtime: 0, serve: 0, tunnel: 0 };
+  const transientMisses = { runtime: 0, serve: 0, tunnel: 0 };
   let serveSession, runtimeChild, closePromise, shutdownFailed = false;
   const runtimeReady = () => !signal.aborted && state.runtime === 'ready' && runtimeChild?.running;
   const proxies = await startProxies({
@@ -140,7 +141,10 @@ export async function supervise({
             misses = attempts = 0;
           } else {
             state[name] = healthy ? 'unhealthy' : 'starting';
-            if (healthy ? ++misses >= 3 : Date.now() >= deadline) break;
+            if (healthy) {
+              transientMisses[name]++;
+              if (++misses >= missLimit) break;
+            } else if (Date.now() >= deadline) break;
           }
           await pause(ok ? pollMs : Math.min(pollMs, 1000), lifetime);
         }
@@ -179,7 +183,8 @@ export async function supervise({
       running: !signal.aborted, ready: Boolean(runtimeReady() && !proxies.logErrors &&
         (!serve || state.serve === 'ready') && (!tunnel || state.tunnel === 'ready')),
       pid: process.pid, components: { ...state }, restarts: { ...restarts }, errors: { ...errors },
-      shutdownFailed, logErrors: proxies.logErrors, mode: { serve, tunnel, allowCleanup },
+      transientMisses: { ...transientMisses }, shutdownFailed, logErrors: proxies.logErrors,
+      mode: { serve, tunnel, allowCleanup },
     };
   }
   async function shutdown() {

@@ -11,9 +11,13 @@ $env:OMNIMUSE_UPSTREAM='D:/Projects/paperclip-lab/upstream'
 $env:OMNIMUSE_BUNDLE='/var/tmp/omnimuse-p0.CvoEkc' # 這台測試機的 WSL 路徑
 $env:OMNIMUSE_TEST_PYTHON='python'
 $env:OMNIMUSE_TEST_SLOW='1'
-node --test service/*.test.mjs trial/*.test.mjs trial/contract.mjs "$env:OMNIMUSE_UPSTREAM/scripts/smoke/muse-qualification-report.test.mjs"
+node --test service/*.test.mjs trial/*.test.mjs trial/contract.mjs wake/*.test.mjs "$env:OMNIMUSE_UPSTREAM/scripts/smoke/muse-qualification-report.test.mjs"
 node runtime/smoke.mjs --browser
 ~~~
+
+## 跨喚醒派工橋接（實用模式）
+
+個人 Muse 雲端 VM 採按需喚醒、閒置停機模式，直接使用 Paperclip `todo` 派單會在未接單約 20 分鐘後鎖成 `blocked`。改採 [跨喚醒派工橋接](wake/README.md) 將任務置於 `backlog`，於監測到 `traffic.jsonl` 喚醒訊號時以原生 CAS API 逐件晉升為 `todo`，零改上游並維持單一併發。
 
 整合測試需空出 18543、18544、18546、18549。它以 WSL nobody 在新的 `/var/tmp/omnimuse-local-*` 初始化資料庫，以臨時 HTTPS 模擬本人入口。通過條件含壓縮內容逐位比對、預設 Python UA、公司登入、停機冷備份與重啟。測試保留隔離資料，未啟動對外服務。請勿拿測試帳號、目錄或短期套件上線。
 

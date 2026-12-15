@@ -216,3 +216,106 @@ test('production flags are unavailable in local-test profile and occupied origin
     else process.env.OMNIMUSE_LOCAL_TEST = local;
   }
 });
+
+test('Serve check debounces transient CLI/offline blips fail-closed while still rejecting Funnel and config drift', async () => {
+  let current = { ...base, Foreground: { ours: {
+    Web: { [authority]: { Handlers: { '/': { Proxy: machine } } } },
+  } } };
+  let status = structuredClone(userStatus);
+  let failRead = false;
+  let running = false;
+  const read = async cmd => {
+    if (failRead) throw new Error('tailscale status timeout');
+    return cmd === 'status' ? status : current;
+  };
+  const start = () => {
+    running = true;
+    return { get running() { return running; }, close() { running = false; current = base; } };
+  };
+  const initialCurrent = current;
+  current = base;
+  const session = await openServe(authority, { read, start });
+  current = initialCurrent;
+  assert.equal(await session.check(), true);
+  assert.equal(session.identity().login, 'owner@example.test');
+
+  // Transient CLI read failure: fail-closed (identity null) and returns false instead of throwing.
+  failRead = true;
+  assert.equal(await session.check(), false);
+  assert.equal(session.identity(), null);
+  failRead = false;
+  assert.equal(await session.check(), true);
+  assert.equal(session.identity().login, 'owner@example.test');
+
+  // Transient Self.Online=false while BackendState=Running and same owner: fail-closed and returns false.
+  status = { ...userStatus, Self: { ...userStatus.Self, Online: false } };
+  assert.equal(await session.check(), false);
+  assert.equal(session.identity(), null);
+
+  // Even while Self.Online=false, Funnel injection must still throw immediately.
+  current = structuredClone(initialCurrent);
+  current.Foreground.ours.AllowFunnel = { [authority]: true };
+  await assert.rejects(session.check(), /listener/);
+
+  // Baseline Serve mutation must still throw immediately.
+  current = structuredClone(initialCurrent);
+  current.TCP[9999] = { HTTPS: true };
+  await assert.rejects(session.check(), /configuration changed/);
+
+  // BackendState=Stopped is not a transient online blip and must still throw.
+  current = structuredClone(initialCurrent);
+  status = { ...userStatus, BackendState: 'Stopped' };
+  await assert.rejects(session.check(), /identity unavailable/);
+
+  current = initialCurrent;
+  await session.close();
+});
+
+test('supervisor absorbs short Serve blips without restarting and restarts after missLimit consecutive misses', { timeout: 15_000 }, async t => {
+  const ports = await localPorts();
+  const home = temporaryHome();
+  const previous = process.env.TEST_RUNTIME_PORT;
+  process.env.TEST_RUNTIME_PORT = String(ports.upstream);
+  const local = process.env.OMNIMUSE_LOCAL_TEST;
+  delete process.env.OMNIMUSE_LOCAL_TEST;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TEST_RUNTIME_PORT;
+    else process.env.TEST_RUNTIME_PORT = previous;
+    if (local !== undefined) process.env.OMNIMUSE_LOCAL_TEST = local;
+  });
+  let blipRemaining = 0;
+  let hardFail = false;
+  const supervisor = await supervise({ home, privateOrigin: origin, serve: true }, {
+    runtime, ports, pollMs: 50, retryMs: 50, startupMs: 3000, missLimit: 3,
+    startServe: async () => {
+      const child = launch(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+      return {
+        child,
+        identity: () => !blipRemaining && !hardFail ? owner(userStatus, authority) : null,
+        async check() {
+          if (hardFail) return false;
+          if (blipRemaining > 0) { blipRemaining--; return false; }
+          return child.running;
+        },
+        async close() { await child.close(); },
+        async restored() { return true; },
+      };
+    },
+  });
+  t.after(supervisor.close);
+  await eventually(() => supervisor.status().ready);
+
+  // Two consecutive misses (< missLimit=3) must recover with zero Serve restarts.
+  blipRemaining = 2;
+  await eventually(() => blipRemaining === 0 && supervisor.status().ready && supervisor.status().transientMisses.serve >= 2);
+  assert.equal(supervisor.status().restarts.serve, 0);
+  assert.equal(supervisor.status().errors.serve, 0);
+
+  // Sustained failure (>= missLimit=3) triggers a real Serve restart and recovery.
+  hardFail = true;
+  await eventually(() => supervisor.status().restarts.serve >= 1);
+  hardFail = false;
+  await eventually(() => supervisor.status().ready);
+  assert.ok(supervisor.status().restarts.serve >= 1);
+  assert.ok(supervisor.status().transientMisses.serve >= 5);
+});
