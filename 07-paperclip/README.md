@@ -19,6 +19,10 @@ node runtime/smoke.mjs --browser
 
 個人 Muse 雲端 VM 採按需喚醒、閒置停機模式，直接使用 Paperclip `todo` 派單會在未接單約 20 分鐘後鎖成 `blocked`。改採 [跨喚醒派工橋接](wake/README.md) 將任務置於 `backlog`，於監測到 `traffic.jsonl` 喚醒訊號時以原生 CAS API 逐件晉升為 `todo`，零改上游並維持單一併發。
 
+## Windows 開機自啟（P0.5）
+
+提供 [Windows 開機自啟與健康巡檢](autostart/README.md)（`autostart/manage-task.ps1` + `autostart/ensure-resident.ps1`），以登入互動式工作排程（無明文密碼）與每 5 分鐘自我修復巡檢，獨立拉起 Paperclip 守護與單一 WSL `resident-wake.sh watch`。
+
 整合測試需空出 18543、18544、18546、18549。它以 WSL nobody 在新的 `/var/tmp/omnimuse-local-*` 初始化資料庫，以臨時 HTTPS 模擬本人入口。通過條件含壓縮內容逐位比對、預設 Python UA、公司登入、停機冷備份與重啟。測試保留隔離資料，未啟動對外服務。請勿拿測試帳號、目錄或短期套件上線。
 
 ## 正式環境順序
