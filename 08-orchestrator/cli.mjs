@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // OmniMuse Orchestrator CLI (P1 MVP)
 
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
@@ -28,7 +29,11 @@ const HELP = [
 function resolveDataDir(env = process.env) {
   if (env.OMNIMUSE_ORCHESTRATOR_DIR) return env.OMNIMUSE_ORCHESTRATOR_DIR;
   if (env.OMNIMUSE_HOME) return join(env.OMNIMUSE_HOME, 'orchestrator');
-  if (env.LOCALAPPDATA) return join(env.LOCALAPPDATA, 'OmniMuse', 'orchestrator');
+  if (env.LOCALAPPDATA) {
+    const residentDir = join(env.LOCALAPPDATA, 'OmniMuse', 'resident');
+    if (existsSync(residentDir)) return join(residentDir, 'orchestrator');
+    return join(env.LOCALAPPDATA, 'OmniMuse', 'orchestrator');
+  }
   return join(env.HOME || '.', '.omnimuse-orchestrator');
 }
 
