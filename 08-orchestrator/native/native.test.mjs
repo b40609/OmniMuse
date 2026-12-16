@@ -17,6 +17,51 @@ import { sha256Base64Url } from './store.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+test('answer and review signals retry twice per event, stop on consumption and stay quiet on pause', async () => {
+  const start = Date.parse('2026-12-17T00:00:00Z');
+  const bindingId = '00000000-0000-0000-0000-000000000001';
+  const binding = { bindingId, generation: 2, workerId: 'omi', ownerMemberId: 'owner', status: 'ready',
+    backgroundReplyVerified: true, teamEnabled: true, teamConnected: true };
+  const cur = { attemptId: 'a', worker: 'omi', stopState: 'none', status: 'in_progress', externalRef: { bindingId, generation: 2 } };
+  const parent = { taskId: 'p', team: { bindingId }, currentAttemptId: 'a', attempts: [cur], status: 'in_progress' };
+  const state = { tasks: [parent], paused: { active: false } };
+  const nowIso = new Date(start).toISOString();
+  let time = start;
+  const protocol = createNativeMuseProtocol({
+    store: { load: () => ({ bindings: { [bindingId]: binding } }), publicBinding: b => b, mutate() {} },
+    ledger: { load: () => state }, now: () => time,
+  });
+  async function signal(sec) {
+    time = start + sec * 1000;
+    let ref;
+    await protocol.handlePublicRequest({ method: 'GET', url: '/api/omnimuse/v1/signal', headers: { 'x-omnimuse-binding': bindingId } },
+      { writeHead(status) { assert.equal(status, 200); }, end(data) { ref = JSON.parse(data).signal?.reference; } });
+    return ref;
+  }
+  async function retries() {
+    const initial = await signal(0);
+    assert.ok(initial);
+    assert.equal(await signal(119), initial);
+    const second = await signal(120);
+    assert.notEqual(second, initial);
+    assert.equal(await signal(299), second);
+    const last = await signal(300);
+    assert.notEqual(last, second);
+    assert.equal(await signal(86_400), last);
+    state.paused.active = true;
+    assert.equal(await signal(86_401), undefined);
+    state.paused.active = false;
+  }
+  parent.answeredQuestions = [{ attemptId: 'a', requestId: 'q', answeredAt: nowIso }];
+  await retries();
+  parent.answeredQuestions[0].consumedAt = nowIso;
+  assert.equal(await signal(301), undefined);
+  state.tasks.push({ teamRoot: 'p', currentAttemptId: 'child', updatedAt: nowIso, status: 'done' });
+  await retries();
+  parent.status = 'done';
+  assert.equal(await signal(301), undefined);
+});
+
 test('suppressed wake rechecks the same owner queue head once and respects all fences', async () => {
   let time = Date.parse('2026-12-17T00:00:00Z');
   const sent = [];

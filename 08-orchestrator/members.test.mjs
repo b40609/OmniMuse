@@ -167,6 +167,42 @@ test('legacy owner Omi can connect, plan, receive child signals and review witho
   assert.equal((await omi.cmd('team.connect')).status, 401);
 });
 
+test('resume restores the brief only to the original claim without memory or answers from other attempts', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const worker = await pair({ workerId: 'omi' });
+  const prompt = '成人票價 310 元，滿千折 80 元';
+  const { task, attempt } = (await owner('tasks', { title: '試算', requestedTarget: 'omi', prompt })).json;
+  const ids = { taskId: task.taskId, attemptId: attempt.attemptId };
+  await worker.cmd('task.claim', ids);
+  const requestId = 'how-many';
+  await worker.cmd('task.ask', { ...ids, question: '幾人？', requestId });
+  await owner('tasks/' + task.taskId + '/answer', { requestId, answer: '2 位' });
+  const { ledger } = srv.handler;
+  const state = ledger.load();
+  const entry = state.tasks[0];
+  entry.contextSlice = { slices: [{ text: '私人備註' }] };
+  entry.answeredQuestions.unshift({ attemptId: 'old', answer: '其他人的回答' });
+  ledger.save(state);
+  const resume = async () => (await worker.poll()).resumedTasks;
+  const jobs = await resume();
+  assert.equal(jobs.length, 1);
+  assert.ok(jobs[0].promptBody.includes(prompt));
+  assert.equal(jobs[0].answeredQuestions[0].answer, '2 位');
+  assert.doesNotMatch(JSON.stringify(jobs), /私人備註|其他人的回答/);
+  await owner('pause', { reason: 'pause' });
+  assert.deepEqual(await resume(), []);
+  await owner('resume', {});
+  for (const patch of [{ generation: 999 }, { bindingId: 'another' }]) {
+    const altered = structuredClone(state);
+    Object.assign(altered.tasks[0].attempts[0].externalRef, patch);
+    ledger.save(altered);
+    assert.deepEqual(await resume(), []);
+  }
+  entry.grantId = 'expired';
+  ledger.save(state);
+  assert.deepEqual(await resume(), []);
+});
+
 test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
   const { owner, pair, srv, publicHost } = await teamFixture(t);
   const worker = await pair({ workerId: 'omi' });

@@ -81,6 +81,14 @@ function queueHead(state, binding, memberStore, nowMs) {
   return head;
 }
 
+function resumeAnswers(task, cur, binding, memberStore, nowMs) {
+  if (cur.status !== 'in_progress' || cur.stopState !== 'none' ||
+      cur.externalRef?.bindingId !== binding.bindingId || cur.externalRef.generation !== binding.generation ||
+      !Array.isArray(task.answeredQuestions)) return [];
+  if (task.grantId && memberStore?.findActiveGrant(task.ownerMemberId, cur.worker, nowMs)?.grantId !== task.grantId) return [];
+  return task.answeredQuestions.filter(q => q.attemptId === cur.attemptId && !q.consumedAt);
+}
+
 function nativePrompt(task, attempt) {
   const prompt = buildTaskPromptBody(task, attempt);
   if (/翻譯|翻成|潤飾|改寫|改錯字|逐字抄/u.test(task.prompt)) return prompt;
@@ -97,14 +105,22 @@ function computeSignalReference({ binding, state, memberStore = null, nowMs = Da
   const { tasks } = state;
   const head = queueHead(state, binding, memberStore, nowMs);
   const tokens = [];
+  // A lost wake stays deduplicated by the detector. Change the opaque
+  // reference twice at most per pending event, without reissuing work.
+  const retry = since => {
+    const age = nowMs - Date.parse(since);
+    return age >= 300_000 ? 2 : age >= 120_000 ? 1 : 0;
+  };
   if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs) {
     tokens.push(`challenge:${binding.challenge.nonce}`);
   }
   for (const task of tasks) {
-    if (task.teamRoot && coordinator(binding) && binding.teamConnected && ['done', 'blocked', 'cancelled', 'waiting_input'].includes(task.status)) {
+    if (!state.paused?.active && task.teamRoot && coordinator(binding) && binding.teamConnected && ['done', 'blocked', 'cancelled', 'waiting_input'].includes(task.status)) {
       const parent = tasks.find(t => t.taskId === task.teamRoot);
-      if (parent?.status === 'in_progress' && parent.team?.bindingId === binding.bindingId) {
-        tokens.push(`review:${task.currentAttemptId}:${task.status}:${task.pendingQuestion?.requestId || ''}`);
+      const active = parent?.attempts.find(a => a.attemptId === parent.currentAttemptId);
+      if (parent?.status === 'in_progress' && parent.team?.bindingId === binding.bindingId &&
+          active?.worker === binding.workerId && active.stopState === 'none') {
+        tokens.push(`review:${task.currentAttemptId}:${task.status}:${task.pendingQuestion?.requestId || ''}:${retry(task.updatedAt)}`);
       }
     }
     if (task.status === 'done' || task.status === 'cancelled') continue;
@@ -115,21 +131,17 @@ function computeSignalReference({ binding, state, memberStore = null, nowMs = Da
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
     } else if (task === head) {
-      // The detector remembers the last hash even if its wake was lost.
-      // Two bounded retries for an unclaimed head, never another mail or attempt.
-      const age = nowMs - Date.parse(cur.createdAt);
-      const retry = age >= 300_000 ? 2 : age >= 120_000 ? 1 : 0;
-      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${state.paused?.updatedAt || ''}:${retry}`);
-    } else if (cur.status === 'in_progress' && Array.isArray(task.answeredQuestions)) {
-      const unconsumed = task.answeredQuestions.filter(q => !q.consumedAt);
-      if (unconsumed.length > 0) {
-        tokens.push(`resume:${task.taskId}:${cur.attemptId}:${unconsumed[unconsumed.length - 1].requestId}`);
+      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(cur.createdAt)}`);
+    } else if (!state.paused?.active && binding.backgroundReplyVerified) {
+      const answer = resumeAnswers(task, cur, binding, memberStore, nowMs).at(-1);
+      if (answer) {
+        tokens.push(`resume:${task.taskId}:${cur.attemptId}:${answer.requestId}:${answer.answeredAt}:${retry(answer.answeredAt)}`);
       }
     }
   }
   if (!tokens.length) return null;
   tokens.sort();
-  return 'sha256:' + sha256Hex(`${binding.bindingId}:${binding.generation}:${tokens.join('|')}`);
+  return 'sha256:' + sha256Hex(`${binding.bindingId}:${binding.generation}:${state.paused?.updatedAt || ''}:${tokens.join('|')}`);
 }
 
 export function createNativeMuseProtocol({
@@ -277,13 +289,17 @@ export function createNativeMuseProtocol({
           project: task.project,
           promptBody: nativePrompt(task, cur),
         });
-      } else if (cur.status === 'in_progress' && Array.isArray(task.answeredQuestions)) {
-        const unconsumed = task.answeredQuestions.filter(q => !q.consumedAt);
+      } else {
+        const unconsumed = resumeAnswers(task, cur, binding, memberStore, nowMs);
         if (unconsumed.length > 0) {
           resumedTasks.push({
             taskId: task.taskId,
             attemptId: cur.attemptId,
             title: task.title,
+            sourceTrust: task.sourceTrust || 'owner',
+            // A wake may start without the conversation that asked the question.
+            // Restore the brief for this claim, without re-sending memory slices.
+            promptBody: nativePrompt({ ...task, contextSlice: null }, cur),
             answeredQuestions: unconsumed,
           });
         }
