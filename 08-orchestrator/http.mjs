@@ -167,7 +167,10 @@ export function createOrchestratorHandler({
 
   let routineTimer = null;
   if (routineTickMs > 0) {
-    routineTimer = setInterval(() => { tickRoutines(); }, routineTickMs);
+    routineTimer = setInterval(() => {
+      tickRoutines();
+      native.recheckDoorbells().catch(() => {});
+    }, routineTickMs);
     routineTimer.unref?.();
   }
 

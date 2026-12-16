@@ -12,9 +12,60 @@ import { startProxies } from '../../07-paperclip/service/proxy.mjs';
 import { supervise } from '../../07-paperclip/service/supervisor.mjs';
 import { startStandaloneServer } from './server.mjs';
 import { loadNativeAssets } from './assets.mjs';
+import { createNativeMuseProtocol } from './protocol.mjs';
 import { sha256Base64Url } from './store.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+test('suppressed wake rechecks the same owner queue head once and respects all fences', async () => {
+  let time = Date.parse('2026-12-17T00:00:00Z');
+  const sent = [];
+  const state = { doorbell: {} };
+  let binding, ledger;
+  const reset = () => {
+    binding = { bindingId: 'original', generation: 1, workerId: 'omi', ownerMemberId: 'owner', status: 'ready',
+      backgroundReplyVerified: true, doorbellEmail: 'fixture@muse.ai', lastSignalAt: new Date(time).toISOString() };
+    ledger = { paused: { active: false }, tasks: [{ taskId: 'one', currentAttemptId: 'a1', ownerMemberId: 'owner',
+      attempts: [{ attemptId: 'a1', worker: 'omi', stopState: 'none', status: 'queued' }] }] };
+  };
+  const protocol = createNativeMuseProtocol({
+    store: { getActiveBindingForWorker: () => binding, load: () => state, mutate: fn => fn(state) },
+    ledger: { load: () => ledger, appendEvent() {} }, now: () => time,
+    doorbellConfig: () => ({ mode: 'mock' }), doorbellSender: async (_, { taskId }) => { sent.push(taskId); },
+  });
+  const ring = () => protocol.maybeRingDoorbell('omi', 'one');
+  for (const change of [
+    () => { binding = null; }, () => { binding.generation++; }, () => { binding.bindingId = 'other'; },
+    () => { binding.backgroundReplyVerified = false; }, () => { binding.ownerMemberId = 'other'; },
+    () => { binding.lastSignalAt = new Date(time).toISOString(); }, () => { ledger.paused.active = true; },
+    () => { ledger.tasks[0].attempts[0].stopState = 'stop_requested'; },
+    () => { ledger.tasks[0].attempts[0].status = 'in_progress'; },
+    () => { ledger.tasks[0].status = 'done'; }, () => { ledger.tasks[0].currentAttemptId = 'a2'; },
+    () => { ledger.tasks[0].grantId = 'expired'; }, () => { ledger.tasks[0].ownerMemberId = 'other'; },
+  ]) {
+    reset();
+    assert.equal((await ring()).reason, 'worker-already-awake');
+    time += 60_000;
+    change();
+    await protocol.recheckDoorbells();
+    reset();
+    time += 60_000;
+    await protocol.recheckDoorbells();
+    assert.deepEqual(sent, []);
+  }
+  reset();
+  await ring();
+  time += 59_999;
+  await protocol.recheckDoorbells();
+  assert.deepEqual(sent, []);
+  time++;
+  await Promise.all([protocol.recheckDoorbells(), ring()]);
+  assert.deepEqual(sent, ['one']);
+  assert.equal((await ring()).reason, 'cooldown-active');
+  time += 16 * 60_000;
+  await protocol.recheckDoorbells();
+  assert.deepEqual(sent, ['one']);
+});
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));

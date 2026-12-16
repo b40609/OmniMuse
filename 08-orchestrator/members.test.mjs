@@ -129,6 +129,67 @@ async function teamFixture(t) {
   return { owner, pair, srv, publicHost };
 }
 
+test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
+  const { owner, pair, srv, publicHost } = await teamFixture(t);
+  const worker = await pair({ workerId: 'omi' });
+  const signal = async () => (await reqJson(srv.publicPort, 'GET', '/api/omnimuse/v1/signal', {
+    host: publicHost, headers: { 'x-omnimuse-binding': worker.bindingId },
+  })).json.signal?.reference;
+  const submit = async prompt => {
+    const { json: { task, attempt } } = await owner('tasks', { title: '合成', requestedTarget: 'omi', prompt });
+    return { taskId: task.taskId, attemptId: attempt.attemptId };
+  };
+  const first = await submit('年費預付，幫我查參訪預約規定');
+  const before = await signal();
+  assert.ok(before);
+  const second = await submit('翻譯「年費預付」');
+  assert.equal(await signal(), before);
+  const queued = (await worker.poll()).queuedTasks;
+  assert.equal(queued.length, 1);
+  assert.match(queued[0].promptBody, /操作限制.*完整計費期/);
+  for (const command of ['task.ask', 'task.progress', 'task.complete']) {
+    assert.equal((await worker.cmd(command, second)).json.error, 'active-claim-required');
+  }
+  const agedSignal = async age => {
+    const state = srv.handler.ledger.load();
+    state.tasks[0].attempts[0].createdAt = new Date(Date.now() - age).toISOString();
+    srv.handler.ledger.save(state);
+    return signal();
+  };
+  const retry = await agedSignal(120_000);
+  assert.notEqual(retry, before);
+  const finalRetry = await agedSignal(300_000);
+  assert.notEqual(finalRetry, retry);
+  assert.equal(await agedSignal(48 * 3600_000), finalRetry);
+  assert.equal((await worker.cmd('task.claim', second)).status, 409);
+  await owner('pause', { reason: 'hold' });
+  assert.equal(await signal(), undefined);
+  assert.equal((await worker.cmd('task.claim', first)).status, 409);
+  await owner('resume', {});
+  assert.notEqual(await signal(), finalRetry);
+  const claim = await worker.cmd('task.claim', first);
+  assert.equal(claim.json.promptBody, queued[0].promptBody);
+  assert.equal(await signal(), undefined);
+  assert.deepEqual((await worker.poll()).queuedTasks, []);
+  assert.equal((await worker.cmd('task.claim', second)).status, 409);
+  const complete = () => worker.cmd('task.complete', { ...first, summary: '待查' }, 'finish-one');
+  const done = (await complete()).json;
+  assert.equal(done.nextAction, 'poll');
+  assert.ok(!JSON.stringify(done).includes(second.taskId));
+  const replay = (await complete()).json;
+  assert.ok(replay.replayed);
+  assert.equal(replay.nextAction, undefined);
+  assert.ok(await signal());
+  assert.doesNotMatch((await worker.poll()).queuedTasks[0].promptBody, /核對原則/);
+  await worker.cmd('task.claim', second);
+  const third = await submit('票價表');
+  srv.handler.ledger.requestStop(third.taskId, third.attemptId);
+  const last = await worker.cmd('task.complete', { ...second, summary: '翻譯' });
+  assert.equal(last.json.nextAction, undefined);
+  assert.equal((await worker.poll()).stopRequests.length, 1);
+  assert.equal((await worker.cmd('task.claim', third)).status, 409);
+});
+
 test('Omi selects an eligible specialist, reuses reviewed work and reserves a named reviewer', async t => {
   const { owner, pair } = await teamFixture(t);
   const omi = await pair({ workerId: 'omi' });

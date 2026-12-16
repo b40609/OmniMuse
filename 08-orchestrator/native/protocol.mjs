@@ -63,7 +63,39 @@ async function readBody(req, limit) {
   }
 }
 
-function computeSignalReference({ binding, tasks, memberStore = null, nowMs = Date.now() }) {
+// Signal, poll, claim and wake recovery must agree on the same eligible head.
+function queueHead(state, binding, memberStore, nowMs) {
+  if (state.paused?.active || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
+  let head = null;
+  for (const task of state.tasks) {
+    if (['done', 'cancelled'].includes(task.status)) continue;
+    const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    if (cur?.worker !== binding.workerId) continue;
+    if (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown') return null;
+    if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
+    if (cur.status === 'in_progress') return null;
+    if (head || cur.status !== 'queued' || cur.stopState !== 'none') continue;
+    if (task.grantId && memberStore?.findActiveGrant(task.ownerMemberId || OWNER_MEMBER_ID, cur.worker, nowMs)?.grantId !== task.grantId) continue;
+    head = task;
+  }
+  return head;
+}
+
+function nativePrompt(task, attempt) {
+  const prompt = buildTaskPromptBody(task, attempt);
+  if (/翻譯|翻成|潤飾|改寫|改錯字|逐字抄/u.test(task.prompt)) return prompt;
+  const checks = [];
+  if (/預約|訂位|預訂|入場/u.test(task.prompt)) checks.push('將使用者的操作限制與場地方的規定分開判斷。');
+  if (/預付|年繳|年費|月繳|續約/u.test(task.prompt)) {
+    checks.push('按合約起算點與完整計費期核算，區分已滿月數與新一期的首月。交件前以各期加總和單價乘期數各算一次，核對一次性費用、折扣與差額。');
+  }
+  if (/票價|報價|價目|預約|訂位|預訂|入場/u.test(task.prompt)) checks.push('以有效版本為準，未載明的條件標待查，勿用轉述補足。');
+  return checks.length ? prompt + '\n\n## 核對原則\n' + checks.join('') : prompt;
+}
+
+function computeSignalReference({ binding, state, memberStore = null, nowMs = Date.now() }) {
+  const { tasks } = state;
+  const head = queueHead(state, binding, memberStore, nowMs);
   const tokens = [];
   if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs) {
     tokens.push(`challenge:${binding.challenge.nonce}`);
@@ -82,13 +114,12 @@ function computeSignalReference({ binding, tasks, memberStore = null, nowMs = Da
         (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
-    } else if (cur.status === 'queued') {
-      // If cross-member lent task, ensure mutual lending grant is still active before signaling
-      if (task.grantId && memberStore) {
-        const g = memberStore.findActiveGrant(task.ownerMemberId || OWNER_MEMBER_ID, cur.worker, nowMs);
-        if (!g || g.grantId !== task.grantId) continue;
-      }
-      tokens.push(`queued:${task.taskId}:${cur.attemptId}`);
+    } else if (task === head) {
+      // The detector remembers the last hash even if its wake was lost.
+      // Two bounded retries for an unclaimed head, never another mail or attempt.
+      const age = nowMs - Date.parse(cur.createdAt);
+      const retry = age >= 300_000 ? 2 : age >= 120_000 ? 1 : 0;
+      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${state.paused?.updatedAt || ''}:${retry}`);
     } else if (cur.status === 'in_progress' && Array.isArray(task.answeredQuestions)) {
       const unconsumed = task.answeredQuestions.filter(q => !q.consumedAt);
       if (unconsumed.length > 0) {
@@ -108,13 +139,16 @@ export function createNativeMuseProtocol({
   publicOrigin,
   basePath = NATIVE_BASE_PATH,
   doorbellEnvFile = null,
+  doorbellConfig = () => loadDoorbellConfig(process.env, doorbellEnvFile),
   doorbellSender = sendNativeDoorbell,
   now = () => Date.now(),
 } = {}) {
   const oauth = createNativeOAuth({ store, publicOrigin, basePath });
   const assets = loadNativeAssets();
 
-  async function maybeRingDoorbell(workerId, taskId) {
+  const deferred = new Map();
+  const sending = new Set();
+  async function maybeRingDoorbell(workerId, taskId, recheck = false) {
     const binding = store.getActiveBindingForWorker(workerId);
     if (!binding || !binding.doorbellEmail) {
       return { sent: false, reason: 'no-doorbell-email' };
@@ -122,9 +156,16 @@ export function createNativeMuseProtocol({
     const nowMs = now();
     const lastSignalMs = binding.lastSignalAt ? Date.parse(binding.lastSignalAt) : 0;
     if (lastSignalMs && nowMs - lastSignalMs < SIGNAL_SLEEP_THRESHOLD_MS) {
+      if (!recheck && binding.ownerMemberId === OWNER_MEMBER_ID) {
+        const head = queueHead(ledger.load(), binding, memberStore, nowMs);
+        if (head?.taskId === taskId && head.ownerMemberId === OWNER_MEMBER_ID && !head.grantId) {
+          deferred.set(workerId, { taskId, attemptId: head.currentAttemptId, bindingId: binding.bindingId,
+            generation: binding.generation, due: nowMs + SIGNAL_SLEEP_THRESHOLD_MS });
+        }
+      }
       return { sent: false, reason: 'worker-already-awake' };
     }
-    const cfg = loadDoorbellConfig(process.env, doorbellEnvFile);
+    const cfg = doorbellConfig();
     if (!cfg) {
       return { sent: false, reason: 'doorbell-transport-not-configured' };
     }
@@ -137,12 +178,31 @@ export function createNativeMuseProtocol({
     });
     if (!elig.allowed) return { sent: false, reason: elig.reason };
 
-    await doorbellSender(cfg, { workerId, to: binding.doorbellEmail, taskId });
+    if (sending.has(workerId)) return { sent: false, reason: 'doorbell-in-flight' };
+    sending.add(workerId);
+    try {
+      await doorbellSender(cfg, { workerId, to: binding.doorbellEmail, taskId });
+    } finally {
+      sending.delete(workerId);
+    }
     store.mutate(s => {
       recordDoorbellInState(s.doorbell, { workerId, taskId, nowMs });
     });
     ledger.appendEvent('native-doorbell-sent', { worker: workerId, taskId, to: binding.doorbellEmail }, nowMs);
     return { sent: true, to: binding.doorbellEmail };
+  }
+
+  // One check per suppressed live wake. Never scan old tasks for mail recipients.
+  async function recheckDoorbells() {
+    for (const [workerId, job] of deferred) {
+      if (now() < job.due) continue;
+      deferred.delete(workerId);
+      const b = store.getActiveBindingForWorker(workerId);
+      if (!b || b.bindingId !== job.bindingId || b.generation !== job.generation || b.ownerMemberId !== OWNER_MEMBER_ID) continue;
+      const head = queueHead(ledger.load(), b, memberStore, now());
+      if (head?.taskId !== job.taskId || head.currentAttemptId !== job.attemptId || head.grantId || head.ownerMemberId !== OWNER_MEMBER_ID) continue;
+      await maybeRingDoorbell(workerId, job.taskId, true).catch(() => {});
+    }
   }
 
   function handlePoll(auth, body, nowMs) {
@@ -165,6 +225,7 @@ export function createNativeMuseProtocol({
       : null;
 
     const queuedTasks = [];
+    const head = queueHead(ledgerState, binding, memberStore, nowMs);
     const resumedTasks = [];
     const stopRequests = [];
     const delegatedResults = [];
@@ -205,11 +266,7 @@ export function createNativeMuseProtocol({
 
       if (paused || !binding.backgroundReplyVerified) continue;
 
-      if (cur.status === 'queued') {
-        if (task.grantId && memberStore) {
-          const g = memberStore.findActiveGrant(task.ownerMemberId || OWNER_MEMBER_ID, cur.worker, nowMs);
-          if (!g || g.grantId !== task.grantId) continue;
-        }
+      if (task === head) {
         queuedTasks.push({
           taskId: task.taskId,
           attemptId: cur.attemptId,
@@ -218,7 +275,7 @@ export function createNativeMuseProtocol({
           kind: task.kind,
           sourceTrust: task.sourceTrust || 'owner',
           project: task.project,
-          promptBody: buildTaskPromptBody(task, cur),
+          promptBody: nativePrompt(task, cur),
         });
       } else if (cur.status === 'in_progress' && Array.isArray(task.answeredQuestions)) {
         const unconsumed = task.answeredQuestions.filter(q => !q.consumedAt);
@@ -246,7 +303,7 @@ export function createNativeMuseProtocol({
       paused,
       challenge,
       stopRequests,
-      queuedTasks: queuedTasks.slice(0, 1), // Single concurrency per wake turn
+      queuedTasks,
       resumedTasks,
       delegatedResults,
       ...(coordinator(binding) && binding.teamConnected && !paused ? { team: teamInbox(ledgerState, binding, store, nowMs) } : {}),
@@ -371,6 +428,9 @@ export function createNativeMuseProtocol({
       if (attempt.status !== 'queued') {
         return { status: 409, payload: { ok: false, error: `cannot-claim-from-${attempt.status}` } };
       }
+      if (queueHead(ledger.load(), binding, memberStore, nowMs)?.currentAttemptId !== attemptId) {
+        return { status: 409, payload: { ok: false, error: 'not-current-queue-head' } };
+      }
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
         status: 'in_progress',
         externalRef: {
@@ -386,9 +446,14 @@ export function createNativeMuseProtocol({
         taskId,
         attemptId,
         status: updated.attempt.status,
-        promptBody: buildTaskPromptBody(updated.task, updated.attempt),
+        promptBody: nativePrompt(updated.task, updated.attempt),
         ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
       });
+    }
+
+    if (['task.ask', 'task.progress', 'task.complete'].includes(command) &&
+        (attempt.status !== 'in_progress' || attempt.stopState !== 'none')) {
+      return { status: 409, payload: { ok: false, error: 'active-claim-required' } };
     }
 
     if (command === 'task.ask') {
@@ -692,8 +757,7 @@ export function createNativeMuseProtocol({
             s.bindings[bindingId].lastSignalAt = new Date(nowMs).toISOString();
           }
         });
-        const tasks = ledger.load().tasks;
-        const ref = computeSignalReference({ binding, tasks, memberStore, nowMs });
+        const ref = computeSignalReference({ binding, state: ledger.load(), memberStore, nowMs });
         sendJson(res, 200, { version: 1, signal: ref ? { reference: ref } : null });
         return true;
       }
@@ -709,6 +773,15 @@ export function createNativeMuseProtocol({
         const auth = oauth.authenticateBearer(req.headers.authorization, nowMs);
         const body = await readBody(req, MAX_API_BODY);
         const result = await handleCommand(auth, body, nowMs);
+        // A hint is neither a claim nor a cached instruction to run another job.
+        if (result.status === 200 && result.payload.command === 'task.complete' &&
+            result.payload.status === 'done' && !result.payload.replayed) {
+          const b = store.getActiveBindingForWorker(auth.workerId);
+          if (b?.bindingId === auth.bindingId && b.generation === auth.generation && queueHead(ledger.load(), b, memberStore, now())) {
+            result.payload.nextAction = 'poll';
+            result.payload.instruction = '本件已結束。現在請再次 poll，先處理停止要求，再依既有授權逐件 claim。每件獨立作答，勿帶入前件內容。';
+          }
+        }
         // Do not cache private notes in receipts. A replay after rollback must
         // resolve the current version under the current binding.
         if (result.status === 200 && ['team.prepare', 'team.start', 'team.plan', 'task.claim'].includes(result.payload.command) &&
@@ -755,6 +828,7 @@ export function createNativeMuseProtocol({
     store,
     assets,
     maybeRingDoorbell,
+    recheckDoorbells,
     handlePublicRequest,
   };
 }
