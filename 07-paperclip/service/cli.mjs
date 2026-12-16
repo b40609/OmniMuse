@@ -74,7 +74,7 @@ const print = value => console.log(JSON.stringify(value));
 export async function main(dependencies) {
   const [action, ...flags] = process.argv.slice(2);
   if (!['start', 'run', 'status', 'stop'].includes(action) ||
-      flags.some(flag => !['--serve', '--tunnel', '--allow-cleanup'].includes(flag)) ||
+      flags.some(flag => !['--serve', '--tunnel', '--allow-cleanup', '--native-only'].includes(flag)) ||
       (['status', 'stop'].includes(action) && flags.length)) {
     throw new Error('Invalid arguments');
   }
@@ -95,7 +95,12 @@ export async function main(dependencies) {
     }
     return print(state);
   }
-  const mode = { serve: flags.includes('--serve'), tunnel: flags.includes('--tunnel'), allowCleanup: flags.includes('--allow-cleanup') };
+  const mode = {
+    serve: flags.includes('--serve'),
+    tunnel: flags.includes('--tunnel'),
+    allowCleanup: flags.includes('--allow-cleanup'),
+    ...(flags.includes('--native-only') ? { nativeOnly: true } : {}),
+  };
   const authority = checkOrigin(privateOrigin);
   if (mode.serve && !authority.endsWith('.ts.net:18545')) throw new Error('Invalid Serve host');
   if ((mode.serve || mode.tunnel) && process.env.OMNIMUSE_LOCAL_TEST === '1') throw new Error('Local test only');

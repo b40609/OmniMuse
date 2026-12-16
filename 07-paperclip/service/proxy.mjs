@@ -161,7 +161,7 @@ function upgrade(req, socket, head, options) {
 
 export async function startProxies({
   home = process.env.OMNIMUSE_HOME, privateOrigin = process.env.OMNIMUSE_PRIVATE_ORIGIN,
-  identity = null, allowCleanup = false, ready = () => true, orchestrator = null,
+  identity = null, allowCleanup = false, nativeOnly = false, ready = () => true, orchestrator = null,
   upstreamPort = PORTS.upstream, publicPort = PORTS.public, privatePort = PORTS.private,
 } = {}) {
   const authority = checkOrigin(privateOrigin);
@@ -229,12 +229,25 @@ export async function startProxies({
       Promise.resolve(orchestratorHandler(req, res)).catch(() => deny(res, 500));
       return;
     }
+    if (nativeOnly) {
+      if (req.method === 'GET' && (reqPath === '/' || reqPath === '/operator')) {
+        res.writeHead(302, {
+          location: '/operator/orchestrator',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+        });
+        res.end();
+        return;
+      }
+      return deny(res, 404);
+    }
     if (!ready()) return deny(res, 503);
     if (req.method === 'GET' && req.url === '/operator') return entry(res);
     forward(req, res, board(req));
   });
   privateServer.on('upgrade', (req, socket, head) => {
-    if (!ready() || !authorized(req, true) || req.headers.upgrade?.toLowerCase() !== 'websocket') return socket.destroy();
+    if (nativeOnly || !ready() || !authorized(req, true) || req.headers.upgrade?.toLowerCase() !== 'websocket') return socket.destroy();
     const check = setInterval(() => {
       if (!ready() || !authorized(req, true)) socket.destroy();
     }, 5000);
@@ -246,6 +259,15 @@ export async function startProxies({
     if (req.headers.host === PUBLIC_HOST && reqPath.startsWith('/api/omnimuse/v1/') && orchestratorHandler?.native) {
       Promise.resolve(orchestratorHandler.native.handlePublicRequest(req, res)).catch(() => deny(res, 502));
       return;
+    }
+    if (nativeOnly) {
+      if (req.headers.host === PUBLIC_HOST && (reqPath === '/api/muse/v1/signal' || reqPath === '/api/muse/v1/oauth/token')) {
+        // Retire legacy Paperclip channel: return 410 Gone so any dormant legacy detector disables itself cleanly.
+        res.writeHead(410, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ error: 'legacy_paperclip_retired' }));
+        return;
+      }
+      return deny(res, 404);
     }
     machine(req, res).catch(() => deny(res, 502));
   });

@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startProxies } from '../../07-paperclip/service/proxy.mjs';
+import { supervise } from '../../07-paperclip/service/supervisor.mjs';
 import { startStandaloneServer } from './server.mjs';
 import { loadNativeAssets } from './assets.mjs';
 import { sha256Base64Url } from './store.mjs';
@@ -433,4 +434,67 @@ test('dual-track proxy serves /api/omnimuse/v1/* independently alongside /api/mu
     headers: { host: 'muse.omnikit.dpdns.org' },
   });
   assert.equal(legacyMeta.code, 503);
+});
+
+test('native-only retirement mode runs zero Paperclip/WSL runtime, redirects / -> /operator/orchestrator, and returns 410 on legacy /api/muse/v1/signal', async t => {
+  const dir = makeTempDir('omnimuse-native-only-');
+  const origin = 'https://phone.example.test:18545';
+  const proxies = await startProxies({
+    home: dir,
+    privateOrigin: origin,
+    identity: { login: 'owner@example.test', allowedIps: ['100.64.0.2'] },
+    nativeOnly: true,
+    publicPort: 0,
+    privatePort: 0,
+  });
+  const sup = await supervise(
+    { home: join(dir, 'sup'), privateOrigin: origin, nativeOnly: true },
+    { ports: { upstream: 1, private: 0, public: 0, metrics: 1 } },
+  );
+  t.after(async () => {
+    await sup.close();
+    await proxies.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Supervisor is immediately ready with runtime='off' and zero upstream dependency
+  const st = sup.status();
+  assert.equal(st.ready, true);
+  assert.equal(st.components.runtime, 'off');
+  assert.equal(st.mode.nativeOnly, true);
+
+  const privPort = proxies.privateServer.address().port;
+  const pubPort = proxies.publicServer.address().port;
+  const privHeaders = {
+    host: 'phone.example.test:18545',
+    'tailscale-user-login': 'owner@example.test',
+    'x-forwarded-for': '100.64.0.2',
+  };
+
+  const rootRedirect = await httpReq(privPort, '/', { headers: privHeaders });
+  assert.equal(rootRedirect.code, 302);
+  assert.equal(rootRedirect.headers.location, '/operator/orchestrator');
+
+  const opRedirect = await httpReq(privPort, '/operator', { headers: privHeaders });
+  assert.equal(opRedirect.code, 302);
+  assert.equal(opRedirect.headers.location, '/operator/orchestrator');
+
+  const uiPage = await httpReq(privPort, '/operator/orchestrator', { headers: privHeaders });
+  assert.equal(uiPage.code, 200);
+
+  const nativeMeta = await httpReq(pubPort, '/api/omnimuse/v1/oauth/metadata', {
+    headers: { host: 'muse.omnikit.dpdns.org' },
+  });
+  assert.equal(nativeMeta.code, 200);
+
+  const retiredSignal = await httpReq(pubPort, '/api/muse/v1/signal', {
+    headers: { host: 'muse.omnikit.dpdns.org' },
+  });
+  assert.equal(retiredSignal.code, 410);
+
+  const retiredToken = await httpReq(pubPort, '/api/muse/v1/oauth/token', {
+    method: 'POST',
+    headers: { host: 'muse.omnikit.dpdns.org' },
+  });
+  assert.equal(retiredToken.code, 410);
 });

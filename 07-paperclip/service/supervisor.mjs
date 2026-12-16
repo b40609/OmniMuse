@@ -58,7 +58,7 @@ async function requireFree(port, upstream = false) {
 
 export async function supervise({
   home = process.env.OMNIMUSE_HOME, privateOrigin = process.env.OMNIMUSE_PRIVATE_ORIGIN,
-  serve = false, tunnel = false, allowCleanup = false, tunnelFile = process.env.OMNIMUSE_TUNNEL_FILE,
+  serve = false, tunnel = false, allowCleanup = false, nativeOnly = false, tunnelFile = process.env.OMNIMUSE_TUNNEL_FILE,
 } = {}, {
   ports = PORTS, runtime = runtimePath, startServe = openServe, startTunnel = openTunnel,
   pollMs = 5000, startupMs = 120_000, retryMs = 1000, missLimit = 3,
@@ -67,18 +67,18 @@ export async function supervise({
   if (tunnel) validateTunnel(tunnelFile);
   if (serve && !authority.endsWith('.ts.net:18545')) throw new Error('Invalid Serve host');
   if ((serve || tunnel) && process.env.OMNIMUSE_LOCAL_TEST === '1') throw new Error('Local test only');
-  await requireFree(ports.upstream, true);
+  if (!nativeOnly) await requireFree(ports.upstream, true);
   if (tunnel) await requireFree(ports.metrics);
   const stop = new AbortController();
   const signal = stop.signal;
-  const state = { runtime: 'starting', serve: serve ? 'waiting' : 'off', tunnel: tunnel ? 'waiting' : 'off' };
+  const state = { runtime: nativeOnly ? 'off' : 'starting', serve: serve ? 'waiting' : 'off', tunnel: tunnel ? 'waiting' : 'off' };
   const restarts = { runtime: 0, serve: 0, tunnel: 0 };
   const errors = { runtime: 0, serve: 0, tunnel: 0 };
   const transientMisses = { runtime: 0, serve: 0, tunnel: 0 };
   let serveSession, runtimeChild, closePromise, shutdownFailed = false;
-  const runtimeReady = () => !signal.aborted && state.runtime === 'ready' && runtimeChild?.running;
+  const runtimeReady = () => !signal.aborted && (nativeOnly || (state.runtime === 'ready' && runtimeChild?.running));
   const proxies = await startProxies({
-    home, privateOrigin, allowCleanup, ready: runtimeReady,
+    home, privateOrigin, allowCleanup, nativeOnly, ready: runtimeReady,
     identity: () => state.serve === 'ready' && serveSession?.identity(),
     privatePort: ports.private, publicPort: ports.public, upstreamPort: ports.upstream,
   });
@@ -175,7 +175,7 @@ export async function supervise({
     state[name] = 'stopped';
   }
 
-  const jobs = [watch('runtime')];
+  const jobs = nativeOnly ? [] : [watch('runtime')];
   if (serve) jobs.push(watch('serve'));
   if (tunnel) jobs.push(watch('tunnel'));
   function status() {
@@ -184,7 +184,7 @@ export async function supervise({
         (!serve || state.serve === 'ready') && (!tunnel || state.tunnel === 'ready')),
       pid: process.pid, components: { ...state }, restarts: { ...restarts }, errors: { ...errors },
       transientMisses: { ...transientMisses }, shutdownFailed, logErrors: proxies.logErrors,
-      mode: { serve, tunnel, allowCleanup },
+      mode: { serve, tunnel, allowCleanup, ...(nativeOnly ? { nativeOnly: true } : {}) },
     };
   }
   async function shutdown() {

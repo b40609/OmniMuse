@@ -155,7 +155,7 @@ if ($WakeScript -notmatch '^/[a-zA-Z0-9_./-]+$' -or $WakeScript.Contains('..')) 
 
 $parsedFlags = @($ServiceFlags -split '[,\s]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 foreach ($f in $parsedFlags) {
-  if ($f -notin @('--serve', '--tunnel', '--allow-cleanup')) {
+  if ($f -notin @('--serve', '--tunnel', '--allow-cleanup', '--native-only')) {
     Emit-Result -Result @{
       at = [DateTimeOffset]::UtcNow.ToString('o')
       ok = $false
@@ -169,6 +169,11 @@ foreach ($f in $parsedFlags) {
 # Load resident env (never echo env values)
 $release = $null
 . $EnvFile
+
+$nativeOnly = ($parsedFlags -contains '--native-only') -or ($env:OMNIMUSE_NATIVE_ONLY -eq '1')
+if ($nativeOnly -and ($parsedFlags -notcontains '--native-only')) {
+  $parsedFlags += '--native-only'
+}
 
 $resolvedHome = $env:OMNIMUSE_HOME
 if ([string]::IsNullOrWhiteSpace($resolvedHome) -or -not [System.IO.Path]::IsPathRooted($resolvedHome)) {
@@ -268,10 +273,12 @@ try {
       pid = $null
     }
   } else {
-    # Wait briefly for WSL at boot before starting Paperclip
-    $bootDeadline = [DateTimeOffset]::UtcNow.AddSeconds([Math]::Max(5, [Math]::Min($WaitTimeoutSec, 45)))
-    while (-not (Test-WslReady) -and [DateTimeOffset]::UtcNow -lt $bootDeadline) {
-      Start-Sleep -Seconds 2
+    if (-not $nativeOnly) {
+      # Wait briefly for WSL at boot before starting legacy Paperclip
+      $bootDeadline = [DateTimeOffset]::UtcNow.AddSeconds([Math]::Max(5, [Math]::Min($WaitTimeoutSec, 45)))
+      while (-not (Test-WslReady) -and [DateTimeOffset]::UtcNow -lt $bootDeadline) {
+        Start-Sleep -Seconds 2
+      }
     }
     $pwshCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
     $shellExe = if ($pwshCmd) { $pwshCmd.Source } else { (Get-Command powershell.exe).Source }
@@ -307,8 +314,10 @@ try {
     }
   }
 
-  # 2) WSL resident-wake.sh watch check / start
-  if ($SkipWake) {
+  # 2) WSL resident-wake.sh watch check / start (retired in native-only mode)
+  if ($nativeOnly) {
+    $wakeResult = @{ action = 'skipped-native-only'; running = $false; pids = @() }
+  } elseif ($SkipWake) {
     $wakeResult = @{ action = 'skipped-by-flag'; running = $false; pids = @() }
   } elseif (-not $paperclipResult.ready) {
     $wakeResult = @{ action = 'skipped-paperclip-not-ready'; running = $false; pids = @() }
@@ -353,7 +362,7 @@ try {
 
   $overallOk = (
     ($paperclipResult.action -in @('already-ready', 'started', 'would-start')) -and
-    ($wakeResult.action -in @('already-running', 'started', 'would-start', 'skipped-by-flag'))
+    ($wakeResult.action -in @('already-running', 'started', 'would-start', 'skipped-by-flag', 'skipped-native-only'))
   )
   $exitCode = if ($overallOk) { 0 } else { 1 }
   Emit-Result -Result @{

@@ -1781,8 +1781,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     </div>
 
     <div class="legacy-foot">
-      <span>過渡期保留：需檢視舊版 Paperclip 介面時可由下方進入</span>
-      <a class="btn sm" href="/operator">舊版 Paperclip 登入</a>
+      <span>OmniMuse Native 純原生模式（零 Paperclip · 零 WSL · 內建 OAuth2 PKCE 與門鈴喚醒）</span>
     </div>
   </section>
 </main>
