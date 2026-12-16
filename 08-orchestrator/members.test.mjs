@@ -140,6 +140,12 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   const explore = { goal: '只是把很多 Muse 串起來，功能很單調，模型很笨' };
   assert.equal((await a.cmd('team.prepare', explore)).status, 403);
   assert.equal((await omi.cmd('team.prepare', explore)).json.guidance.id, 'explore');
+  const setup = { goal: '如何新增另一位 Muse？' };
+  assert.equal((await a.cmd('team.prepare', setup)).status, 403);
+  assert.match((await omi.cmd('team.prepare', setup)).json.guidance.guide, /新帳號私人對話.*Connect/);
+  const help = await omi.cmd('team.prepare', { goal: '怎麼請主 Muse 分工？' });
+  assert.match(help.json.guidance.guide, /Omi 私人對話.*請另一位.*首次設定/);
+  assert.match((await omi.poll()).team.workflow, /操作問題只說明/);
   assert.match((await omi.poll()).team.workflow, /team\.plan/);
   const roster = (await omi.poll()).team.roster;
   assert.equal(roster.length, 2);

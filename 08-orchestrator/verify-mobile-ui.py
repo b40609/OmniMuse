@@ -144,12 +144,17 @@ def main():
                 page.wait_for_selector('#quick-submit:enabled')
                 page.set_viewport_size({"width": 360, "height": 760})
                 assert check_viewport_metrics(page)["overflow"] <= 0
+                assert '新增 Muse' in page.inner_text('#home-add')
                 page.click('#home-add')
                 page.fill('#new-name', '小禾')
                 page.fill('#new-skill', '查價格')
                 assert check_viewport_metrics(page)["minInputFont"] >= 16
+                assert '取得連接指令' in page.inner_text('#create-muse')
                 page.click('#create-muse')
                 page.wait_for_selector('#pair-wizard:not(.hidden)')
+                assert '新帳號的私人對話' in page.inner_text('#pair-help')
+                assert 'Connect' in page.inner_text('#pair-help')
+                assert page.is_hidden('#try-muse')
                 page.wait_for_selector('#workers-list :text("小禾")')
                 assert '查價格' in page.inner_text('#workers-list')
                 assert check_viewport_metrics(page)["overflow"] <= 0
@@ -164,6 +169,7 @@ def main():
                 page.click('#enable-team:has-text("顯示協作指令")')
                 page.wait_for_selector('#enable-team:has-text("收起協作指令")')
                 assert 'team.prepare' in page.input_value('#team-instruction')
+                assert '操作問題只說明' in page.input_value('#team-instruction')
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.click('#enable-team')
                 assert page.is_hidden('#setup-text')

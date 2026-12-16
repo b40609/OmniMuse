@@ -4,7 +4,10 @@ import { skillFor } from '../native/guidance.mjs';
 
 const fixture = name => JSON.parse(readFileSync(new URL('../shared/' + name + '.json', import.meta.url), 'utf8'));
 const cases = fixture('cases');
+const journeys = JSON.parse(readFileSync(new URL('./journeys.json', import.meta.url), 'utf8'));
 const compact = {
+  'muse-add': '從首頁「＋ 新增 Muse」說明如何連接新帳號。',
+  'muse-team': '示範在 Omi 私人對話請它分工，補充首次設定。',
   explore: fixture('explore').compact,
   trip: '核對日期、交通、停車限制與雨備。',
   price: '統一期間和幣別，含一次性費用列式比較。',
@@ -43,7 +46,7 @@ export function question(row, arm) {
 
 export function paper(arm, ids = cases.map(c => c.id)) {
   const lines = ids.map(id => {
-    const row = cases.find(c => c.id === id);
+    const row = cases.find(c => c.id === id) ?? journeys.find(c => c.id === id);
     if (!row) throw new Error('Unknown case ' + id);
     return id + ' ' + question(row, arm);
   });

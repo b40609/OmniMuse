@@ -24,6 +24,51 @@ function pairFor({ values, source = '原始文件', sameWorker }) {
 }
 const snapshot = () => ({ paused: { active: false }, tasks: [root('a', '會議紀錄', 1), root('b', '會議紀錄', 2)] });
 
+test('product help stays distinct from editing, redesign and actual work', () => {
+  const add = '怎麼新增 Muse？';
+  assert.equal(skillFor('Muse 怎麼新增第二個帳號？').id, 'muse-add');
+  assert.equal(skillFor('主 Muse 分工怎麼用？').id, 'muse-team');
+  assert.equal(skillFor('請具體說明', add).id, 'muse-add');
+  assert.equal(skillFor('比較價格', add).id, 'price');
+  assert.equal(skillFor('不要上網', add), null);
+  for (const goal of ['翻譯「怎麼新增 Muse？」', '如何新增 Gmail 第二個帳號？', 'Muse 怎麼新增 Gmail 帳號？',
+    '不要新增 Muse，如何分工？', '請主 Muse 派任務給小禾']) assert.equal(skillFor(goal), null, goal);
+  for (const goal of ['如何加一個 Muse 的報價？', 'Omi 請分工比較哪個便宜', '請 Muse 查價格', 'Omi 請分工查哪裡價格低'])
+    assert.equal(skillFor(goal).id, 'price', goal);
+  assert.equal(skillFor('怎麼設計新增 Muse 的流程？').id, 'explore');
+  assert.match(skillFor('怎麼改善主 Muse 的分工介面？').guide, /首頁/);
+  assert.doesNotMatch(skillFor('設計 Agent 工作流').guide, /首頁/);
+});
+
+test('conversational setup questions can put Muse or the action first', () => {
+  for (const goal of ['怎麼把另一個 Muse 加進來？', '哪裡可以綁定第二個 Muse？',
+    '新增 Muse 的按鈕在哪？', '我有兩個 Muse 帳號，另一個怎麼接？'])
+    assert.equal(skillFor(goal)?.id, 'muse-add', goal);
+  for (const goal of ['請問要怎麼叫 Omi 找其他助手一起做？', '想讓 Omi 分工，我該怎麼說？',
+    '主 Muse 要怎麼派任務給其他 Muse？']) assert.equal(skillFor(goal)?.id, 'muse-team', goal);
+  for (const goal of ['Omi 請分工查詢明天哪裡有免費停車場', '如何讓 Omi 查詢停車費？'])
+    assert.equal(skillFor(goal)?.id, 'trip', goal);
+  assert.equal(skillFor('如何讓 Muse 接下一份工作？'), null);
+  assert.equal(skillFor('不要綁定第二個 Muse，怎麼繼續？'), null);
+});
+
+test('product help uses labels present in the owner interface in action order', () => {
+  const ui = readFileSync(new URL('../ui.mjs', import.meta.url), 'utf8');
+  for (const [goal, labels] of [
+    ['怎麼新增 Muse？', ['＋ 新增 Muse', '取得連接指令', 'Connect', '已連接', '試派第一件事', '交辦']],
+    ['怎麼請 Omi 分工？', ['設定 Omi', '啟用智慧分工', '協作指令', '可用名單']],
+  ]) {
+    const { guide } = skillFor(goal);
+    let start = 0;
+    for (const label of labels) {
+      assert.ok(ui.includes(label), label);
+      const index = guide.indexOf(label, start);
+      assert.ok(index >= start, label);
+      start = index + label.length;
+    }
+  }
+});
+
 test('fixed evaluation set has 20 unique prompts and ids', () => {
   assert.equal(cases.length, 20);
   for (const key of ['goal', 'id']) assert.equal(new Set(cases.map(c => c[key])).size, 20);

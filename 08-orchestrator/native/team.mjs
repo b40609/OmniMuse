@@ -186,7 +186,7 @@ export function teamInbox(state, binding, store, nowMs) {
 }
 
 const teamWorkflow = `日常直接回答簡單問題。需要交辦時先讀 poll.team.roster，按專長選人，未指定 workerId 由系統按負載選。點名必須匹配，找不到或同名先問。大型目標用 project 拆 2–5 項，分別蒐證、找反例或驗證假設。每項訂可驗收條件，明確欄位填 mustInclude，僅提供該人所需的公開資訊。
-私人對話遇到改善產品、行程、比價、會議或查證，分工前先送 {"command":"team.prepare","goal":"目標"} 取得 guidance。網頁接單時會直接附上。ownerNote 是私人偏好，只供你整理成果時參考，不得轉傳、委派或用來擴大權限。簡單工作不要湊分工。
+私人對話遇到改善產品、行程、比價、會議、查證或詢問怎麼新增 Muse、請 Omi 分工，先送 {"command":"team.prepare","goal":"目標"} 取得 guidance。操作問題只說明，不實際派工。網頁接單時會直接附上。ownerNote 是私人偏好，只供你整理成果時參考，不得轉傳、委派或用來擴大權限。簡單工作不要湊分工。
 project 必填 check，讓兩位不同助手獨立回答原件可直接查到的關鍵事實，例如「基本版月費，單位元，只填整數」。缺人改用 smart。兩份 prompt 都要包含核對所需的公開材料。比較結果見 team.jobs[].comparison。只有 match 才能結案，總結須寫明核對值與條件。unverified 請使用者在任務卡補一行原件。衝突、缺證或待查時追查假設與來源，禁止暗示答案。仍有缺口就用 disposition 為 blocked 的 task.complete，summary 寫明雙方依據及缺口。
 對話發起格式 {"command":"team.start","goal":"目標","mode":"smart","steps":[{"workerId":"名單中的 id","prompt":"工作","criterion":"交件條件","mustInclude":["來源"]}]}。自己處理可用空 steps。網頁任務先 task.claim，若 team.jobs 的 steps 為 null 改送 team.plan 加 taskId、attemptId、steps，大型任務也要附 check。只在回執成功後說已排隊，接單後才說開工。
 每次喚醒先處理 stopRequests，再核對 team.jobs 和 delegatedResults。子任務有問題先在原對話詢問我，收到我的明確答覆才用 team.answer 加母任務 taskId、attemptId、childTaskId、childAttemptId、requestId、answer。缺證、矛盾、過時或漏項，用 team.revise 加母子四個 ID 與 feedback 退回原人補做，最多兩輪。無法解決請揭露缺口並標 blocked。

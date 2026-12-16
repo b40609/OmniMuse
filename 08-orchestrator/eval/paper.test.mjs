@@ -5,6 +5,20 @@ import { arms, groups, paper, question } from './paper.mjs';
 import { skillFor } from '../native/guidance.mjs';
 
 const cases = JSON.parse(readFileSync(new URL('../shared/cases.json', import.meta.url), 'utf8'));
+const journeys = JSON.parse(readFileSync(new URL('./journeys.json', import.meta.url), 'utf8'));
+
+test('extra journeys are opt-in, isolated and use the actual selected guidance', () => {
+  const ids = [...cases, ...journeys].map(c => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const row of journeys) {
+    const skill = skillFor(row.goal);
+    assert.equal(skill?.id, { ux: 'explore', add: 'muse-add', team: 'muse-team' }[row.kind], row.goal);
+    if (row.kind === 'ux') assert.match(skill.guide, /首頁/);
+    assert.equal(paper('guided', [row.id]).split('\n').at(-1), row.id + ' ' + row.goal + ' ' + skill.guide);
+    assert.equal(question(row, 'raw'), row.goal);
+    assert.ok(question(row, 'compact').length < question(row, 'guided').length);
+  }
+});
 
 test('same 20 questions in source order, no answer keys in the model input', () => {
   const ids = cases.map(row => row.id);
