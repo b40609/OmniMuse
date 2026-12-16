@@ -67,10 +67,27 @@ node 08-orchestrator/cli.mjs resume
 
 `shared/explore.json` 保存探索條件、精簡與詳細提示及驗收標準。OmniMuse 使用詳細版。`shared/cases.json` 的 20 題涵蓋選擇做法、核對及私人修正。下方 Node 測試檢查程式行為，實際模型的答題品質和成本須另行量測。
 
+### 比較提示
+
+`node 08-orchestrator/eval/paper.mjs raw` 會印出不含評分欄的合成題。換成 `compact` 或 `guided` 可產出精簡版或詳細版。只有 01–03、06–09 加提示，詳細版取自主機的技能目錄。04、05、10 檢查是否過度引導。11–20 只測模型判斷，實際核對與借用隔離另由程式測試驗證。
+
+每份題目用新對話，不載入前次答案、私人資料或工具。依 `shared/cases.json` 的 `expect` 逐題檢查。第 02 題須同時檢查現有入口、對照同類產品、說明從首頁新增帳號的驗收方式。只提到要比較產品可另計探索意圖。整批作答可能受相鄰題目影響，重要情境可在指令最後加題號單獨測試。
+
+本機測試使用已啟動的 `127.0.0.1:8090` 與 `qwen4-heretic`。每輪選新目錄。檔案保留題目、回覆、耗時及服務回傳的 token 數，禁止覆寫。單題可追加一次固定的探索提醒，分開記錄結果。首答不合格題數不能當作使用者實際提醒次數。
+
+~~~powershell
+$out = Join-Path $env:TEMP ("om-eval-" + [guid]::NewGuid())
+foreach ($arm in 'raw','compact','guided') {
+  node 08-orchestrator/eval/local.mjs $out $arm
+  node 08-orchestrator/eval/local.mjs $out $arm 02
+}
+node 08-orchestrator/eval/local.mjs $out raw 02 --remind
+~~~
+
 ## 離線與整合測試
 
 ~~~powershell
-node --test 08-orchestrator/*.test.mjs 08-orchestrator/native/*.test.mjs
+node --test 08-orchestrator/*.test.mjs 08-orchestrator/native/*.test.mjs 08-orchestrator/eval/*.test.mjs
 python -X utf8 08-orchestrator/verify-mobile-ui.py
 ~~~
 
