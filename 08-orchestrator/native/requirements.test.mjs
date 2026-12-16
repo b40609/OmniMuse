@@ -34,6 +34,17 @@ test('keep day, hour and recurrence together and distinguish exact counts', () =
   assert.deepEqual(missing('三人', '３個人'), []);
 });
 
+test('a dated Muse reminder keeps the matching parenthesized weekday and clock together', () => {
+  const prompt = '把原有提醒改到週五下午三點，今天取消兩筆訂單，明天新增三個標籤。';
+  const answer = '2026-12-18（週五）15:00 僅這一次\n2026-12-17（今天）取消 2 筆訂單\n2026-12-18（明天）新增 3 個標籤';
+  assert.deepEqual(missing(prompt, answer), []);
+  assert.deepEqual(missing(prompt, answer.replace('（週五）', ' (星期五)')), []);
+  for (const change of ['2026-12-19（週五）15:00', '2026-02-31（週五）15:00', '2026-12-18（週六）15:00',
+    '2026-12-18（週五）15:30', '2026-12-18（週五）\n15:00', '2026-12-18（週五）15:00，設為每週重複']) {
+    assert.deepEqual(missing('週五下午三點', change), ['週五下午三點'], change);
+  }
+});
+
 test('explicit fields and conditions cannot be satisfied by empty placeholders', () => {
   const goal = '週末出遊，想找免費停車。必須包含雨備。必填欄位：交通、地址';
   assert.deepEqual(missing(goal, '週末沒有免費停車，雨備：待查\n交通：待補\n地址：'), ['雨備', '交通', '地址', '免費停車']);

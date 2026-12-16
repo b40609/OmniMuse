@@ -2,7 +2,17 @@
 // whether a recommendation is sound or an external action actually happened.
 import { missingFields } from './evidence.mjs';
 
+// Muse often prints "2026-12-18（週五）15:00". Join only a matching ISO
+// calendar date and weekday, without crossing clauses or changing recurrence.
+function joinWeekday(match, iso, weekday) {
+  const date = new Date(iso + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso ||
+      '日一二三四五六'[date.getUTCDay()] !== weekday) return match;
+  return iso + ' 週' + weekday;
+}
+
 const normalize = text => text.normalize('NFKC').replace(/周/g, '週').replace(/星期|禮拜/g, '週').replace(/每個週/g, '每週')
+  .replace(/(?<![\d-])(\d{4}-\d{2}-\d{2})[ \t]*\(週([一二三四五六日])\)(?=[ \t]*\d{1,2}:\d{2})/g, joinWeekday)
   .replace(/每週[ \t]*週?(?=[一二三四五六日末])/g, '每週')
   .replace(/週天/g, '週日').replace(/這週/g, '本週').replace(/今日/g, '今天').replace(/明日/g, '明天')
   .replace(/明早/g, '明天上午').replace(/明晚/g, '明天晚上').replace(/早上/g, '上午');
