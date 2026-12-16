@@ -376,7 +376,8 @@ const js = `
 
   function pillClass(st) {
     if (['done', 'active', 'ready'].includes(st)) return 'pill ok';
-    if (['waiting_input', 'queued', 'dispatched', 'in_progress', 'pending_consent', 'proposed_by_lender', 'proposed_by_borrower', 'connected', 'pairing'].includes(st)) return 'pill warn';
+    if (['in_progress', 'dispatched'].includes(st)) return 'pill accent';
+    if (['waiting_input', 'queued', 'pending_consent', 'proposed_by_lender', 'proposed_by_borrower', 'connected', 'pairing'].includes(st)) return 'pill warn';
     if (['blocked', 'failed', 'revoked', 'denied'].includes(st)) return 'pill err';
     return 'pill';
   }
@@ -408,12 +409,16 @@ const js = `
     if (!me) return;
     $('header-sub').textContent = me.member.displayName + ' · 獨立隔離空間';
     const badgeN = me.attention?.totalItems || 0;
+    const ready = me.accessibleWorkers?.filter(w => w.ready).length || 0;
+    $('first-action').textContent = ready ? '交辦第一件事' : '連接自己的 Muse 或申請借用';
+    $('first-action').onclick = () => switchTab(ready ? 'dispatch' : 'access');
+    $('first-action').hidden = Boolean(ready && me.tasks?.length);
     for (const b of document.querySelectorAll('.inbox-badge')) {
       b.textContent = String(badgeN);
       b.classList.toggle('hidden', badgeN === 0);
     }
     $('kpi-attention').textContent = String(badgeN);
-    $('kpi-workers').textContent = (me.accessibleWorkers?.length || 0) + ' 台';
+    $('kpi-workers').textContent = ready + ' 位';
     $('kpi-tasks').textContent = String(me.tasks?.length || 0);
     $('kpi-audit').textContent = me.audit?.chainValid ? '完整' : '異常';
 
@@ -531,7 +536,7 @@ const js = `
       top.className = 'row-top';
       const t = document.createElement('div');
       t.className = 'row-title';
-      t.textContent = q.title + '（' + q.worker + ' 提問）';
+      t.textContent = q.title + '（' + (state.me.accessibleWorkers.find(w => w.id === q.worker)?.label || 'Muse') + ' 提問）';
       const p = document.createElement('span');
       p.className = 'pill warn'; p.textContent = '等你回覆';
       top.append(t, p);
@@ -539,6 +544,7 @@ const js = `
       body.textContent = q.question;
       const inp = document.createElement('input');
       inp.type = 'text'; inp.placeholder = '輸入你的回覆讓任務接續…';
+      inp.id = 'answer-' + q.taskId;
       const actions = document.createElement('div');
       actions.className = 'actions-row';
       for (const opt of q.options || []) {
@@ -570,7 +576,7 @@ const js = `
     track.textContent = '';
     const options = [
       { value: 'auto', label: '自動選擇（優先自有 Muse）' },
-      ...(state.me.accessibleWorkers || []).map(w => ({
+      ...(state.me.accessibleWorkers || []).filter(w => w.ready).map(w => ({
         value: w.id,
         label: w.label + '（' + (w.ownership === 'own' ? '自有' : '獲借') + '）',
       })),
@@ -586,10 +592,16 @@ const js = `
       lbl.append(r, sp);
       track.append(lbl);
     }
-    if (!track.querySelector('input[name="target"]:checked') && track.firstElementChild) {
-      track.firstElementChild.querySelector('input').checked = true;
+    if (!track.querySelector(':checked')) {
+      track.querySelector('input').required = true;
+      const msg = document.createElement('span');
+      msg.textContent = '原本指定的 Muse 目前無法接單，請重新選擇。';
+      track.append(msg);
     }
-    $('no-worker-hint').classList.toggle('hidden', (state.me.accessibleWorkers || []).length > 0);
+    const available = state.me.accessibleWorkers.some(w => w.ready);
+    $('no-worker-hint').classList.toggle('hidden', available);
+    $('dispatch-btn').disabled = !available;
+    $('find-muse').onclick = () => switchTab('access');
   }
 
   function renderTasks() {
@@ -614,12 +626,19 @@ const js = `
       title.textContent = t.title;
       const pill = document.createElement('span');
       pill.className = pillClass(t.status);
-      pill.textContent = statusLabel(t.status) + ' · ' + (cur?.worker || '-');
+      const worker = state.me.accessibleWorkers.find(w => w.id === cur?.worker);
+      pill.textContent = (cur?.stopState === 'stop_requested' ? '正在停止' : statusLabel(t.status)) + ' · ' + (worker?.label || 'Muse');
       top.append(title, pill);
       const meta = document.createElement('div');
       meta.className = 'row-meta num';
-      meta.textContent = t.taskId + (t.grantId ? ' · 跨成員借用執行' : ' · 自有工作者') + ' · ' + relTime(t.updatedAt);
+      meta.textContent = (t.grantId ? '借用的 Muse' : '我的 Muse') + ' · ' + relTime(t.updatedAt);
       item.append(top, meta);
+      if (t.pendingQuestion) {
+        const reply = document.createElement('button');
+        reply.textContent = '回覆問題 · ' + t.pendingQuestion.question;
+        reply.onclick = () => { switchTab('inbox'); $('answer-' + t.taskId)?.focus(); };
+        item.append(reply);
+      }
       if (cur?.summary) {
         const d = document.createElement('div');
         d.className = 'deliverable';
@@ -628,13 +647,13 @@ const js = `
       }
       const actions = document.createElement('div');
       actions.className = 'actions-row';
-      if (cur && ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(cur.status)) {
+      if (cur && cur.stopState !== 'stop_requested' && ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(cur.status)) {
         const stopBtn = document.createElement('button');
-        stopBtn.type = 'button'; stopBtn.className = 'danger-ghost sm'; stopBtn.textContent = '要求停止';
+        stopBtn.type = 'button'; stopBtn.className = 'danger-ghost sm'; stopBtn.textContent = cur.status === 'queued' ? '取消排隊' : '要求停止';
         stopBtn.addEventListener('click', async () => {
           try {
-            await api('/tasks/' + encodeURIComponent(t.taskId) + '/stop-request', 'POST', { attemptId: cur.attemptId });
-            showToast('已送出停止請求');
+            const result = await api('/tasks/' + encodeURIComponent(t.taskId) + '/stop-request', 'POST', { attemptId: cur.attemptId });
+            showToast(result.task.status === 'cancelled' ? '已取消排隊' : '已送出停止請求');
             await refresh();
           } catch (err) { pushAlert(err.message); }
         });
@@ -968,18 +987,28 @@ const js = `
     }
   }
 
-  async function refresh() {
+  let refreshSerial = 0;
+  const safeToRefresh = () => state.me && !document.hidden && ['tasks', 'inbox'].includes(state.tab) &&
+    !state.revisingTaskId && !document.activeElement?.matches('input,textarea,select') &&
+    !Array.from(document.querySelectorAll('#inbox-list input')).some(input => input.value) &&
+    !document.querySelector('#dispatch-form input[name="target"]:checked:not([value="auto"])');
+  async function refresh(background = false) {
+    const serial = ++refreshSerial;
     try {
-      const sess = await api('/session');
+      const sess = background ? { authenticated: true } : await api('/session');
+      if (serial !== refreshSerial) return;
       if (!sess.authenticated) {
         state.me = null;
         setLoggedInView(false);
         return;
       }
-      state.me = await api('/me');
+      const me = await api('/me');
+      if (serial !== refreshSerial || (background && !safeToRefresh())) return;
+      state.me = me;
       setLoggedInView(true);
       renderAll();
     } catch (err) {
+      if (serial !== refreshSerial) return;
       if (err.status === 401) {
         state.me = null;
         setLoggedInView(false);
@@ -1013,6 +1042,7 @@ const js = `
 
   $('logout-btn').addEventListener('click', async () => {
     try { await api('/logout', 'POST', {}); } catch {}
+    refreshSerial++;
     state.me = null;
     setLoggedInView(false);
     showToast('已安全登出');
@@ -1036,12 +1066,12 @@ const js = `
         live: true,
       });
       f.reset();
-      showToast('已派送 ' + res.task.taskId);
+      showToast('已排隊，等待 Muse 接單');
       await refresh();
       switchTab('tasks');
     } catch (err) {
       pushAlert('派單失敗：' + err.message);
-    } finally { btn.disabled = false; }
+    } finally { btn.disabled = !state.me?.accessibleWorkers.some(w => w.ready); }
   });
 
   $('note-form').addEventListener('submit', async ev => {
@@ -1101,6 +1131,7 @@ const js = `
     } catch (err) { pushAlert('送出失敗：' + err.message); }
   });
 
+  setInterval(() => { if (safeToRefresh()) refresh(true); }, 8000);
   refresh();
 `;
 
@@ -1184,10 +1215,11 @@ export const MEMBER_UI_HTML = `<!doctype html>
     <section id="panel-inbox" class="panel" role="tabpanel">
       <div class="stat-strip">
         <div class="stat-cell"><span class="stat-label">待處理</span><span id="kpi-attention" class="stat-val">0</span></div>
-        <div class="stat-cell"><span class="stat-label">可用工作者</span><span id="kpi-workers" class="stat-val">0 台</span></div>
+        <div class="stat-cell"><span class="stat-label">可接單的 Muse</span><span id="kpi-workers" class="stat-val">0 台</span></div>
         <div class="stat-cell"><span class="stat-label">我的任務</span><span id="kpi-tasks" class="stat-val">0</span></div>
         <div class="stat-cell"><span class="stat-label">稽核雜湊鏈</span><span id="kpi-audit" class="stat-val">完整</span></div>
       </div>
+      <button type="button" class="primary" id="first-action"></button>
       <div class="section">
         <div class="sec-head"><h2 class="sec-title">待決收件匣</h2><span class="sec-sub">例外查閱告知 · 雙向授權 · 任務提問</span></div>
         <div id="inbox-list" class="row-list"></div>
@@ -1198,7 +1230,7 @@ export const MEMBER_UI_HTML = `<!doctype html>
       <div class="section">
         <div class="sec-head"><h2 class="sec-title">派發任務</h2><span class="sec-sub">僅限自有與雙向核准借用之工作者</span></div>
         <div class="sec-body">
-          <div id="no-worker-hint" class="banner warn hidden"><span>目前尚無可用工作者。請先到「授權」頁新增自己的 Muse，或向朋友申請借用工作者。</span></div>
+          <div id="no-worker-hint" class="banner warn hidden"><span>還沒有能接單的 Muse。已連接的帳號需要通過背景測試，也可以借用朋友的 Muse。</span><button type="button" id="find-muse">連接或借用 Muse</button></div>
           <form id="dispatch-form" class="form-stack">
             <label class="field">任務標題<input type="text" name="title" placeholder="例如：整理這份主題重點" required maxlength="160"></label>
             <label class="field">任務指示<textarea name="prompt" placeholder="描述你想完成的目標與交付格式" required></textarea></label>

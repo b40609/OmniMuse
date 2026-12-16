@@ -203,7 +203,7 @@ const css = `
     border-top: 1px solid var(--border);
     padding: 6px 4px max(6px, env(safe-area-inset-bottom));
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 2px;
   }
   .mob-tab {
@@ -475,7 +475,7 @@ const css = `
     font-weight: 600;
     color: var(--ink-2);
   }
-  input[type="text"], input[type="number"], textarea {
+  input[type="text"], input[type="number"], input[type="email"], textarea {
     width: 100%;
     min-height: 44px;
     padding: 10px 12px;
@@ -488,7 +488,7 @@ const css = `
     font-size: 16px;
     line-height: 1.45;
   }
-  input[type="text"]:focus, input[type="number"]:focus, textarea:focus {
+  input[type="text"]:focus, input[type="number"]:focus, input[type="email"]:focus, textarea:focus {
     border-color: var(--accent);
     outline: none;
     box-shadow: 0 0 0 3px var(--accent-soft);
@@ -770,7 +770,52 @@ const css = `
     display: grid;
     gap: 10px;
   }
-  .hidden { display: none !important; }
+  .main, .panel, .section, .seg-opt, .goal-box { min-width: 0; overflow-wrap: anywhere; }
+  .hidden, [hidden] { display: none !important; }
+  .goal-box {
+    padding: clamp(16px, 3vw, 32px);
+    background: linear-gradient(135deg, var(--accent-soft), var(--surface) 76%);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    display: grid;
+    gap: 16px;
+  }
+  .goal-box h1 { font-size: clamp(23px, 4vw, 32px); line-height: 1.25; margin: 0; letter-spacing: -.04em; }
+  .goal-box .row-top { gap: 10px; }
+  .goal-box .identity { display: flex; gap: 9px; align-items: center; color: var(--accent-ink); font-weight: 700; }
+  .composer { display: grid; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow-sm); }
+  .composer:focus-within { border-color: var(--accent); }
+  #goal { background: transparent; border: none; border-radius: 15px; min-height: 100px; padding: 16px; line-height: 1.55; width: 100%; }
+  .compose-bar { display: flex; align-items: center; gap: 8px; padding: 8px; }
+  #mode { flex: 1; min-width: 0; position: relative; }
+  #mode summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; padding: 10px; min-height: 46px; border-radius: 10px; color: var(--accent-ink); font-weight: 650; }
+  #mode summary::-webkit-details-marker { display: none; }
+  #mode summary::after { content: '⌄'; }
+  #choices { display: grid; position: absolute; inset: calc(100% + 4px) auto auto 0; z-index: 3; max-height: 35vh; overflow: auto; width: min(270px, 74vw); padding: 5px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-sm); }
+  #choices button { text-align: left; border: none; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
+  #choices [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+  #quick-submit { flex: none; min-height: 46px; }
+  .hint { margin: 0; font-size: 14px; line-height: 1.65; color: var(--ink-2); }
+  .workspace-nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .workspace-nav button { justify-content: space-between; padding: 16px; }
+  .progress-link { display: flex; width: 100%; align-items: center; justify-content: space-between; text-align: left; gap: 8px; padding: 14px; background: none; border-radius: 0; border-width: 0 0 1px; white-space: normal; }
+  .progress-link span:first-child { overflow-wrap: anywhere; }
+  .progress-link .pill { flex: none; }
+  .muse-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 11px; background: var(--accent-soft); color: var(--accent-ink); margin-right: 8px; }
+  .skill-form { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+  .skill-form input { min-width: 0; flex: 1; }
+  .step-track { display: grid; overflow-wrap: anywhere; gap: 8px; border-left: 3px solid var(--accent); padding-left: 12px; }
+  .step-track blockquote { margin: 3px 0 8px; color: var(--ink-2); white-space: pre-wrap; }
+  #add-muse, #pair-wizard, #team-setup, #tasks article, #attention-list { scroll-margin-top: 140px; }
+  .goal-box .actions-row { gap: 8px; }
+  .seg-opt span { overflow-wrap: anywhere; white-space: normal; }
+  .panel > .back-link { justify-self: start; }
+  @media (max-width: 440px) {
+    .main { padding: 12px; }
+    .goal-box { gap: 12px; padding: 14px; }
+    .goal-box .actions-row button { flex-grow: 1; }
+    #quick-submit { padding-inline: 12px; }
+  }
 `;
 
 const js = `
@@ -851,15 +896,6 @@ const js = `
         return true;
       } catch {}
     }
-    const ta = $('pair-textarea');
-    if (ta) {
-      ta.focus();
-      ta.select();
-      ta.setSelectionRange(0, text.length);
-      try {
-        if (document.execCommand('copy')) return true;
-      } catch {}
-    }
     const tmp = document.createElement('textarea');
     tmp.value = text;
     tmp.setAttribute('readonly', '');
@@ -919,7 +955,8 @@ const js = `
 
   function pillClass(st) {
     if (['done', 'ready', 'available'].includes(st)) return 'pill ok';
-    if (['waiting_input', 'queued', 'dispatched', 'in_progress', 'connected', 'pairing', 'stop_requested'].includes(st)) return 'pill warn';
+    if (['dispatched', 'in_progress'].includes(st)) return 'pill accent';
+    if (['waiting_input', 'queued', 'connected', 'pairing', 'stop_requested'].includes(st)) return 'pill warn';
     if (['blocked', 'failed', 'exhausted', 'revoked', 'stop_unknown'].includes(st)) return 'pill err';
     return 'pill';
   }
@@ -927,8 +964,10 @@ const js = `
   // Tab switching
   function switchTab(name) {
     state.tab = name;
+    window.scrollTo(0, 0);
+    const tab = ['dispatch', 'routines', 'members'].includes(name) ? 'more' : name;
     for (const btn of document.querySelectorAll('[data-tab]')) {
-      btn.setAttribute('aria-selected', btn.dataset.tab === name ? 'true' : 'false');
+      btn.setAttribute('aria-selected', btn.dataset.tab === tab ? 'true' : 'false');
     }
     for (const p of document.querySelectorAll('.panel')) {
       p.hidden = p.id !== 'panel-' + name;
@@ -941,14 +980,14 @@ const js = `
   // Renderers
   function renderHeader(summary) {
     const paused = Boolean(summary?.paused?.active);
-    const bindings = summary?.nativeBindings || [];
+    const bindings = (summary?.nativeBindings || []).filter(b => b.ownerMemberId === 'owner' && ready(b));
     const awakeCount = bindings.filter(b => b.status === 'ready' && b.lastSignalAt && (Date.now() - Date.parse(b.lastSignalAt)) < 60000).length;
     const readyCount = bindings.filter(b => b.status === 'ready').length;
 
     $('status-dot').className = paused ? 'dot paused' : 'dot live';
     $('header-status-text').textContent = paused
       ? '派工已暫停'
-      : (readyCount > 0 ? '運作中 · ' + awakeCount + '/' + readyCount + ' 原生在線' : '運作中');
+      : (readyCount > 0 ? '已連接 ' + readyCount + ' 位 · ' + awakeCount + ' 位最近在線' : '尚未連接 Muse');
 
     const pauseBtn = $('toggle-pause');
     pauseBtn.textContent = paused ? '恢復派工' : '暫停派工';
@@ -978,7 +1017,7 @@ const js = `
     $('kpi-attention').textContent = String(summary?.attention?.totalItems || 0);
     $('kpi-active').textContent = String((summary?.counts?.queued || 0) + (summary?.counts?.dispatched || 0) + (summary?.counts?.in_progress || 0) + (summary?.counts?.waiting_input || 0));
     $('kpi-done').textContent = String(summary?.counts?.done || 0);
-    $('kpi-native').textContent = readyCount + ' 台';
+    $('kpi-native').textContent = readyCount + ' 位';
   }
 
   function renderInbox(summary) {
@@ -990,13 +1029,8 @@ const js = `
       const empty = document.createElement('div');
       empty.className = 'empty-state';
       const p = document.createElement('p');
-      p.textContent = '目前沒有卡住或等你拍板的事項。所有執行者皆處於正常待命或已完成狀態。';
-      const cta = document.createElement('button');
-      cta.type = 'button';
-      cta.className = 'primary';
-      cta.textContent = '前往建立新任務';
-      cta.addEventListener('click', () => switchTab('dispatch'));
-      empty.append(p, cta);
+      p.textContent = '目前沒有需要你回覆的事。';
+      empty.append(p);
       list.append(empty);
       return;
     }
@@ -1158,7 +1192,7 @@ const js = `
       const empty = document.createElement('div');
       empty.className = 'empty-state';
       const p = document.createElement('p');
-      p.textContent = state.taskFilter === 'all' ? '台帳目前尚無任務，去「派單」建立第一筆吧。' : '此分類目前沒有任務。';
+      p.textContent = state.taskFilter === 'all' ? '還沒有任務，從首頁說說你想完成什麼。' : '此分類目前沒有任務。';
       empty.append(p);
       list.append(empty);
       return;
@@ -1168,6 +1202,7 @@ const js = `
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId) || task.attempts[task.attempts.length - 1];
       const item = document.createElement('article');
       item.className = 'row-item';
+      item.id = 'job-' + task.taskId;
 
       const top = document.createElement('div');
       top.className = 'row-top';
@@ -1176,20 +1211,14 @@ const js = `
       title.textContent = task.title;
       const pill = document.createElement('span');
       pill.className = pillClass(task.status);
-      pill.textContent = statusLabel(task.status) + ' · ' + (cur?.worker || '-');
+      pill.textContent = statusLabel(task.status) + ' · ' + displayName(cur?.worker);
       top.append(title, pill);
 
       const meta = document.createElement('div');
       meta.className = 'row-meta num';
-      meta.textContent =
-        task.taskId +
-        ' · ' + task.kind +
-        ' · ' + task.priority +
-        (cur?.externalRef?.identifier ? ' · ' + cur.externalRef.identifier : '') +
-        (task.contextSlice?.sliceCount ? ' · 記憶切片 ' + task.contextSlice.sliceCount + ' 段' : '') +
-        ' · 更新於 ' + relTime(task.updatedAt);
-
+      meta.textContent = '更新於 ' + relTime(task.updatedAt) + (task.teamRoot ? ' · 分工項目' : '');
       item.append(top, meta);
+      showTeamSteps(item, task, cur);
 
       if (cur?.summary) {
         const deliv = document.createElement('div');
@@ -1204,11 +1233,23 @@ const js = `
       const sum = document.createElement('summary');
       sum.textContent = '嘗試紀錄（' + task.attempts.length + ' 次' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '') + '）· 信任來源：' + (task.sourceTrust || 'owner');
       details.append(sum);
+      if (!task.redacted && task.prompt) {
+        const original = document.createElement('div');
+        original.className = 'deliverable';
+        original.textContent = task.prompt;
+        details.append(original);
+      }
       for (const a of task.attempts) {
         const line = document.createElement('div');
         line.className = 'row-meta num';
         line.textContent = a.attemptId + ' → ' + a.worker + ' · ' + statusLabel(a.status) + ' · stop=' + a.stopState + (a.revisionFeedback ? ' · 修訂意見：' + a.revisionFeedback : '');
         details.append(line);
+        if (!task.redacted && (a.error || (a !== cur && a.summary))) {
+          const previous = document.createElement('div');
+          previous.className = 'deliverable';
+          previous.textContent = a.error || a.summary;
+          details.append(previous);
+        }
       }
       item.append(details);
 
@@ -1278,7 +1319,8 @@ const js = `
         }
       }
 
-      if (!task.redacted && cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
+      const parentOpen = !task.teamRoot || state.tasks.some(t => t.taskId === task.teamRoot && t.status === 'in_progress');
+      if (parentOpen && !task.redacted && cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
         const revRow = document.createElement('div');
         revRow.className = 'actions-row';
         const revToggleBtn = document.createElement('button');
@@ -1303,7 +1345,7 @@ const js = `
           rTargetGroup.className = 'seg-track';
           rTargetGroup.setAttribute('role', 'radiogroup');
           rTargetGroup.setAttribute('aria-label', '修訂指派對象');
-          for (const w of ['omi', 'muse-trial', 't3']) {
+          for (const w of task.team || task.teamRoot ? [cur.worker] : new Set([cur.worker, ...eligibleIds()])) {
             const lbl = document.createElement('label');
             lbl.className = 'seg-opt';
             const radio = document.createElement('input');
@@ -1313,7 +1355,7 @@ const js = `
             if (w === revTarget) radio.checked = true;
             radio.addEventListener('change', () => { if (radio.checked) revTarget = w; });
             const span = document.createElement('span');
-            span.textContent = w === cur.worker ? ('原執行者：' + w) : ('改派：' + w);
+            span.textContent = w === cur.worker ? ('原執行者：' + displayName(w)) : ('改派：' + displayName(w));
             lbl.append(radio, span);
             rTargetGroup.append(lbl);
           }
@@ -1399,12 +1441,13 @@ const js = `
           } catch (err) { pushAlert(err.message); }
         });
 
-        let selectedTarget = cur.worker === 'omi' ? 'muse-trial' : 'omi';
+        const alternatives = eligibleIds().filter(id => id !== cur.worker);
+        let selectedTarget = alternatives[0];
         const targetGroup = document.createElement('div');
         targetGroup.className = 'seg-track';
         targetGroup.setAttribute('role', 'radiogroup');
         targetGroup.setAttribute('aria-label', '交接目標');
-        for (const w of ['omi', 'muse-trial', 't3']) {
+        for (const w of alternatives) {
           const lbl = document.createElement('label');
           lbl.className = 'seg-opt';
           const radio = document.createElement('input');
@@ -1414,7 +1457,7 @@ const js = `
           if (w === selectedTarget) radio.checked = true;
           radio.addEventListener('change', () => { if (radio.checked) selectedTarget = w; });
           const span = document.createElement('span');
-          span.textContent = '目標：' + w;
+          span.textContent = displayName(w);
           lbl.append(radio, span);
           targetGroup.append(lbl);
         }
@@ -1433,7 +1476,8 @@ const js = `
           } catch (err) { pushAlert('交接守衛攔截：' + err.message); }
         });
 
-        actions.append(stopReqBtn, stopOkBtn, freezeBtn, targetGroup, handoffBtn);
+        actions.append(stopReqBtn, stopOkBtn, freezeBtn);
+        if (!task.team && !task.teamRoot && alternatives.length) actions.append(targetGroup, handoffBtn);
         item.append(actions);
       }
 
@@ -1452,8 +1496,10 @@ const js = `
     const isPaired = Boolean(live?.paired);
     const isReady = Boolean(live?.status === 'ready' && live?.backgroundReplyVerified);
 
-    $('pair-title').textContent = '配對進行中：' + state.activePair.workerLabel + '（gen ' + state.activePair.generation + '）';
-    $('pair-textarea').value = state.activePair.setupInstruction;
+    $('pair-title').textContent = state.activePair.workerLabel + (isReady ? ' 已連接' : ' · 等待連接');
+    $('try-muse').hidden = !isReady;
+    $('copy-pair-btn').hidden = $('pair-help').hidden = $('pair-textarea').hidden = isReady;
+    $('pair-textarea').value = isReady ? '' : state.activePair.setupInstruction;
 
     const s1 = $('step-1'), s2 = $('step-2'), s3 = $('step-3');
     s1.className = isPaired ? 'step-chip done' : 'step-chip active';
@@ -1487,11 +1533,8 @@ const js = `
     const list = $('workers-list');
     list.textContent = '';
     const bindings = summary?.nativeBindings || [];
-    const order = [
-      { id: 'muse-trial', doorbell: 'omnimuse-mochi@muse.ai', supportsNative: true },
-      { id: 'omi', doorbell: 'ibd@muse.ai', supportsNative: true },
-      { id: 't3', doorbell: null, supportsNative: false },
-    ];
+    const order = Object.values(summary.workers).filter(w => w.ownerMemberId === 'owner')
+      .map(w => ({ id: w.id, doorbell: active(w.id)?.doorbellEmail || null, supportsNative: w.channel !== 't3' }));
 
     for (const cfg of order) {
       const w = summary.workers[cfg.id];
@@ -1508,19 +1551,23 @@ const js = `
       nameWrap.className = 'row-title';
       const dot = document.createElement('span');
       dot.className = activeBinding?.status === 'ready' ? (awake ? 'dot live' : 'dot warn') : 'dot';
-      nameWrap.append(dot, document.createTextNode(' ' + w.label + '（' + w.id + '）'));
+      const icon = document.createElement('span');
+      icon.className = 'muse-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = cfg.id === 'omi' ? 'O' : cfg.id === 't3' ? 'T3' : Array.from(w.label)[0];
+      nameWrap.append(icon, document.createTextNode(w.label + ' '), dot);
 
       const pills = document.createElement('div');
       pills.className = 'actions-row';
       if (activeBinding) {
         const bPill = document.createElement('span');
         bPill.className = pillClass(activeBinding.status);
-        bPill.textContent = '原生 gen ' + activeBinding.generation + ' · ' + (awake ? '在線' : statusLabel(activeBinding.status));
+        bPill.textContent = ready(activeBinding) ? (awake ? '最近在線' : '已連接') : statusLabel(activeBinding.status);
         pills.append(bPill);
       } else if (cfg.supportsNative) {
         const bPill = document.createElement('span');
         bPill.className = 'pill';
-        bPill.textContent = '原生未綁定';
+        bPill.textContent = '尚未連接';
         pills.append(bPill);
       }
       const qPill = document.createElement('span');
@@ -1531,13 +1578,8 @@ const js = `
 
       const meta = document.createElement('div');
       meta.className = 'row-meta num';
-      const parts = ['今日已派 ' + w.dailyUsed + ' / ' + w.selfBudget.dailyTaskCap, '進行中 ' + w.activeAttempts];
-      if (activeBinding) {
-        parts.push('上次心跳：' + relTime(activeBinding.lastSignalAt));
-        if (activeBinding.doorbellEmail) parts.push('門鈴：' + activeBinding.doorbellEmail);
-      } else {
-        parts.push('通道：' + w.channel);
-      }
+      const parts = [w.specialty, '今日已派 ' + w.dailyUsed + ' / ' + w.selfBudget.dailyTaskCap, '進行中 ' + w.activeAttempts].filter(Boolean);
+      if (activeBinding?.lastSignalAt) parts.push('最近回應 ' + relTime(activeBinding.lastSignalAt));
       meta.textContent = parts.join(' · ');
 
       const row = document.createElement('div');
@@ -1547,15 +1589,21 @@ const js = `
         const pairBtn = document.createElement('button');
         pairBtn.type = 'button';
         pairBtn.className = activeBinding ? 'sm' : 'primary sm';
-        pairBtn.textContent = activeBinding ? '重新配對原生連線' : '產生原生配對指令';
-        pairBtn.addEventListener('click', () => startPairing(cfg.id, w.label, cfg.doorbell));
+        pairBtn.id = 'pair-' + cfg.id;
+        pairBtn.textContent = activeBinding ? '重新連接' : '連接';
+        pairBtn.addEventListener('click', async () => {
+          if (activeBinding && !confirm('重新連接會讓 ' + w.label + ' 的舊連線失效，確定繼續？')) return;
+          pairBtn.disabled = true;
+          try { await startPairing(cfg.id, w.label, cfg.doorbell); }
+          finally { pairBtn.disabled = false; }
+        });
         row.append(pairBtn);
 
         if (activeBinding) {
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
           revBtn.className = 'danger-ghost sm';
-          revBtn.textContent = '撤權（410）';
+          revBtn.textContent = '中斷連接';
           revBtn.addEventListener('click', () => {
             state.confirmingRevokeId = activeBinding.bindingId;
             renderWorkers(state.summary);
@@ -1591,7 +1639,40 @@ const js = `
         row.append(qb);
       }
 
-      item.append(top, meta, row);
+      const settings = document.createElement('details');
+      settings.className = 'tech';
+      const label = document.createElement('summary');
+      const canHelp = cfg.supportsNative && !w.primary;
+      label.textContent = canHelp ? '專長、連線與借用設定' : '連線、借用與額度設定';
+      settings.append(label);
+      if (canHelp) {
+        const form = document.createElement('form');
+        form.className = 'skill-form';
+        const skill = document.createElement('input');
+        skill.type = 'text';
+        skill.maxLength = 80;
+        skill.value = w.specialty || '';
+        skill.placeholder = '擅長什麼？例如比價、查證';
+        skill.setAttribute('aria-label', w.label + ' 的專長');
+        const save = document.createElement('button');
+        save.textContent = '儲存專長';
+        form.onsubmit = async ev => {
+          ev.preventDefault();
+          save.disabled = true;
+          try {
+            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { specialty: skill.value });
+            await refresh();
+            showToast('已更新，Omi 下次分工時會看到');
+          } catch (err) { pushAlert(err.message); }
+          finally { save.disabled = false; }
+        };
+        form.append(skill, save);
+        settings.append(form);
+      }
+      settings.append(row);
+      item.append(top, meta);
+      if (cfg.supportsNative && !ready(activeBinding)) item.append(row.firstElementChild);
+      item.append(settings);
 
       if (activeBinding && state.confirmingRevokeId === activeBinding.bindingId) {
         const pop = document.createElement('div');
@@ -1773,11 +1854,15 @@ const js = `
     }
   }
 
-  async function startPairing(workerId, workerLabel, doorbellEmail) {
+  async function startPairing(workerId, workerLabel, doorbellEmail, specialty) {
     try {
-      const res = await api('/native/pair', 'POST', { workerId, workerLabel, doorbellEmail });
+      const res = await api(workerId ? '/native/pair' : '/native/add', 'POST', { workerId, workerLabel, doorbellEmail, specialty });
+      if (!workerId) {
+        $('add-muse').hidden = true;
+        $('add-muse').reset();
+      }
       state.activePair = {
-        workerId,
+        workerId: res.binding.workerId,
         workerLabel,
         bindingId: res.binding.bindingId,
         generation: res.binding.generation,
@@ -1793,7 +1878,8 @@ const js = `
       clearInterval(state.countdownTimer);
       state.pairPollTimer = setInterval(() => refresh(), 3000);
       state.countdownTimer = setInterval(updateCountdown, 1000);
-      showToast('已產生配對指令');
+      go('pair-wizard');
+      showToast('請將指令貼給 ' + workerLabel);
       await refresh();
     } catch (err) {
       pushAlert('產生配對指令失敗：' + err.message);
@@ -2123,7 +2209,262 @@ const js = `
     chainEl.textContent = md.audit?.chainValid ? ('雜湊鏈完整（' + (md.audit.totalEntries || 0) + ' 筆）') : '雜湊鏈檢核異常！';
   }
 
+  const ready = b => b?.status === 'ready' && b.backgroundReplyVerified;
+  const active = id => state.summary?.nativeBindings.find(b => b.workerId === id && b.status !== 'revoked');
+  const displayName = id => state.summary?.workers[id]?.label || id || '尚未指派';
+  const eligibleIds = () => (state.summary?.accessibleWorkerIds || []).filter(id => {
+    const w = state.summary.workers[id];
+    return w?.enabled && w.grantActive && !w.revoked && w.providerQuota.status !== 'exhausted' &&
+      w.dailyUsed < w.selfBudget.dailyTaskCap && (id === 't3' || ready(active(id)));
+  });
+  const teamOnline = () => ready(active('omi')) && active('omi').teamEnabled && active('omi').teamConnected;
+  const go = id => $(id).scrollIntoView({ block: 'start' });
+  for (const button of document.querySelectorAll('[data-go]')) {
+    button.addEventListener('click', () => switchTab(button.dataset.go));
+  }
+  for (const tab of ['dispatch', 'routines', 'members']) {
+    const back = document.createElement('button');
+    back.className = 'sm back-link';
+    back.textContent = '‹ 更多功能';
+    back.onclick = () => switchTab('more');
+    $('panel-' + tab).prepend(back);
+  }
+
+  function renderGoal() {
+    const mode = state.mode || 'smart';
+    const direct = mode.startsWith('to:');
+    $('mode-name').textContent = direct ? '指定 ' + displayName(mode.slice(3)) : mode === 'project' ? '拆解與驗證' : 'Omi 智慧分工';
+    for (const btn of $('choices').children) btn.setAttribute('aria-pressed', String(btn.value === mode));
+    const target = mode.slice(3);
+    const connected = teamOnline();
+    const ids = eligibleIds();
+    const helpers = ids.filter(id => id !== 't3' && id !== 'omi' && state.summary.workers[id].ownerMemberId === 'owner');
+    const needsHelp = mode === 'project' && !helpers.length;
+    const allowed = direct ? ids.includes(target) : connected && ids.includes('omi') && !needsHelp;
+    $('primary-status').textContent = connected ? 'Omi · 已能帶隊' : 'Omi · 尚未設定分工';
+    $('setup-link').hidden = !!connected || direct;
+    $('copy-goal').hidden = !!direct;
+    $('quick-submit').disabled = !allowed || state.summary?.paused?.active || !!state.sending;
+    $('goal-help').textContent = direct
+      ? (allowed ? '只交給 ' + displayName(target) + '，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
+      : !connected ? '先設定 Omi，或從上方選單直接指定已連接的 Muse。'
+      : !ids.includes('omi') ? 'Omi 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
+      : needsHelp ? '請先新增或連接另一位能接單的 Muse，再開始拆解與驗證。'
+      : mode === 'project' && helpers.length === 1 ? '目前只有一位助手，兩份答案將由同一位 Muse 核對。'
+      : mode === 'project' ? 'Omi 會拆成 2 到 5 項工作，讓前兩份交件核對同一題。有分歧就先查證。'
+      : 'Omi 自己處理或找合適的 Muse 幫忙。也可以直接在 Omi 的私人對話裡說。';
+  }
+
+  function renderWorkspace() {
+    const b = active('omi');
+    const linked = teamOnline();
+    $('team-help').textContent = linked
+      ? '已連接。在 Omi 的私人對話裡說「幫我比較兩份報價，請另一位找出漏算的成本，再給我結論」。'
+      : !ready(b) ? '連接你的 Omi，完成背景測試，再啟用分工。'
+      : b.teamEnabled ? '把協作指令貼到 Omi 私人對話。收到 Omi 回報可用名單後，這裡會自動更新。'
+      : '允許 Omi 把工作交給你自己的 Muse，查看交件並要求補做。啟用後只需貼一次指令。';
+    $('enable-team').hidden = !!linked;
+    $('enable-team').textContent = !ready(b) ? (b ? '繼續連接 Omi' : '連接 Omi') : b.teamEnabled ? '顯示協作指令' : '啟用智慧分工';
+    $('disable-team').hidden = !b?.teamEnabled;
+    if (linked || !b?.teamEnabled || $('setup-text').dataset.binding !== b.bindingId) {
+      $('setup-text').hidden = true;
+      $('team-instruction').value = '';
+    }
+    const ids = eligibleIds();
+    const options = [['smart', 'Omi 智慧分工'], ['project', '拆解與驗證']];
+    for (const id of ids) {
+      if (id !== 't3' && state.summary.workers[id].ownerMemberId === 'owner') options.push(['to:' + id, '指定 ' + displayName(id)]);
+    }
+    $('choices').replaceChildren(...options.map(([value, label]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.value = value;
+      btn.textContent = label;
+      btn.onclick = () => {
+        state.mode = value;
+        $('mode').open = false;
+        renderGoal();
+        $('mode-name').focus();
+      };
+      return btn;
+    }));
+    renderGoal();
+    for (const name of ['target', 'requestedTarget']) {
+      const auto = document.querySelector('input[name="' + name + '"][value="auto"]');
+      const group = auto.closest('.seg-track');
+      const selected = group.querySelector(':checked')?.value || 'auto';
+      group.replaceChildren(auto.parentElement);
+      for (const id of ids) {
+        const label = document.createElement('label');
+        label.className = 'seg-opt';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = name;
+        radio.value = id;
+        radio.checked = id === selected;
+        const span = document.createElement('span');
+        span.textContent = displayName(id);
+        label.append(radio, span);
+        group.append(label);
+      }
+      if (selected !== 'auto' && !ids.includes(selected)) {
+        auto.checked = false;
+        auto.required = true;
+      }
+    }
+    const list = $('recent-tasks');
+    list.replaceChildren();
+    const mine = state.tasks.filter(t => !t.redacted && t.ownerMemberId === 'owner' && !t.teamRoot && t.status !== 'cancelled');
+    const finished = t => Number(t.status === 'done');
+    mine.sort((a, b) => finished(a) - finished(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    $('recent-section').hidden = !mine.length;
+    for (const t of mine.slice(0, 5)) {
+      const btn = document.createElement('button');
+      btn.className = 'progress-link';
+      const title = document.createElement('span');
+      title.textContent = t.title;
+      const pill = document.createElement('span');
+      pill.className = pillClass(t.status);
+      pill.textContent = statusLabel(t.status);
+      btn.append(title, pill);
+      btn.onclick = () => {
+        document.querySelector('[data-filter="all"]').click();
+        switchTab('tasks');
+        go('job-' + t.taskId);
+      };
+      list.append(btn);
+    }
+  }
+
+  function showTeamSteps(item, task, cur) {
+    if (task.redacted) return;
+    if (task.pendingQuestion) {
+      const answer = document.createElement('button');
+      answer.textContent = '回覆問題 · ' + task.pendingQuestion.question;
+      answer.onclick = () => { switchTab('inbox'); go('attention-list'); };
+      item.append(answer);
+    }
+    if (!task.team) return;
+    const track = document.createElement('div');
+    track.className = 'step-track hint';
+    const steps = task.team.steps;
+    const check = task.team.comparison;
+    if (check) {
+      const section = document.createElement('div');
+      const flag = document.createElement('span');
+      const labels = { pending: '等待核對', conflict: '核對結果不一致', match: '兩份答案一致', unknown: '仍有資料待查' };
+      flag.className = 'pill ' + (check.status === 'match' ? 'ok' : check.status === 'conflict' ? 'err' : 'warn');
+      flag.textContent = labels[check.status];
+      const issue = document.createElement('div');
+      issue.textContent = check.question + ' · ' + check.values.map(v => v || '待交件').join(' ／ ') +
+        (check.distinctWorkers ? '' : '（由同一位 Muse 核對）');
+      section.append(flag, issue);
+      track.append(section);
+    }
+    if (!steps?.length) track.textContent = steps ? 'Omi 自己處理' : '等待 Omi 安排分工';
+    for (const step of steps || []) {
+      const child = state.tasks.find(t => t.taskId === step.taskId);
+      const line = document.createElement('div');
+      line.textContent = displayName(step.workerId) + ' · ' + statusLabel(child?.status || 'unknown') + ' — ' + step.criterion;
+      track.append(line);
+      const evidence = cur?.review?.find(e => e.attemptId === child?.currentAttemptId);
+      if (evidence) {
+        const quote = document.createElement('blockquote');
+        quote.textContent = '「' + evidence.quote + '」';
+        track.append(quote);
+      }
+    }
+    item.append(track);
+  }
+
+  function showAdd() {
+    switchTab('workers');
+    $('add-muse').hidden = false;
+    $('new-name').focus();
+    go('add-muse');
+  }
+  $('home-add').onclick = $('new-muse').onclick = showAdd;
+  $('cancel-add').onclick = () => { $('add-muse').hidden = true; };
+  $('add-muse').onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = $('create-muse');
+    btn.disabled = true;
+    try {
+      await startPairing(null, $('new-name').value.trim(), $('new-email').value.trim(), $('new-skill').value.trim());
+    } finally { btn.disabled = false; }
+  };
+  $('setup-link').onclick = () => { switchTab('workers'); go('team-setup'); };
+  async function setTeam(enabled) {
+    const b = active('omi');
+    if (!ready(b)) {
+      if (b && state.activePair?.bindingId === b.bindingId) return go('pair-wizard');
+      return $('pair-omi').click();
+    }
+    try {
+      const result = await api('/native/team', 'POST', { bindingId: b.bindingId, enabled });
+      $('team-instruction').value = result.instruction || '';
+      $('setup-text').dataset.binding = b.bindingId;
+      $('setup-text').hidden = !enabled;
+      await refresh();
+      go('team-setup');
+    } catch (err) { pushAlert(err.message); }
+  }
+  $('enable-team').onclick = () => setTeam(true);
+  $('disable-team').onclick = () => {
+    if (confirm('停用後，進行中的分工將無法彙整。確定停用？')) setTeam(false);
+  };
+  $('copy-team').onclick = async () => {
+    if (await copyText($('team-instruction').value)) showToast('已複製，請貼給 Omi');
+    else { $('team-instruction').select(); showToast('請複製選取的指令'); }
+  };
+  $('try-muse').onclick = () => {
+    const id = state.activePair.workerId;
+    $('close-pair-btn').click();
+    switchTab('inbox');
+    state.mode = 'to:' + id;
+    if (!$('goal').value.trim()) $('goal').value = '簡短自我介紹，告訴我最適合交給你的三種工作。';
+    renderGoal();
+    $('goal').focus();
+  };
+  document.addEventListener('click', e => { if (!$('mode').contains(e.target)) $('mode').open = false; });
+  $('mode').addEventListener('keydown', e => {
+    if (e.key === 'Escape') { $('mode').open = false; $('mode-name').focus(); }
+  });
+  $('sample').onclick = () => {
+    if ($('goal').value.trim() && !confirm('換成範例會取代目前的草稿，確定更換？')) return;
+    $('goal').value = '幫我比較兩個報價。甲每月 500 元，乙每年 5,200 元但有 900 元設定費。請分別算第一年和兩年總價，找出哪種情況會改變推薦。';
+    $('goal').focus();
+  };
+  $('copy-goal').onclick = async () => {
+    const text = $('goal').value.trim();
+    if (!text) { $('goal').focus(); showToast('先寫下目標，或試填例子'); return; }
+    const request = (state.mode === 'project' ? '請拆成多項工作交叉驗證，附上依據後給我結論。' : '請幫我安排這件事。') + text;
+    if (await copyText(request)) showToast('已複製，貼到 Omi 私人對話即可');
+    else { $('goal').select(); showToast('請複製選取的目標'); }
+  };
+  $('quick-form').onsubmit = async ev => {
+    ev.preventDefault();
+    const prompt = $('goal').value.trim();
+    if (!prompt || $('quick-submit').disabled) return;
+    const mode = state.mode || 'smart';
+    const route = mode.startsWith('to:') ? { requestedTarget: mode.slice(3), kind: 'background' } : { teamMode: mode };
+    state.sending = true;
+    renderGoal();
+    try {
+      const res = await api('/tasks', 'POST', { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
+      if ($('goal').value.trim() === prompt) $('goal').value = '';
+      await refresh();
+      document.querySelector('[data-filter="all"]').click();
+      switchTab('tasks');
+      $('job-' + res.task.taskId)?.scrollIntoView({ block: 'start' });
+      showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
+    } catch (err) { pushAlert(err.message); }
+    finally { state.sending = false; renderGoal(); }
+  };
+
+  let refreshSerial = 0;
   async function refresh() {
+    const serial = ++refreshSerial;
     try {
       const [summary, tasksData, routinesData, membersData, eventsData] = await Promise.all([
         api('/status'),
@@ -2132,6 +2473,7 @@ const js = `
         api('/members'),
         api('/events?limit=20'),
       ]);
+      if (serial !== refreshSerial) return;
       state.summary = summary;
       state.tasks = tasksData.tasks || [];
       state.routines = routinesData.routines || [];
@@ -2143,6 +2485,7 @@ const js = `
       renderRoutines();
       renderMembers();
       renderWorkers(summary);
+      renderWorkspace();
       renderEvents(state.events);
     } catch (err) {
       pushAlert('無法載入台帳：' + err.message);
@@ -2165,6 +2508,7 @@ const js = `
         }
       }, 2500);
     } else {
+      $('pair-textarea').select();
       pushAlert('系統不允許自動寫入剪貼簿，已為你全選下方文字框，長按複製即可。', true);
     }
   });
@@ -2192,6 +2536,7 @@ const js = `
         await api('/resume', 'POST', {});
         showToast('已恢復派工');
       } else {
+        if (!confirm('這會暫停所有人的新任務與接單，確定暫停？')) return;
         await api('/pause', 'POST', { reason: 'operator-emergency-pause' });
         showToast('已暫停全部派工');
       }
@@ -2237,7 +2582,7 @@ const js = `
       kind: f.elements.kind.value,
       requestedTarget: f.elements.target.value,
       priority: f.elements.priority.value,
-      live: f.elements.live.checked,
+      live: true, requireReady: true,
     };
   }
 
@@ -2275,7 +2620,7 @@ const js = `
       const res = await api('/tasks', 'POST', formPayload());
       $('task-form').reset();
       $('route-preview').classList.add('hidden');
-      showToast('已建立 ' + res.task.taskId + ' → ' + res.attempt.worker);
+      showToast('已送出，等待 ' + displayName(res.attempt.worker) + ' 回報');
       await refresh();
       switchTab('tasks');
     } catch (err) {
@@ -2399,6 +2744,14 @@ const js = `
   }
 
   refresh();
+  setInterval(() => {
+    if (document.hidden || state.pairPollTimer || state.sending ||
+        !['inbox', 'workers', 'tasks'].includes(state.tab) || state.confirmingRevokeId ||
+        state.revisingTaskId || state.inspectingTaskId || document.querySelector('.panel:not([hidden]) details[open]') ||
+        document.activeElement?.matches('input, textarea, select') ||
+        document.querySelector('#attention-list textarea:not(:placeholder-shown)')) return;
+    refresh();
+  }, 8000);
 `;
 
 const hash = value => "'sha256-" + createHash('sha256').update(value).digest('base64') + "'";
@@ -2437,7 +2790,6 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
       </div>
     </div>
     <div class="header-tools">
-      <button id="toggle-pause" type="button" class="danger-ghost sm">暫停派工</button>
       <button id="refresh-btn" type="button" class="icon-btn sm" aria-label="重新整理" title="重新整理">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
       </button>
@@ -2447,12 +2799,10 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     </div>
   </div>
   <nav class="desk-tabs" role="tablist" aria-label="控制台分頁">
-    <button class="desk-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">待決 <span class="badge inbox-badge hidden">0</span></button>
-    <button class="desk-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">派單</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">首頁 <span class="badge inbox-badge hidden">0</span></button>
+    <button class="desk-tab" type="button" role="tab" data-tab="workers" aria-selected="false">我的 Muse</button>
     <button class="desk-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">任務</button>
-    <button class="desk-tab" type="button" role="tab" data-tab="routines" aria-selected="false">例行排程</button>
-    <button class="desk-tab" type="button" role="tab" data-tab="members" aria-selected="false">成員與授權</button>
-    <button class="desk-tab" type="button" role="tab" data-tab="workers" aria-selected="false">連線與執行者</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="more" aria-selected="false">更多</button>
   </nav>
 </header>
 
@@ -2468,19 +2818,76 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
       </div>
     </div>
 
+    <form class="goal-box" id="quick-form">
+      <div class="row-top">
+        <div class="identity">
+          <svg width="32" height="32" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+            <circle cx="20" cy="20" r="20" fill="currentColor"/>
+            <g stroke="var(--surface)" stroke-width="2.2" transform="rotate(-36 20 20)">
+              <ellipse cx="20" cy="20" rx="14" ry="6"/><ellipse cx="20" cy="20" rx="6" ry="14"/>
+            </g>
+          </svg>
+          <span id="primary-status">Omi</span>
+        </div>
+        <button type="button" class="sm" id="home-add">＋ 新增 Muse</button>
+      </div>
+      <h1><label for="goal">今天想完成什麼？</label></h1>
+      <div class="composer">
+        <textarea id="goal" rows="3" maxlength="4000" required placeholder="例如，幫我比較兩個方案，找出各自最大的風險，最後推薦一個。"></textarea>
+        <div class="compose-bar">
+          <details id="mode">
+            <summary id="mode-name" aria-describedby="goal-help">Omi 智慧分工</summary>
+            <div id="choices" role="group" aria-label="交給誰"></div>
+          </details>
+          <button class="primary" type="submit" id="quick-submit" disabled>交辦</button>
+        </div>
+      </div>
+      <p class="hint" id="goal-help" aria-live="polite"></p>
+      <div class="actions-row">
+        <button type="button" id="setup-link" class="primary sm">設定 Omi</button>
+        <button type="button" id="sample" class="sm">試填一個例子</button>
+        <button type="button" id="copy-goal" class="sm">複製給 Omi</button>
+      </div>
+    </form>
     <div class="stat-strip" aria-label="核心指標">
       <div class="stat-cell"><span class="stat-label">待你拍板</span><span id="kpi-attention" class="stat-val">0</span></div>
       <div class="stat-cell"><span class="stat-label">進行中任務</span><span id="kpi-active" class="stat-val">0</span></div>
       <div class="stat-cell"><span class="stat-label">已完成</span><span id="kpi-done" class="stat-val">0</span></div>
-      <div class="stat-cell"><span class="stat-label">原生就緒</span><span id="kpi-native" class="stat-val">0 台</span></div>
+      <div class="stat-cell"><span class="stat-label">已連接</span><span id="kpi-native" class="stat-val">0 台</span></div>
     </div>
 
     <div class="section">
       <div class="sec-head">
-        <h2 class="sec-title">待決收件匣</h2>
-        <span class="sec-sub">提問、停止確認與限流歸併</span>
+        <h2 class="sec-title">需要你回覆</h2>
       </div>
       <div id="attention-list" class="row-list"></div>
+    </div>
+    <div class="section" id="recent-section" hidden>
+      <div class="sec-head"><h2 class="sec-title">我的進度</h2><button type="button" class="sm" data-go="tasks">全部任務</button></div>
+      <div id="recent-tasks"></div>
+    </div>
+  </section>
+  <section id="panel-more" class="panel" role="tabpanel" hidden>
+    <div class="section">
+      <div class="sec-head"><h2 class="sec-title">更多功能</h2></div>
+      <div class="sec-body">
+        <div class="workspace-nav">
+          <button type="button" data-go="dispatch" id="open-dispatch">進階交辦 <span>›</span></button>
+          <button type="button" data-go="routines" id="open-routines">例行排程 <span>›</span></button>
+          <button type="button" data-go="members" id="open-members">朋友與授權 <span>›</span></button>
+        </div>
+        <div class="row-top"><span>所有人的新任務</span>
+          <button id="toggle-pause" type="button" class="danger-ghost sm">暫停派工</button>
+        </div>
+      </div>
+    </div>
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">最近稽核事件</h2>
+      </div>
+      <div class="sec-body">
+        <div id="events-list"></div>
+      </div>
     </div>
   </section>
 
@@ -2488,8 +2895,8 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
   <section id="panel-dispatch" class="panel" role="tabpanel" hidden>
     <div class="section">
       <div class="sec-head">
-        <h2 class="sec-title">建立並自動分派任務</h2>
-        <span class="sec-sub">程式走 T3、背景優先麻糬、個人留給 Omi</span>
+        <h2 class="sec-title">進階交辦</h2>
+        <span class="sec-sub">自訂路徑、優先順序與執行者</span>
       </div>
       <div class="sec-body">
         <form id="task-form" class="form-stack">
@@ -2520,9 +2927,6 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
             <legend>目標執行者</legend>
             <div class="seg-track">
               <label class="seg-opt"><input type="radio" name="target" value="auto" checked><span>自動分流</span></label>
-              <label class="seg-opt"><input type="radio" name="target" value="muse-trial"><span>非主力麻糬</span></label>
-              <label class="seg-opt"><input type="radio" name="target" value="omi"><span>主力 Omi</span></label>
-              <label class="seg-opt"><input type="radio" name="target" value="t3"><span>PC T3</span></label>
             </div>
           </fieldset>
           <fieldset class="seg">
@@ -2534,10 +2938,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
               <label class="seg-opt"><input type="radio" name="priority" value="low"><span>low</span></label>
             </div>
           </fieldset>
-          <label class="check-row">
-            <input type="checkbox" name="live">
-            <span>立即真實派送（若目標已綁定原生 Muse 則直連並自動按門鈴）</span>
-          </label>
+          <p class="hint">送出後會立即排隊。若選本機 T3，請先填專案路徑。</p>
           <div class="actions-row">
             <button id="preview-btn" type="button">試算分派與切片</button>
             <button id="submit-btn" type="submit" class="primary">建立並分派</button>
@@ -2616,9 +3017,6 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
             <legend>目標執行者</legend>
             <div class="seg-track">
               <label class="seg-opt"><input type="radio" name="requestedTarget" value="auto" checked><span>自動分流</span></label>
-              <label class="seg-opt"><input type="radio" name="requestedTarget" value="omi"><span>主力 Omi</span></label>
-              <label class="seg-opt"><input type="radio" name="requestedTarget" value="muse-trial"><span>非主力麻糬</span></label>
-              <label class="seg-opt"><input type="radio" name="requestedTarget" value="t3"><span>PC T3</span></label>
             </div>
           </fieldset>
           <fieldset class="seg">
@@ -2731,11 +3129,20 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
   <!-- TAB 6: WORKERS & NATIVE PAIRING -->
   <section id="panel-workers" class="panel" role="tabpanel" hidden>
     <div class="section">
-      <div class="sec-head">
-        <h2 class="sec-title">執行者與 OmniMuse Native 原生連線</h2>
-        <span class="sec-sub">一鍵複製配對 · 3 步驟即時追蹤 · 410 秒拆鉤</span>
-      </div>
-
+      <div class="sec-head"><h2 class="sec-title">我的 Muse</h2><button type="button" id="new-muse" class="primary sm">＋ 新增 Muse</button></div>
+      <form id="add-muse" class="sec-body" hidden>
+        <label class="field">怎麼稱呼這位 Muse？
+          <input type="text" id="new-name" maxlength="40" required placeholder="例如，小禾">
+        </label>
+        <label class="field">擅長什麼？（選填，給 Omi 分工參考）
+          <input type="text" id="new-skill" maxlength="80" placeholder="例如，查價格、核對資料來源">
+        </label>
+        <label class="field">喚醒信箱（選填）
+          <input id="new-email" type="email" placeholder="這個帳號的 @muse.ai 信箱">
+        </label>
+        <p class="hint">下一步會產生專屬連接指令，貼到該帳號的私人對話即可。預設只供你使用。</p>
+        <div class="actions-row"><button class="primary" type="submit" id="create-muse">取得連接指令</button><button type="button" id="cancel-add">取消</button></div>
+      </form>
       <div id="pair-wizard" class="pair-box hidden">
         <div class="row-top">
           <strong id="pair-title">配對引導</strong>
@@ -2746,56 +3153,48 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
           <div id="step-2" class="step-chip">2. 點 Connect</div>
           <div id="step-3" class="step-chip">3. 背景就緒</div>
         </div>
-        <button id="copy-pair-btn" type="button" class="primary full">一鍵複製配對指令</button>
+        <p id="pair-help" class="hint">把指令貼到新帳號的私人對話，點 Connect 授權。等待背景測試完成後，回來試派第一件事。</p>
+        <button id="copy-pair-btn" type="button" class="primary full">複製連接指令</button>
+        <button id="try-muse" type="button" class="primary full" hidden>試派第一件事</button>
         <textarea id="pair-textarea" class="copy-area" readonly aria-label="原生配對指令"></textarea>
         <div class="actions-row">
           <button id="close-pair-btn" type="button" class="sm">收起配對面板</button>
         </div>
       </div>
-
+      <div id="team-setup" class="sec-body">
+        <strong>讓 Omi 在對話裡帶隊</strong>
+        <p class="hint" id="team-help"></p>
+        <div class="actions-row">
+          <button id="enable-team" type="button" class="primary sm">啟用智慧分工</button>
+          <button id="disable-team" type="button" class="sm" hidden>停用分工</button>
+        </div>
+        <div id="setup-text" hidden>
+          <textarea class="copy-area" id="team-instruction" aria-label="Omi 協作指令" readonly></textarea>
+          <button id="copy-team" type="button" class="primary full">複製指令，貼給 Omi</button>
+        </div>
+      </div>
       <div id="workers-list" class="row-list"></div>
-    </div>
-
-    <div class="section">
-      <div class="sec-head">
-        <h2 class="sec-title">最近稽核事件</h2>
-      </div>
-      <div class="sec-body">
-        <div id="events-list"></div>
-      </div>
-    </div>
-
-    <div class="legacy-foot">
-      <span>OmniMuse Native 純原生模式（零 Paperclip · 零 WSL · 內建 OAuth2 PKCE 與門鈴喚醒）</span>
     </div>
   </section>
 </main>
 
 <nav class="mob-nav" role="tablist" aria-label="行動導覽">
   <button class="mob-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
-    <span>待決</span>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3Z"/></svg>
+    <span>首頁</span>
     <span class="badge inbox-badge hidden">0</span>
   </button>
-  <button class="mob-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-    <span>派單</span>
+  <button class="mob-tab" type="button" role="tab" data-tab="workers" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    <span>我的 Muse</span>
   </button>
   <button class="mob-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
     <span>任務</span>
   </button>
-  <button class="mob-tab" type="button" role="tab" data-tab="routines" aria-selected="false">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
-    <span>例行</span>
-  </button>
-  <button class="mob-tab" type="button" role="tab" data-tab="members" aria-selected="false">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-    <span>成員</span>
-  </button>
-  <button class="mob-tab" type="button" role="tab" data-tab="workers" aria-selected="false">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a4 4 0 0 0-8 0v2"/></svg>
-    <span>連線</span>
+  <button class="mob-tab" type="button" role="tab" data-tab="more" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/></svg>
+    <span>更多</span>
   </button>
 </nav>
 

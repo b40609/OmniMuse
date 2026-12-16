@@ -4,6 +4,7 @@
 // and transparent break-glass inspection notices & consent.
 
 import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
+import { isReady } from './native/team.mjs';
 import { sliceMemory } from './memory.mjs';
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { renderMemberPortalPage } from './member-ui.mjs';
@@ -213,7 +214,11 @@ export function createMemberHandler({
           const isOwn = (w.ownerMemberId || OWNER_MEMBER_ID) === memberId;
           const grant = grantsByWorker[id] || null;
           const activeBinding = isOwn ? (bindingsByWorker.get(id) || null) : null;
+          const ready = isReady(isOwn ? activeBinding : nativeStore.getActiveBindingForWorker(id), w.ownerMemberId) &&
+            decideRoute({ actorMemberId: memberId, requestedTarget: id, allowedWorkerIds, grantsByWorker,
+              sourceTrust: 'member', kind: 'background', t3Allowed: false }, ledgerState).allowed;
           return {
+            ready,
             id: w.id,
             label: w.label,
             ownership: isOwn ? 'own' : 'lent',
@@ -277,7 +282,7 @@ export function createMemberHandler({
             ...taskInbox,
             pendingGrantApprovals,
             pendingInspections,
-            totalItems: taskInbox.totalItems + pendingGrantApprovals.length + pendingInspections.length,
+            totalItems: taskInbox.questions.length + pendingGrantApprovals.length + pendingInspections.length,
           },
           tasks,
           notes,
@@ -300,6 +305,8 @@ export function createMemberHandler({
         if (body.requestedTarget === 't3') {
           throw new PolicyError('t3-permission-denied', 'Friends are not permitted to dispatch tasks to owner T3');
         }
+        const candidates = body.live === false ? allowedWorkerIds : allowedWorkerIds.filter(id =>
+          isReady(nativeStore.getActiveBindingForWorker(id), ledgerState.workers[id]?.ownerMemberId));
         const memberSources = memberStore.getMemberMemorySources(memberId);
         const contextSlice = sliceMemory({
           project: '*',
@@ -324,7 +331,7 @@ export function createMemberHandler({
           {
             contextSlice,
             actorMemberId: memberId,
-            allowedWorkerIds,
+            allowedWorkerIds: candidates,
             grantsByWorker,
           },
         );
@@ -339,7 +346,7 @@ export function createMemberHandler({
             }
           }
         }
-        sendJson(res, 201, { ok: true, doorbell, ...submitted });
+        sendJson(res, 201, { ok: true, doorbell: doorbell ? { sent: Boolean(doorbell.sent) } : null, ...submitted });
         return true;
       }
 
@@ -380,7 +387,11 @@ export function createMemberHandler({
         }
         if (action === 'stop-request') {
           const attemptId = body.attemptId || existing.currentAttemptId;
+          if (attemptId !== existing.currentAttemptId) throw new PolicyError('attempt-not-found', '請重新整理任務');
           const stopped = ledger.requestStop(taskId, attemptId, body.reason || 'member-stop-request');
+          if (stopped.attempt.stopState === 'stop_requested') {
+            native.maybeRingDoorbell(stopped.attempt.worker, taskId).catch(() => {});
+          }
           sendJson(res, 200, { ok: true, ...stopped });
           return true;
         }

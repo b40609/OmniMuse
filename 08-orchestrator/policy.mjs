@@ -99,6 +99,7 @@ export function normalizeWorkerProfile(id, raw = {}) {
     return {
       id: base.id,
       label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 60) : base.label,
+      specialty: String(raw.specialty || '').trim().slice(0, 80),
       channel: base.channel,
       ownerMemberId: OWNER_MEMBER_ID,
       builtin: true,
@@ -140,6 +141,7 @@ export function normalizeWorkerProfile(id, raw = {}) {
   return {
     id,
     label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 60) : id,
+    specialty: String(raw.specialty || '').trim().slice(0, 80),
     channel: 'native',
     ownerMemberId,
     builtin: false,

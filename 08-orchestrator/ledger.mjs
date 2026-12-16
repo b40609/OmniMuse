@@ -190,6 +190,7 @@ export class OrchestratorLedger {
     label,
     ownerMemberId = OWNER_MEMBER_ID,
     lendable = true,
+    specialty = '',
     dailyTaskCap = 40,
   } = {}, nowMs = Date.now()) {
     const cleanId = String(id || '').trim().toLowerCase();
@@ -206,6 +207,7 @@ export class OrchestratorLedger {
     const profile = normalizeWorkerProfile(cleanId, {
       label: String(label || cleanId).trim().slice(0, 60),
       ownerMemberId,
+      specialty,
       lendable: Boolean(lendable),
       selfBudget: { dailyTaskCap: Number.isInteger(dailyTaskCap) ? dailyTaskCap : 40 },
     });
@@ -231,7 +233,7 @@ export class OrchestratorLedger {
       };
     }
     const counts = {
-      total: state.tasks.length, queued: 0, dispatched: 0, in_progress: 0,
+      total: 0, queued: 0, dispatched: 0, in_progress: 0,
       waiting_input: 0, blocked: 0, done: 0, failed: 0, cancelled: 0,
     };
     const memberTaskCounts = {};
@@ -239,6 +241,8 @@ export class OrchestratorLedger {
     for (const t of state.tasks) {
       const mId = t.ownerMemberId || OWNER_MEMBER_ID;
       memberTaskCounts[mId] = (memberTaskCounts[mId] || 0) + 1;
+      if (mId !== OWNER_MEMBER_ID) continue;
+      counts.total++;
       if (counts[t.status] !== undefined) counts[t.status]++;
       const cur = t.attempts.find(a => a.attemptId === t.currentAttemptId);
       if (cur && cur.stopState === 'stop_requested' && mId === OWNER_MEMBER_ID) pendingStopConfirm++;
@@ -357,7 +361,7 @@ export class OrchestratorLedger {
   setWorkerQuota(
     workerId,
     quotaStatus,
-    { reason = null, enabled, grantActive, revoked, dailyTaskCap, lendable, label } = {},
+    { reason = null, enabled, grantActive, revoked, dailyTaskCap, lendable, label, specialty } = {},
     nowMs = Date.now(),
   ) {
     const state = this.load();
@@ -386,6 +390,7 @@ export class OrchestratorLedger {
     if (typeof label === 'string' && label.trim()) {
       w.label = label.trim().slice(0, 60);
     }
+    if (typeof specialty === 'string') w.specialty = specialty.trim().slice(0, 80);
     if (Number.isInteger(dailyTaskCap) && dailyTaskCap >= 0) w.selfBudget.dailyTaskCap = dailyTaskCap;
     this.save(state);
     this.appendEvent('worker-updated', {
@@ -402,6 +407,18 @@ export class OrchestratorLedger {
     return w;
   }
 
+  // Stage related submissions against one snapshot. No child can be claimed
+  // before the full plan has passed routing, budgets and ownership checks.
+  submitBatch(build) {
+    const state = this.load();
+    const events = [];
+    const submit = (input, options) => this.submitTask(input, { ...options, batch: { state, events } });
+    const result = build(state, submit);
+    this.save(state);
+    for (const args of events) this.appendEvent(...args);
+    return result;
+  }
+
   submitTask(
     input = {},
     {
@@ -410,6 +427,8 @@ export class OrchestratorLedger {
       actorMemberId = null,
       allowedWorkerIds = null,
       grantsByWorker = null,
+      batch = null,
+      team = null,
     } = {},
   ) {
     const title = String(input.title || '').trim();
@@ -427,7 +446,7 @@ export class OrchestratorLedger {
       throw new PolicyError('invalid-source-trust', `Invalid sourceTrust: ${sourceTrust}`);
     }
 
-    const state = this.load();
+    const state = batch?.state ?? this.load();
     const parentTaskId = input.parentTaskId ? String(input.parentTaskId).trim() : null;
     if (parentTaskId) {
       const parent = state.tasks.find(t => t.taskId === parentTaskId);
@@ -490,6 +509,7 @@ export class OrchestratorLedger {
     const task = {
       taskId,
       parentTaskId,
+      ...(team ? { team } : {}),
       routineId: input.routineId ? String(input.routineId).trim().slice(0, 80) : null,
       ownerMemberId: effectiveOwner,
       executorMemberId,
@@ -516,8 +536,8 @@ export class OrchestratorLedger {
       updatedAt: createdAt,
     };
     state.tasks.push(task);
-    this.save(state);
-    this.appendEvent('task-submitted', {
+    if (!batch) this.save(state);
+    const submittedEvent = {
       taskId,
       attemptId,
       ownerMemberId: effectiveOwner,
@@ -529,7 +549,9 @@ export class OrchestratorLedger {
       fallbackFrom: decision.fallbackFrom,
       delegationDepth: task.delegationDepth,
       sliceCount: contextSlice?.sliceCount ?? 0,
-    }, nowMs);
+    };
+    if (batch) batch.events.push(['task-submitted', submittedEvent, nowMs]);
+    else this.appendEvent('task-submitted', submittedEvent, nowMs);
     return { task, attempt, decision, deduplicated: false };
   }
 
@@ -593,6 +615,7 @@ export class OrchestratorLedger {
       attempt.status = patch.status;
     }
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
+    if (patch.review) attempt.review = patch.review;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, 4000) : null;
     if (patch.error !== undefined) attempt.error = patch.error ? String(patch.error).slice(0, 1000) : null;
     if (typeof patch.uncertainExternalAction === 'boolean') {
@@ -638,6 +661,15 @@ export class OrchestratorLedger {
     }
     attempt.stopState = 'stop_requested';
     attempt.stopReason = String(reason || 'operator-stop-request').slice(0, 200);
+    if (attempt.status === 'queued' && task.currentAttemptId === attemptId && task.ownerMemberId && task.ownerMemberId !== OWNER_MEMBER_ID) {
+      task.status = attempt.status = 'cancelled';
+      task.pendingQuestion = null;
+      attempt.stopState = 'stop_confirmed';
+      task.updatedAt = attempt.updatedAt = nowIso(nowMs);
+      this.save(state);
+      this.appendEvent('queued-task-cancelled', { taskId, attemptId, ownerMemberId: task.ownerMemberId }, nowMs);
+      return { task, attempt };
+    }
     attempt.stopNonce = attempt.stopNonce || randomUUID();
     attempt.updatedAt = nowIso(nowMs);
     if (task.currentAttemptId === attemptId) task.updatedAt = nowIso(nowMs);
@@ -869,6 +901,7 @@ export class OrchestratorLedger {
     }
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    if (task.team || task.teamRoot) throw new PolicyError('handoff-refused', '團隊任務請交由 Omi 協調修訂');
     const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
     if (actorMemberId && actorMemberId !== taskOwner) {
       throw new PolicyError('task-forbidden', 'Only the task owner can hand off this task');
@@ -984,7 +1017,13 @@ export class OrchestratorLedger {
       );
     }
 
+    if (task.teamRoot && !state.tasks.some(t => t.taskId === task.teamRoot && t.status === 'in_progress')) {
+      throw new PolicyError('revision-refused', '請先重新開啟主任務，再修訂分工結果');
+    }
     const targetWorkerId = target ? String(target).trim() : currentAttempt.worker;
+    if ((task.team || task.teamRoot) && targetWorkerId !== currentAttempt.worker) {
+      throw new PolicyError('revision-refused', '團隊任務請交給原 Muse 修訂');
+    }
     const targetWorker = state.workers[targetWorkerId];
     if (!targetWorker) {
       throw new PolicyError('unknown-worker', `Unknown target worker: ${targetWorkerId}`);

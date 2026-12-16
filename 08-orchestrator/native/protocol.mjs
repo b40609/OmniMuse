@@ -12,6 +12,7 @@ import {
 } from './doorbell.mjs';
 import { NATIVE_BASE_PATH, OAuthError, createNativeOAuth } from './oauth.mjs';
 import { canonicalJson, sha256Hex } from './store.mjs';
+import { checkValue, coordinator, planTeam, followUp, reviewTeam, teamInbox } from './team.mjs';
 
 const MAX_OAUTH_BODY = 16 * 1024;
 const MAX_API_BODY = 256 * 1024;
@@ -64,9 +65,17 @@ function computeSignalReference({ binding, tasks, memberStore = null, nowMs = Da
     tokens.push(`challenge:${binding.challenge.nonce}`);
   }
   for (const task of tasks) {
+    if (task.teamRoot && coordinator(binding) && binding.teamConnected && ['done', 'blocked', 'cancelled', 'waiting_input'].includes(task.status)) {
+      const parent = tasks.find(t => t.taskId === task.teamRoot);
+      if (parent?.status === 'in_progress' && parent.team?.bindingId === binding.bindingId) {
+        tokens.push(`review:${task.currentAttemptId}:${task.status}:${task.pendingQuestion?.requestId || ''}`);
+      }
+    }
     if (task.status === 'done' || task.status === 'cancelled') continue;
     const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
     if (!cur || cur.worker !== binding.workerId) continue;
+    if (task.team && cur.stopState !== 'stop_requested' &&
+        (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
     } else if (cur.status === 'queued') {
@@ -160,11 +169,13 @@ export function createNativeMuseProtocol({
       // Collect terminal delegated child results initiated by this worker for active parent tasks
       if (task.initiatedByWorkerId === binding.workerId && ['done', 'blocked', 'failed', 'cancelled'].includes(task.status)) {
         const parent = task.parentTaskId ? ledgerState.tasks.find(p => p.taskId === task.parentTaskId) : null;
-        if (parent && !['done', 'cancelled'].includes(parent.status)) {
+        if (parent && !['done', 'cancelled'].includes(parent.status) &&
+            (!parent.team || (coordinator(binding) && binding.teamConnected && parent.team.bindingId === binding.bindingId))) {
           const childCur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
           delegatedResults.push({
             parentTaskId: task.parentTaskId,
             childTaskId: task.taskId,
+            childAttemptId: childCur?.attemptId,
             targetWorker: childCur?.worker || null,
             status: task.status,
             summary: childCur?.summary || null,
@@ -177,6 +188,7 @@ export function createNativeMuseProtocol({
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
       if (!cur || cur.worker !== binding.workerId) continue;
 
+      if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId) && cur.stopState !== 'stop_requested') continue;
       if (cur.stopState === 'stop_requested') {
         stopRequests.push({
           taskId: task.taskId,
@@ -233,6 +245,7 @@ export function createNativeMuseProtocol({
       queuedTasks: queuedTasks.slice(0, 1), // Single concurrency per wake turn
       resumedTasks,
       delegatedResults,
+      ...(coordinator(binding) && binding.teamConnected && !paused ? { team: teamInbox(ledgerState, binding, store, nowMs) } : {}),
     };
   }
 
@@ -305,6 +318,23 @@ export function createNativeMuseProtocol({
       return { status: 409, payload: { ok: false, error: 'background-readiness-not-verified' } };
     }
 
+    if (command.startsWith('team.')) {
+      if (!coordinator(binding)) return { status: 403, payload: { error: 'coordinator-disabled' } };
+      if (command === 'team.connect') {
+        store.mutate(s => { s.bindings[auth.bindingId].teamConnected = true; });
+        return saveAndReturn(200, { ok: true, command });
+      }
+      if (!binding.teamConnected) return { status: 409, payload: { error: 'connect-first' } };
+      const context = { ledger, store, binding, body, commandKey, nowMs };
+      let result;
+      if (command === 'team.start' || command === 'team.plan') result = planTeam(context);
+      else if (command === 'team.revise' || command === 'team.answer') result = followUp(context);
+      else return { status: 400, payload: { error: 'unknown-team-command' } };
+      const receipt = saveAndReturn(200, { ok: true, command, ...result });
+      for (const job of result.steps || [result]) maybeRingDoorbell(job.workerId, job.taskId).catch(() => {});
+      return receipt;
+    }
+
     const taskId = String(body.taskId || '');
     const attemptId = String(body.attemptId || '');
     const task = ledger.getTask(taskId);
@@ -315,6 +345,16 @@ export function createNativeMuseProtocol({
     }
     if (task.currentAttemptId !== attemptId && command !== 'worker.quiescent') {
       return { status: 409, payload: { ok: false, error: 'attempt-fenced-by-newer-attempt' } };
+    }
+
+    if ((task.team || task.teamRoot) && command !== 'worker.quiescent') {
+      if (task.team && (!coordinator(binding) || !binding.teamConnected || binding.bindingId !== task.team.bindingId)) {
+        return { status: 403, payload: { error: 'coordinator-disabled' } };
+      }
+      if (command === 'agent.delegate' || attempt.stopState !== 'none' ||
+          (command !== 'task.claim' && attempt.status !== 'in_progress')) {
+        return { status: 409, payload: { error: 'team-attempt-inactive-or-out-of-scope' } };
+      }
     }
 
     if (command === 'task.claim') {
@@ -337,6 +377,7 @@ export function createNativeMuseProtocol({
         attemptId,
         status: updated.attempt.status,
         promptBody: buildTaskPromptBody(updated.task, updated.attempt),
+        ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
       });
     }
 
@@ -346,6 +387,7 @@ export function createNativeMuseProtocol({
         question: body.question,
         options: body.options || [],
       }, nowMs);
+      if (task.teamRoot) maybeRingDoorbell('omi', task.teamRoot).catch(() => {});
       return saveAndReturn(200, { ok: true, command, taskId, attemptId, status: 'waiting_input', question: asked.question });
     }
 
@@ -362,6 +404,18 @@ export function createNativeMuseProtocol({
         return { status: 409, payload: { ok: false, error: 'pending-question-must-be-answered-first' } };
       }
       const disposition = body.disposition === 'blocked' ? 'blocked' : 'done';
+      let review;
+      if ((task.team || task.teamRoot) && disposition === 'done') {
+        if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 4000) {
+          return { status: 409, payload: { error: 'summary-required-1-to-4000' } };
+        }
+        const missing = task.requiredFields?.filter(field => !body.summary.includes(field));
+        if (missing?.length) return { status: 409, payload: { error: 'missing-required-fields', missing } };
+        if (task.check && !checkValue(body.summary)) {
+          return { status: 409, payload: { error: 'check-value-required', message: '最後一行請寫「核對值：答案」，最多 100 字' } };
+        }
+        if (task.team) review = reviewTeam(ledger.load(), binding, body);
+      }
       // Mark any answered questions as consumed on completion
       const state = ledger.load();
       const tRef = state.tasks.find(t => t.taskId === taskId);
@@ -374,9 +428,11 @@ export function createNativeMuseProtocol({
       }
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
         status: disposition === 'done' ? 'done' : 'failed',
+        review,
         summary: body.summary ? String(body.summary).slice(0, 4000) : null,
         error: disposition === 'blocked' ? String(body.error || 'worker-blocked').slice(0, 400) : null,
       }, nowMs);
+      if (task.teamRoot) maybeRingDoorbell('omi', task.teamRoot).catch(() => {});
       return saveAndReturn(200, {
         ok: true,
         command,

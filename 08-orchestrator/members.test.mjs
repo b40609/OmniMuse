@@ -106,6 +106,126 @@ async function completeNativePairing({ publicPort, publicHost, publicOrigin, set
   return { accessToken, clientId };
 }
 
+test('Omi chat and web share a plan, enforce evidence, wake for corrections and isolate owner accounts', async t => {
+  const dir = makeTempDir('omnimuse-team-');
+  const publicHost = 'muse.example.test';
+  const publicOrigin = 'https://' + publicHost;
+  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0 });
+  t.after(async () => { await srv.close(); rmSync(dir, { recursive: true, force: true }); });
+  const owner = (path, body) => reqJson(srv.privatePort, body ? 'POST' : 'GET', '/operator/api/' + path, { body });
+  let seq = 0;
+  async function pair(body) {
+    const res = await owner(body.workerId ? 'native/pair' : 'native/add', body);
+    assert.equal(res.status, 201);
+    const { setupInstruction, binding } = res.json;
+    const { bindingId, workerId } = binding;
+    const auth = await completeNativePairing({ publicPort: srv.publicPort, publicHost, publicOrigin, setupInstruction, bindingId });
+    const post = (path, payload) => reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/' + path, {
+      host: publicHost, headers: { authorization: 'Bearer ' + auth.accessToken }, body: { bindingId, ...payload },
+    });
+    return { bindingId, workerId, poll: async () => (await post('poll', {})).json,
+      cmd: (command, payload = {}, commandKey = 'k' + ++seq) => post('commands', { command, commandKey, ...payload }) };
+  }
+  assert.equal((await owner('tasks', { title: '試派', prompt: '測試', teamMode: 'smart' })).status, 409);
+  const omi = await pair({ workerId: 'omi' });
+  const a = await pair({ workerLabel: '松子', specialty: '比較價格' });
+  const b = await pair({ workerLabel: '阿福' });
+  const unready = await owner('native/add', { workerLabel: '未連線' });
+  assert.equal((await owner('status')).json.workers[a.workerId].lendable, false);
+  assert.equal((await omi.cmd('team.connect')).status, 403);
+  assert.equal((await owner('native/team', { bindingId: omi.bindingId, enabled: true })).status, 200);
+  assert.equal((await owner('workers/omi/quota', { lendable: true })).status, 409);
+  assert.equal((await a.cmd('team.connect')).status, 403);
+  assert.equal((await omi.cmd('team.connect')).status, 200);
+  assert.match((await omi.poll()).team.workflow, /team\.plan/);
+  const roster = (await omi.poll()).team.roster;
+  assert.equal(roster.length, 2);
+  assert.equal(roster.find(w => w.id === a.workerId).specialty, '比較價格');
+  const plan = { mode: 'project', goal: '比較兩個訂閱方案', check: '基本版月費，單位元，只填整數', steps: [
+    { workerId: a.workerId, prompt: '查價格', criterion: '月費與來源', mustInclude: ['來源'] },
+    { prompt: '找出最大限制', criterion: '方案限制' },
+  ] };
+  for (const workerId of ['t3', 'omi', unready.json.binding.workerId]) {
+    const bad = structuredClone(plan);
+    bad.steps[1].workerId = workerId;
+    assert.equal((await omi.cmd('team.start', bad)).status, 409);
+    assert.equal((await owner('status')).json.counts.total, 0);
+  }
+  const start = await omi.cmd('team.start', plan, 'same');
+  assert.equal(start.status, 200);
+  assert.equal((await omi.cmd('team.start', plan, 'same')).json.replayed, true);
+  assert.equal((await owner('status')).json.counts.total, 3);
+  const { taskId, attemptId, steps } = start.json;
+  assert.deepEqual(steps.map(s => s.workerId), [a.workerId, b.workerId]);
+  const root = { taskId, attemptId };
+  const claim = async worker => {
+    const poll = await worker.poll();
+    const job = poll.queuedTasks[0];
+    const ids = { taskId: job.taskId, attemptId: job.attemptId };
+    assert.equal((await worker.cmd('task.claim', ids)).status, 200);
+    return ids;
+  };
+  const x = await claim(a);
+  const y = await claim(b);
+  assert.equal((await omi.cmd('task.complete', { ...root, summary: '已完成' })).json.error, 'unfinished-step');
+  assert.deepEqual((await a.cmd('task.complete', { ...x, summary: '月費 500 元' })).json.missing, ['來源']);
+  assert.equal((await a.cmd('task.complete', { ...x, summary: '月費 500 元，來源待查' })).json.error, 'check-value-required');
+  assert.equal((await a.cmd('task.complete', { ...x, summary: '月費 500 元，來源待查\n核對值：500' })).status, 200);
+  const signal = await reqJson(srv.publicPort, 'GET', '/api/omnimuse/v1/signal', {
+    host: publicHost, headers: { 'x-omnimuse-binding': omi.bindingId },
+  });
+  assert.ok(signal.json.signal?.reference);
+  assert.equal((await b.cmd('task.ask', { ...y, requestId: 'which-plan', question: '選哪一個？' })).status, 200);
+  assert.equal((await omi.poll()).team.jobs[0].steps[1].question.question, '選哪一個？');
+  assert.equal((await omi.cmd('team.answer', { ...root, childTaskId: y.taskId, childAttemptId: y.attemptId,
+    requestId: 'which-plan', answer: '基本版' })).status, 200);
+  assert.equal((await b.poll()).resumedTasks[0].answeredQuestions[0].answer, '基本版');
+  assert.equal((await b.cmd('task.complete', { ...y, summary: '僅限一人使用\n核對值：520' })).status, 200);
+  assert.equal((await omi.poll()).delegatedResults.length, 2);
+  const conflict = (await omi.poll()).team.jobs[0].comparison;
+  assert.equal(conflict.status, 'conflict');
+  assert.deepEqual(conflict.values, ['500', '520']);
+  assert.equal(conflict.distinctWorkers, true);
+  assert.equal((await owner('tasks')).json.tasks.find(t => t.taskId === taskId).team.comparison.status, 'conflict');
+  assert.equal((await omi.cmd('task.complete', { ...root, summary: '已完成' })).json.error, 'cross-check-failed');
+  const revise = { ...root, childTaskId: x.taskId, childAttemptId: x.attemptId, feedback: '補上價目表來源' };
+  assert.equal((await omi.cmd('team.revise', revise)).status, 200);
+  assert.equal((await omi.cmd('team.revise', revise)).status, 409);
+  const x2 = await claim(a);
+  assert.equal((await a.cmd('task.complete', { ...x2, summary: '月費 520 元，來源為官網價目表\n核對值：520' })).status, 200);
+  assert.equal((await omi.poll()).team.jobs[0].comparison.status, 'match');
+  const evidence = [{ attemptId: x.attemptId, quote: '月費 500 元' }, { attemptId: y.attemptId, quote: '僅限一人使用' }];
+  const finish = () => omi.cmd('task.complete', { ...root, evidence, summary: '基本版限一人，月費 520 元。' });
+  assert.equal((await finish()).json.error, 'evidence-missing');
+  evidence[0].attemptId = x2.attemptId;
+  assert.equal((await finish()).json.error, 'evidence-missing');
+  evidence[0].quote = '月費 520 元';
+  assert.equal((await finish()).status, 200);
+  assert.equal((await omi.poll()).team.recent[0].taskId, taskId);
+  assert.equal((await owner('tasks/' + x.taskId + '/revise', { feedback: '改價' })).status, 409);
+  const web = await owner('tasks', { title: '整理', prompt: '整理會議記錄', teamMode: 'smart' });
+  assert.equal(web.status, 201);
+  assert.equal(web.json.task.contextSlice, null);
+  const webIds = await claim(omi);
+  assert.equal((await omi.cmd('task.complete', { ...webIds, summary: '已完成' })).json.error, 'plan-required');
+  assert.equal((await omi.cmd('team.plan', { ...webIds, steps: [] })).status, 200);
+  assert.equal((await omi.cmd('task.complete', { ...webIds, summary: '已完成' })).status, 200);
+  const project = await owner('tasks', { title: '核對', prompt: plan.goal, teamMode: 'project' });
+  assert.equal(project.status, 201);
+  const projectIds = await claim(omi);
+  assert.equal((await omi.cmd('team.plan', { ...projectIds, steps: plan.steps })).json.error, 'invalid-team-input');
+  assert.equal((await omi.cmd('team.plan', { ...projectIds, check: plan.check, steps: plan.steps })).status, 200);
+  const first = await claim(a);
+  const second = await claim(b);
+  await a.cmd('task.complete', { ...first, summary: '來源不明\n核對值：待查' });
+  await b.cmd('task.complete', { ...second, summary: '無法得知\n核對值：待查' });
+  assert.equal((await omi.poll()).team.jobs.find(j => j.taskId === projectIds.taskId).comparison.status, 'unknown');
+  assert.equal((await omi.cmd('task.complete', { ...projectIds, summary: '已完成' })).json.error, 'cross-check-failed');
+  assert.equal((await omi.cmd('task.complete', { ...projectIds, disposition: 'blocked', summary: '兩份資料都找不到月費。' })).json.status, 'blocked');
+  await owner('native/team', { bindingId: omi.bindingId, enabled: false });
+  assert.equal((await omi.cmd('team.start', plan)).status, 403);
+});
+
 test('P2 invites, HttpOnly sessions, CSRF Origin check, brute-force rate limit, and isolation', async () => {
   const dir = makeTempDir('omnimuse-p2-iso-');
   const publicOrigin = 'https://muse.omnikit.dpdns.org';
@@ -551,6 +671,16 @@ test('P2 friend custom Muse OAuth2 PKCE pairing and agent-to-agent delegation pe
       publicPort: srv.publicPort, publicHost, publicOrigin,
       setupInstruction: pairB.json.setupInstruction, bindingId: pairB.json.binding.bindingId,
     });
+
+    const queued = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '取消測試', prompt: '不應接單', requestedTarget: aliceWorkerId },
+    });
+    const cancel = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks/' + queued.json.task.taskId + '/stop-request', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie }, body: { attemptId: queued.json.attempt.attemptId },
+    });
+    assert.equal(cancel.json.task.status, 'cancelled');
+    assert.equal(cancel.json.attempt.stopState, 'stop_confirmed');
 
     // Alice submits a task to her own Muse and claims it
     const taskRes = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {

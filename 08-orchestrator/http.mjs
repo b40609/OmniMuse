@@ -2,6 +2,8 @@
 // Mounted exclusively behind Tailscale owner identity & Origin checks in proxy.mjs.
 // Also instantiates and exposes the isolated public Member Portal handler (/app, /api/member/v1/*).
 
+import { randomUUID } from 'node:crypto';
+import { comparison, coordinatorInstructions, isReady, teamRequest } from './native/team.mjs';
 import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
@@ -56,7 +58,7 @@ function errorStatus(err) {
   if (err.code === 'rate-limited') return 429;
   if (['task-not-found', 'attempt-not-found', 'routine-not-found', 'member-not-found', 'invite-not-found', 'grant-not-found', 'inspection-not-found', 'unknown-worker', 'unknown-target'].includes(err.code)) return 404;
   if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner'].includes(err.code)) return 403;
-  if (['handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists'].includes(err.code)) return 409;
+  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists'].includes(err.code)) return 409;
   return 400;
 }
 
@@ -184,6 +186,7 @@ export function createOrchestratorHandler({
       if (req.method === 'GET' && sub === '/status') {
         const summary = ledger.getSummary();
         summary.nativeBindings = nativeStore.listBindings();
+        summary.accessibleWorkerIds = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, summary.workers).allowedWorkerIds;
         const rList = routines.list();
         summary.routinesCount = rList.length;
         summary.enabledRoutinesCount = rList.filter(r => r.enabled).length;
@@ -468,17 +471,53 @@ export function createOrchestratorHandler({
         return true;
       }
 
-      if (req.method === 'POST' && sub === '/native/pair') {
+      if (req.method === 'POST' && sub === '/native/team') {
         const body = await readJsonBody(req);
-        const workerId = String(body.workerId || '').trim();
-        const workerLabel = String(body.workerLabel || workerId).trim();
+        const primary = nativeStore.getActiveBindingForWorker('omi');
+        if (!isReady(primary, OWNER_MEMBER_ID) || body.bindingId !== primary.bindingId) {
+          throw new PolicyError('primary-not-ready', '請先連接 Omi 並等待背景測試成功');
+        }
+        const enabled = body.enabled === true;
+        if (enabled && (ledger.load().workers.omi.lendable || memberStore.listGrants().some(g =>
+          g.workerId === 'omi' && (g.effectiveActive || g.status.startsWith('proposed_'))))) {
+          throw new PolicyError('primary-shared', '請先關閉 Omi 的出借設定，並撤回尚有效的借用或申請');
+        }
+        nativeStore.mutate(s => {
+          const b = s.bindings[primary.bindingId];
+          b.teamEnabled = enabled;
+          if (!enabled) b.teamConnected = false;
+        });
+        ledger.appendEvent('team-permission', { bindingId: primary.bindingId, enabled });
+        sendJson(res, 200, { ok: true, instruction: enabled ? coordinatorInstructions(primary.bindingId) : null });
+        return true;
+      }
+
+      if (req.method === 'POST' && (sub === '/native/pair' || sub === '/native/add')) {
+        const body = await readJsonBody(req);
+        const add = sub === '/native/add';
+        const workerId = add ? 'muse-' + randomUUID() : String(body.workerId || '').trim();
         const doorbellEmail = body.doorbellEmail ? String(body.doorbellEmail).trim() : null;
+        if (doorbellEmail && !/^[a-z0-9._%+-]+@muse\.ai$/i.test(doorbellEmail)) {
+          throw new PolicyError('invalid-email', '請填寫 @muse.ai 信箱，或留白');
+        }
+        const state = ledger.load();
+        const label = String(body.workerLabel || '').trim();
+        if (add) {
+          if (!label || label.length > 40 || Object.values(state.workers).some(w =>
+              w.ownerMemberId === OWNER_MEMBER_ID && w.label.toLowerCase() === label.toLowerCase())) {
+            throw new PolicyError('invalid-name', '請取一個不重複的名字，最多 40 字');
+          }
+          ledger.registerWorker({ id: workerId, label, specialty: body.specialty, lendable: false });
+        } else if (state.workers[workerId]?.ownerMemberId !== OWNER_MEMBER_ID || workerId === 't3') {
+          throw new PolicyError('unknown-worker', '請選擇自己的 Muse');
+        }
+        const workerLabel = add ? label : state.workers[workerId].label;
         const { binding, ticket } = nativeStore.createPairing({
           workerId,
           workerLabel,
           ownerMemberId: OWNER_MEMBER_ID,
           doorbellEmail,
-          replaceBindingId: body.replaceBindingId || null,
+          // Replacement is scoped to this exact worker by createPairing.
         });
         const setupInstruction = buildNativeSetupInstruction({
           publicOrigin,
@@ -520,9 +559,11 @@ export function createOrchestratorHandler({
         const status = parsedUrl.searchParams.get('status') || null;
         const worker = parsedUrl.searchParams.get('worker') || null;
         const ownerMemberId = parsedUrl.searchParams.get('memberId') || null;
-        sendJson(res, 200, {
-          tasks: ledger.listTasks({ status, worker, ownerMemberId, viewerMemberId: OWNER_MEMBER_ID }),
-        });
+        const tasks = ledger.listTasks({ status, worker, ownerMemberId, viewerMemberId: OWNER_MEMBER_ID });
+        for (const task of tasks) {
+          if (task.team?.check && !task.redacted) task.team.comparison = comparison({ tasks }, task);
+        }
+        sendJson(res, 200, { tasks });
         return true;
       }
 
@@ -567,6 +608,10 @@ export function createOrchestratorHandler({
         const state = ledger.load();
         const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
         const decision = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
+        if (body.live === true && decision.target === 't3' && !body.projectPath?.trim()) {
+          decision.allowed = false;
+          decision.blockedReasons = [...decision.blockedReasons, '請指定本機專案路徑'];
+        }
         const targetWorker = decision.target ? state.workers[decision.target] : null;
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
         const sources = loadMemorySources(ledger.memoryConfigPath);
@@ -584,21 +629,30 @@ export function createOrchestratorHandler({
 
       if (req.method === 'POST' && sub === '/tasks') {
         const body = await readJsonBody(req);
+        const team = body.teamMode ? teamRequest(body.teamMode, nativeStore.getActiveBindingForWorker('omi')) : null;
+        if (team) Object.assign(body, { requestedTarget: 'omi', kind: 'background', t3Allowed: false, live: true, requireReady: true });
         const state = ledger.load();
         const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
         const preview = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
         const targetWorker = preview.target ? state.workers[preview.target] : null;
+        if (body.live === true && preview.target === 't3' && !body.projectPath?.trim()) {
+          throw new PolicyError('route-refused', '請指定本機專案路徑');
+        }
+        if (body.requireReady && preview.target !== 't3' &&
+            !isReady(nativeStore.getActiveBindingForWorker(preview.target), targetWorker?.ownerMemberId)) {
+          throw new PolicyError('route-refused', '這位 Muse 還沒連線，請到「我的 Muse」確認');
+        }
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const sources = loadMemorySources(ledger.memoryConfigPath);
-        const contextSlice = sliceMemory({
+        const contextSlice = team ? null : sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
           includePersonal: !isCrossMember && preview.target === 'omi',
           memberId: OWNER_MEMBER_ID,
-          sources,
+          sources: loadMemorySources(ledger.memoryConfigPath),
         });
         const submitted = ledger.submitTask(body, {
+          team,
           contextSlice,
           actorMemberId: OWNER_MEMBER_ID,
           allowedWorkerIds,
@@ -698,6 +752,8 @@ export function createOrchestratorHandler({
           return true;
         }
         if (action === 'report') {
+          const existing = ledger.getTask(taskId);
+          if (existing?.team || existing?.teamRoot) throw new PolicyError('task-forbidden', '團隊任務需由 Muse 回報');
           const result = ledger.recordAttemptUpdate(taskId, body.attemptId, {
             status: body.status,
             summary: body.summary,
@@ -748,6 +804,9 @@ export function createOrchestratorHandler({
       const workerQuotaMatch = /^\/workers\/([a-z0-9_-]+)\/quota$/.exec(sub);
       if (req.method === 'POST' && workerQuotaMatch) {
         const body = await readJsonBody(req);
+        if (workerQuotaMatch[1] === 'omi' && body.lendable === true && nativeStore.getActiveBindingForWorker('omi')?.teamEnabled) {
+          throw new PolicyError('primary-coordinator', '請先停用 Omi 的智慧分工，避免與朋友共用帶隊權限');
+        }
         const worker = ledger.setWorkerQuota(workerQuotaMatch[1], body.status, {
           reason: body.reason,
           enabled: body.enabled,
@@ -756,6 +815,7 @@ export function createOrchestratorHandler({
           dailyTaskCap: body.dailyTaskCap,
           lendable: body.lendable,
           label: body.label,
+          specialty: body.specialty,
         });
         sendJson(res, 200, { ok: true, worker });
         return true;

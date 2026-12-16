@@ -80,7 +80,7 @@ export function buildNativeSetupInstruction({
     `python3 ~/.config/omnimuse-native/client.py preflight --origin ${base}`,
     '',
     `4. Configure non-secret profile, hook wrapper, and standing skill:`,
-    `python3 ~/.config/omnimuse-native/client.py --binding ${bindingId} configure --origin ${base} --worker-id ${workerId} --worker-label ${JSON.stringify(workerLabel || workerId)} --detector-path ~/.config/omnimuse-native/detector.sh --instructions-path ~/.config/omnimuse-native/instructions.md`,
+    `python3 ~/.config/omnimuse-native/client.py --binding ${bindingId} configure --origin ${base} --worker-id ${workerId} --worker-label '${String(workerLabel || workerId).replaceAll("'", "'\\''")}' --detector-path ~/.config/omnimuse-native/detector.sh --instructions-path ~/.config/omnimuse-native/instructions.md`,
     '',
     `5. Register ~/hooks/scripts/omnimuse-${bindingId}.sh via hooks.add with 5-second interval and no arguments. Do NOT confirm the readiness challenge inline; end this turn so the next independent detector wake confirms readiness.`,
   ].join('\n');

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real Playwright WebKit (iPhone 15) mobile verification for BOTH:
-1. Owner private console (/operator/orchestrator) — all 6 tabs (inbox, dispatch, tasks, routines, members, workers)
+1. Owner console — four tabs, account setup, collaboration, advanced tasks, routines and permissions
 2. Invited friend public portal (/app) — invite redemption + all 5 tabs (inbox, dispatch, tasks, notes, access)
 
 Verifies:
@@ -55,6 +55,12 @@ server.listen(0, '127.0.0.1', () => {
     memberAllowedOrigins: [origin],
     routineTickMs: 0,
   });
+  for (const workerId of ['muse-trial', 'omi']) {
+    const { binding } = handler.nativeStore.createPairing({ workerId });
+    handler.nativeStore.mutate(s => Object.assign(s.bindings[binding.bindingId], {
+      status: 'ready', backgroundReplyVerified: true, teamEnabled: workerId === 'omi', teamConnected: workerId === 'omi',
+    }));
+  }
   console.log(JSON.stringify({ port, origin }));
 });
 process.on('SIGTERM', () => {
@@ -112,7 +118,7 @@ def main():
                 device = p.devices["iPhone 15"]
                 browser = p.webkit.launch(headless=True)
 
-                # --- Context 1: Owner Private Console (6 tabs) ---
+                # --- Context 1: Owner Private Console (4 tabs) ---
                 owner_ctx = browser.new_context(**device, color_scheme="dark")
                 page = owner_ctx.new_page()
                 page.on("console", lambda m: console_errors.append({"app": "owner", "phase": phase[0], "text": m.text}) if m.type == "error" else None)
@@ -125,10 +131,58 @@ def main():
                 m_inbox = check_viewport_metrics(page)
                 assert m_inbox["overflow"] <= 0, m_inbox
                 assert m_inbox["minTouchHeight"] >= 44.0, m_inbox
+                page.wait_for_selector('#quick-submit:enabled')
+                page.set_viewport_size({"width": 360, "height": 760})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#home-add')
+                page.fill('#new-name', '小禾')
+                page.fill('#new-skill', '查價格')
+                assert check_viewport_metrics(page)["minInputFont"] >= 16
+                page.click('#create-muse')
+                page.wait_for_selector('#pair-wizard:not(.hidden)')
+                page.wait_for_selector('#workers-list :text("小禾")')
+                assert '查價格' in page.inner_text('#workers-list')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#close-pair-btn')
+                worker = page.locator('#workers-list article').filter(has_text='小禾')
+                worker.locator('details summary').first.click()
+                worker.locator('.skill-form input').fill('比較年費')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                assert check_viewport_metrics(page)["minInputFont"] >= 16
+                worker.locator('.skill-form button').click()
+                page.wait_for_selector('#workers-list :text("比較年費")')
+                page.click('.mob-nav [data-tab="inbox"]')
+                page.click('#mode-name')
+                assert '小禾' not in page.inner_text('#choices')
+                assert page.locator('#choices button[value="to:muse-trial"]').count() == 1
+                page.click('#choices button[value="project"]')
+                page.click('#sample')
+                page.click('#quick-submit')
+                page.wait_for_selector('#tasks .step-track')
+                assert '等待 Omi' in page.inner_text('#tasks .step-track')
+                def compare_fixture(route):
+                    data = route.fetch().json()
+                    team = data["tasks"][0]["team"]
+                    team["steps"] = [
+                        {"workerId": "muse-trial", "taskId": "example-a", "criterion": "月費"},
+                        {"workerId": "muse-trial", "taskId": "example-b", "criterion": "限制"},
+                    ]
+                    team["comparison"] = {"question": "月費", "status": "conflict",
+                                          "values": ["500", "520"], "distinctWorkers": False}
+                    route.fulfill(json=data)
+                page.route("**/operator/api/tasks", compare_fixture)
+                page.click("#refresh-btn")
+                page.wait_for_selector('#tasks .step-track :text("核對結果不一致")')
+                comparison = page.inner_text('#tasks .step-track')
+                assert '500 ／ 520' in comparison and '同一位 Muse' in comparison
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.unroute("**/operator/api/tasks", compare_fixture)
+                page.set_viewport_size(device['viewport'])
 
                 # Dispatch
                 phase[0] = "owner-dispatch"
-                page.click('.mob-nav [data-tab="dispatch"]')
+                page.click('.mob-nav [data-tab="more"]')
+                page.click('#open-dispatch')
                 page.wait_for_selector('#panel-dispatch:not([hidden])')
                 m_dispatch = check_viewport_metrics(page)
                 assert m_dispatch["overflow"] <= 0, m_dispatch
@@ -151,7 +205,8 @@ def main():
 
                 # Routines
                 phase[0] = "owner-routines"
-                page.click('.mob-nav [data-tab="routines"]')
+                page.click('.mob-nav [data-tab="more"]')
+                page.click('#open-routines')
                 page.wait_for_selector('#panel-routines:not([hidden])')
                 m_routines = check_viewport_metrics(page)
                 assert m_routines["overflow"] <= 0, m_routines
@@ -160,7 +215,8 @@ def main():
 
                 # Members: create one-time invite link
                 phase[0] = "owner-members"
-                page.click('.mob-nav [data-tab="members"]')
+                page.click('.mob-nav [data-tab="more"]')
+                page.click('#open-members')
                 page.wait_for_selector('#panel-members:not([hidden])')
                 m_members = check_viewport_metrics(page)
                 assert m_members["overflow"] <= 0, m_members
@@ -179,6 +235,7 @@ def main():
                 page.wait_for_selector('#panel-workers:not([hidden]) #workers-list .row-item')
                 m_workers = check_viewport_metrics(page)
                 assert m_workers["overflow"] <= 0, m_workers
+                assert m_workers["minInputFont"] >= 16, m_workers
                 assert m_workers["minTouchHeight"] >= 44.0, m_workers
 
                 # --- Context 2: Friend Public Portal (/app, 5 tabs) ---
@@ -229,10 +286,13 @@ def main():
                 fpage.fill('#worker-create-form input[name="label"]', "小明的 Muse")
                 fpage.click('#worker-create-form button[type="submit"]')
                 fpage.wait_for_selector('#own-workers-list .row-item')
+                fpage.click('.mob-nav [data-tab="dispatch"]')
+                assert fpage.is_disabled('#dispatch-btn')
 
                 # Owner proposes lending muse-trial to 小明
                 phase[0] = "owner-lend"
-                page.click('.mob-nav [data-tab="members"]')
+                page.click('.mob-nav [data-tab="more"]')
+                page.click('#open-members')
                 page.click('#refresh-btn')
                 page.wait_for_selector('#owner-lend-form:not(.hidden)')
                 page.click('#owner-lend-form button[type="submit"]')
