@@ -16,11 +16,15 @@ export async function startStandaloneServer({
   privatePort = Number(process.env.OMNIMUSE_PRIVATE_PORT || 18564),
   publicPort = Number(process.env.OMNIMUSE_PUBLIC_PORT || 18566),
   doorbellEnvFile = process.env.OMNIMUSE_DOORBELL_ENV || null,
+  doorbellSender = undefined,
+  routineTickMs = 30_000,
 } = {}) {
   const orch = createOrchestratorHandler({
     dataDir,
     publicOrigin,
     doorbellEnvFile,
+    ...(doorbellSender ? { doorbellSender } : {}),
+    routineTickMs,
   });
 
   const privateServer = http.createServer((req, res) => {
@@ -64,14 +68,20 @@ export async function startStandaloneServer({
   ]);
 
   return {
+    handler: orch,
     privateServer,
     publicServer,
     privatePort: privateServer.address().port,
     publicPort: publicServer.address().port,
-    close: () => Promise.all([
-      new Promise(r => privateServer.close(r)),
-      new Promise(r => publicServer.close(r)),
-    ]),
+    close: () => {
+      orch.stopTimers?.();
+      privateServer.closeAllConnections?.();
+      publicServer.closeAllConnections?.();
+      return Promise.all([
+        new Promise(r => privateServer.close(r)),
+        new Promise(r => publicServer.close(r)),
+      ]);
+    },
   };
 }
 

@@ -144,7 +144,25 @@ def main():
                 page.click('#tasks .row-item button:has-text("核准交接")')
                 page.wait_for_function("() => document.querySelector('#tasks')?.textContent.includes('omi')")
 
-                # Tab 4: Workers & One-Tap Pairing Copy + Inline Revoke Popconfirm
+                # Tab 4: Routines (create -> toggle -> inline delete confirm)
+                phase[0] = "routines"
+                page.click('.mob-nav [data-tab="routines"]')
+                page.wait_for_selector('#panel-routines:not([hidden])')
+                m_routines = check_viewport_metrics(page)
+                assert m_routines["overflow"] <= 0, m_routines
+                assert m_routines["minInputFont"] >= 16.0, m_routines
+                assert m_routines["minTouchHeight"] >= 44.0, m_routines
+                page.fill('#routine-form input[name="name"]', "每日晨間摘要")
+                page.fill('#routine-form textarea[name="prompt"]', "彙整昨日進度")
+                page.click('#routine-submit-btn')
+                page.wait_for_selector('#routines-list .row-item')
+                page.click('#routines-list .row-item button:has-text("暫停排程")')
+                page.wait_for_function("() => document.querySelector('#routines-list')?.textContent.includes('已暫停')")
+                page.click('#routines-list .row-item button:has-text("刪除")')
+                page.wait_for_selector('.confirm-inline button:has-text("確認刪除排程")')
+                page.click('.confirm-inline button:has-text("取消")')
+
+                # Tab 5: Workers & One-Tap Pairing Copy + Inline Revoke Popconfirm
                 phase[0] = "workers-pairing"
                 page.click('.mob-nav [data-tab="workers"]')
                 page.wait_for_selector('#panel-workers:not([hidden]) #workers-list .row-item')
@@ -182,6 +200,9 @@ def main():
 
                 if shot_dir:
                     page.screenshot(path=str(Path(shot_dir) / "mobile-inbox-dark.png"))
+                    page.click('.mob-nav [data-tab="routines"]')
+                    page.wait_for_selector('#panel-routines:not([hidden])')
+                    page.screenshot(path=str(Path(shot_dir) / "mobile-routines-dark.png"))
                     page.click('.mob-nav [data-tab="workers"]')
                     page.wait_for_selector('#panel-workers:not([hidden])')
                     page.screenshot(path=str(Path(shot_dir) / "mobile-workers-pair-dark.png"))
@@ -195,7 +216,7 @@ def main():
                 "browser": "webkit",
                 "device": "iPhone 15",
                 "scrolledY": scrolled_y,
-                "tabs": {"inbox": m_inbox, "dispatch": m_dispatch, "tasks": m_tasks, "workers": m_workers},
+                "tabs": {"inbox": m_inbox, "dispatch": m_dispatch, "tasks": m_tasks, "routines": m_routines, "workers": m_workers},
                 "consoleErrors": 0,
                 "pageErrors": 0,
             }, ensure_ascii=False))

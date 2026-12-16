@@ -315,6 +315,7 @@ export class OrchestratorLedger {
     const task = {
       taskId,
       parentTaskId,
+      routineId: input.routineId ? String(input.routineId).trim().slice(0, 80) : null,
       idempotencyKey,
       title: title.slice(0, 160),
       prompt,
@@ -328,6 +329,7 @@ export class OrchestratorLedger {
       currentAttemptId: attemptId,
       pendingQuestion: null,
       answeredQuestions: [],
+      revisions: [],
       contextSlice,
       attempts: [attempt],
       createdAt,
@@ -650,5 +652,105 @@ export class OrchestratorLedger {
       reason: nextAttempt.handoffReason,
     }, nowMs);
     return { task, attempt: nextAttempt, previousAttempt: currentAttempt };
+  }
+
+  // Request Revision on a completed / blocked / failed deliverable without overwriting previous attempt history.
+  requestRevision(taskId, { feedback, target = null, t3Allowed = true, nowMs = Date.now() } = {}) {
+    const cleanFeedback = String(feedback || '').trim();
+    if (!cleanFeedback) {
+      throw new PolicyError('revision-feedback-required', 'Revision feedback is required');
+    }
+    const state = this.load();
+    if (state.paused.active) {
+      throw new PolicyError('revision-refused', 'Global pause is active', { reasons: ['global-paused'] });
+    }
+    const task = state.tasks.find(t => t.taskId === taskId);
+    if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    const currentAttempt = task.attempts.find(a => a.attemptId === task.currentAttemptId) || null;
+    if (!currentAttempt) {
+      throw new PolicyError('attempt-not-found', `Current attempt not found for task: ${taskId}`);
+    }
+    const revisableStatuses = ['done', 'failed', 'timed_out', 'stopped'];
+    if (!revisableStatuses.includes(currentAttempt.status)) {
+      throw new PolicyError(
+        'revision-refused',
+        `Cannot request revision while attempt is ${currentAttempt.status}`,
+        { reasons: ['attempt-still-active'] },
+      );
+    }
+
+    const targetWorkerId = target ? String(target).trim() : currentAttempt.worker;
+    if (!WORKERS.includes(targetWorkerId)) {
+      throw new PolicyError('unknown-worker', `Unknown target worker: ${targetWorkerId}`);
+    }
+    const targetWorker = state.workers[targetWorkerId];
+    const reasons = [];
+    if (!targetWorker?.enabled) reasons.push('target-disabled');
+    if (targetWorker?.revoked) reasons.push('target-revoked');
+    if (!targetWorker?.grantActive) reasons.push('target-grant-inactive');
+    if (task.requiresPersonalContext && !targetWorker?.allowsPersonalContext) {
+      reasons.push('personal-context-isolation-violation');
+    }
+    if (targetWorker?.providerQuota?.status === 'exhausted') reasons.push('target-provider-quota-exhausted');
+    const dailyUsed = countWorkerTasksToday(state.tasks, targetWorkerId, nowMs);
+    if (targetWorker?.selfBudget?.dailyTaskCap > 0 && dailyUsed >= targetWorker.selfBudget.dailyTaskCap) {
+      reasons.push('target-daily-budget-exhausted');
+    }
+    if (targetWorkerId === 't3') {
+      if (!t3Allowed) reasons.push('t3-not-allowed');
+      if (countActiveAttempts(state.tasks, 't3') >= 1) reasons.push('t3-concurrency-limit');
+    }
+    if (reasons.length) {
+      this.appendEvent('revision-refused', { taskId, targetWorker: targetWorkerId, reasons }, nowMs);
+      throw new PolicyError('revision-refused', `Revision refused: ${reasons.join(', ')}`, { reasons });
+    }
+
+    const nextSeq = task.attempts.length + 1;
+    const nextAttemptId = `${task.taskId}#a${nextSeq}`;
+    const ts = nowIso(nowMs);
+    task.revisions = Array.isArray(task.revisions) ? task.revisions : [];
+    const revisionNo = task.revisions.length + 1;
+    const revisionRecord = {
+      revisionNo,
+      fromAttemptId: currentAttempt.attemptId,
+      toAttemptId: nextAttemptId,
+      feedback: cleanFeedback.slice(0, 4000),
+      previousSummary: currentAttempt.summary ? String(currentAttempt.summary).slice(0, 2000) : null,
+      requestedAt: ts,
+    };
+    const nextAttempt = {
+      attemptId: nextAttemptId,
+      sequence: nextSeq,
+      worker: targetWorkerId,
+      channel: targetWorker.channel,
+      status: 'queued',
+      stopState: 'none',
+      uncertainExternalAction: false,
+      progressShareable: true,
+      routeReason: 'operator-revision',
+      revisionNo,
+      revisionFromAttemptId: currentAttempt.attemptId,
+      revisionFeedback: revisionRecord.feedback,
+      externalRef: null,
+      summary: null,
+      error: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    task.revisions.push(revisionRecord);
+    task.attempts.push(nextAttempt);
+    task.currentAttemptId = nextAttemptId;
+    task.pendingQuestion = null;
+    task.status = 'queued';
+    task.updatedAt = ts;
+    this.save(state);
+    this.appendEvent('revision-requested', {
+      taskId,
+      revisionNo,
+      fromAttemptId: currentAttempt.attemptId,
+      toAttemptId: nextAttemptId,
+      targetWorker: targetWorkerId,
+    }, nowMs);
+    return { task, attempt: nextAttempt, revision: revisionRecord, previousAttempt: currentAttempt };
   }
 }

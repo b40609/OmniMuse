@@ -201,10 +201,10 @@ const css = `
     z-index: 30;
     background: var(--surface);
     border-top: 1px solid var(--border);
-    padding: 6px 8px max(6px, env(safe-area-inset-bottom));
+    padding: 6px 6px max(6px, env(safe-area-inset-bottom));
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 2px;
   }
   .mob-tab {
     background: transparent;
@@ -475,7 +475,7 @@ const css = `
     font-weight: 600;
     color: var(--ink-2);
   }
-  input[type="text"], textarea {
+  input[type="text"], input[type="number"], textarea {
     width: 100%;
     min-height: 44px;
     padding: 10px 12px;
@@ -488,10 +488,54 @@ const css = `
     font-size: 16px;
     line-height: 1.45;
   }
-  input[type="text"]:focus, textarea:focus {
+  input[type="text"]:focus, input[type="number"]:focus, textarea:focus {
     border-color: var(--accent);
     outline: none;
     box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .revise-box {
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: grid;
+    gap: 10px;
+  }
+  .day-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .day-pill {
+    position: relative;
+    display: inline-flex;
+  }
+  .day-pill input[type="checkbox"] {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+  .day-pill span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .day-pill input[type="checkbox"]:checked + span {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
   }
   textarea { min-height: 96px; resize: vertical; }
   .check-row {
@@ -727,11 +771,14 @@ const js = `
     taskFilter: 'all',
     summary: null,
     tasks: [],
+    routines: [],
     events: [],
     activePair: null, // { workerId, bindingId, generation, setupInstruction, expiresAt }
     pairPollTimer: null,
     countdownTimer: null,
     confirmingRevokeId: null,
+    revisingTaskId: null,
+    confirmingDeleteRoutineId: null,
   };
 
   // Theme preference
@@ -1098,16 +1145,96 @@ const js = `
 
       const details = document.createElement('details');
       details.className = 'tech';
+      const revCount = Array.isArray(task.revisions) ? task.revisions.length : 0;
       const sum = document.createElement('summary');
-      sum.textContent = '嘗試紀錄（' + task.attempts.length + ' 次）· 信任來源：' + (task.sourceTrust || 'owner');
+      sum.textContent = '嘗試紀錄（' + task.attempts.length + ' 次' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '') + '）· 信任來源：' + (task.sourceTrust || 'owner');
       details.append(sum);
       for (const a of task.attempts) {
         const line = document.createElement('div');
         line.className = 'row-meta num';
-        line.textContent = a.attemptId + ' → ' + a.worker + ' · ' + statusLabel(a.status) + ' · stop=' + a.stopState;
+        line.textContent = a.attemptId + ' → ' + a.worker + ' · ' + statusLabel(a.status) + ' · stop=' + a.stopState + (a.revisionFeedback ? ' · 修訂意見：' + a.revisionFeedback : '');
         details.append(line);
       }
       item.append(details);
+
+      if (cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
+        const revRow = document.createElement('div');
+        revRow.className = 'actions-row';
+        const revToggleBtn = document.createElement('button');
+        revToggleBtn.type = 'button';
+        revToggleBtn.className = 'sm';
+        revToggleBtn.textContent = state.revisingTaskId === task.taskId ? '收起修訂表單' : '退回修訂';
+        revToggleBtn.addEventListener('click', () => {
+          state.revisingTaskId = state.revisingTaskId === task.taskId ? null : task.taskId;
+          renderTasks();
+        });
+        revRow.append(revToggleBtn);
+        item.append(revRow);
+
+        if (state.revisingTaskId === task.taskId) {
+          const rbox = document.createElement('div');
+          rbox.className = 'revise-box';
+          const rInput = document.createElement('textarea');
+          rInput.placeholder = '寫下要修改的地方（例如：縮成 3 點結論並補上時程）…';
+
+          let revTarget = cur.worker;
+          const rTargetGroup = document.createElement('div');
+          rTargetGroup.className = 'seg-track';
+          rTargetGroup.setAttribute('role', 'radiogroup');
+          rTargetGroup.setAttribute('aria-label', '修訂指派對象');
+          for (const w of ['omi', 'muse-trial', 't3']) {
+            const lbl = document.createElement('label');
+            lbl.className = 'seg-opt';
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = 'revise-target-' + task.taskId;
+            radio.value = w;
+            if (w === revTarget) radio.checked = true;
+            radio.addEventListener('change', () => { if (radio.checked) revTarget = w; });
+            const span = document.createElement('span');
+            span.textContent = w === cur.worker ? ('原執行者：' + w) : ('改派：' + w);
+            lbl.append(radio, span);
+            rTargetGroup.append(lbl);
+          }
+
+          const rActions = document.createElement('div');
+          rActions.className = 'actions-row';
+          const sendRevBtn = document.createElement('button');
+          sendRevBtn.type = 'button';
+          sendRevBtn.className = 'primary sm';
+          sendRevBtn.textContent = '送出退回並喚醒執行者';
+          sendRevBtn.addEventListener('click', async () => {
+            const fb = rInput.value.trim();
+            if (!fb) return pushAlert('請先填寫修訂意見');
+            sendRevBtn.disabled = true;
+            try {
+              const res = await api('/tasks/' + encodeURIComponent(task.taskId) + '/revise', 'POST', {
+                feedback: fb,
+                target: revTarget,
+                live: true,
+              });
+              state.revisingTaskId = null;
+              showToast('已退回修訂 #' + res.revision.revisionNo + ' → ' + res.attempt.worker);
+              await refresh();
+            } catch (err) {
+              pushAlert('退回修訂失敗：' + err.message);
+            } finally {
+              sendRevBtn.disabled = false;
+            }
+          });
+          const cancelRevBtn = document.createElement('button');
+          cancelRevBtn.type = 'button';
+          cancelRevBtn.className = 'sm';
+          cancelRevBtn.textContent = '取消';
+          cancelRevBtn.addEventListener('click', () => {
+            state.revisingTaskId = null;
+            renderTasks();
+          });
+          rActions.append(sendRevBtn, cancelRevBtn);
+          rbox.append(rInput, rTargetGroup, rActions);
+          item.append(rbox);
+        }
+      }
 
       if (cur && task.status !== 'done' && task.status !== 'cancelled') {
         const actions = document.createElement('div');
@@ -1368,6 +1495,130 @@ const js = `
     renderPairingWizard(bindings);
   }
 
+  function renderRoutines() {
+    const list = $('routines-list');
+    list.textContent = '';
+    if (!state.routines.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      const p = document.createElement('p');
+      p.textContent = '尚未建立任何主機端例行排程。在上方新增一個，例如每天早上 08:30 請 Omi 或麻糬整理摘要。';
+      empty.append(p);
+      list.append(empty);
+      return;
+    }
+
+    for (const r of state.routines) {
+      const item = document.createElement('article');
+      item.className = 'row-item';
+
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const title = document.createElement('div');
+      title.className = 'row-title';
+      title.textContent = r.name;
+      const pills = document.createElement('div');
+      pills.className = 'actions-row';
+      const sPill = document.createElement('span');
+      sPill.className = 'pill accent';
+      sPill.textContent = r.scheduleLabel || r.schedule?.type || '-';
+      const ePill = document.createElement('span');
+      ePill.className = r.enabled ? 'pill ok' : 'pill';
+      ePill.textContent = r.enabled ? '啟用中' : '已暫停';
+      pills.append(sPill, ePill);
+      top.append(title, pills);
+
+      const meta = document.createElement('div');
+      meta.className = 'row-meta num';
+      meta.textContent =
+        '目標：' + r.requestedTarget +
+        ' · 已執行 ' + (r.runCount || 0) + ' 次' +
+        (r.skipCount ? ' · 跳過 ' + r.skipCount + ' 次' : '') +
+        (r.lastRunAt ? ' · 上次：' + relTime(r.lastRunAt) : ' · 尚未執行') +
+        (r.lastOutcome ? '（' + r.lastOutcome + '）' : '');
+
+      const promptPrev = document.createElement('div');
+      promptPrev.className = 'row-meta';
+      promptPrev.textContent = r.prompt.length > 120 ? r.prompt.slice(0, 120) + '…' : r.prompt;
+
+      const row = document.createElement('div');
+      row.className = 'actions-row';
+
+      const runBtn = document.createElement('button');
+      runBtn.type = 'button';
+      runBtn.className = 'primary sm';
+      runBtn.textContent = '立即執行';
+      runBtn.addEventListener('click', async () => {
+        runBtn.disabled = true;
+        try {
+          const res = await api('/routines/' + encodeURIComponent(r.routineId) + '/run', 'POST', {});
+          if (res.triggered) {
+            showToast('已觸發例行任務 ' + (res.task?.taskId || ''));
+          } else {
+            pushAlert('本次略過：' + (res.reason || 'skipped'), true);
+          }
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+        finally { runBtn.disabled = false; }
+      });
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'sm';
+      toggleBtn.textContent = r.enabled ? '暫停排程' : '恢復啟用';
+      toggleBtn.addEventListener('click', async () => {
+        try {
+          await api('/routines/' + encodeURIComponent(r.routineId) + '/toggle', 'POST', { enabled: !r.enabled });
+          showToast(r.enabled ? '已暫停排程' : '已啟用排程');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'danger-ghost sm';
+      delBtn.textContent = '刪除';
+      delBtn.addEventListener('click', () => {
+        state.confirmingDeleteRoutineId = r.routineId;
+        renderRoutines();
+      });
+
+      row.append(runBtn, toggleBtn, delBtn);
+      item.append(top, meta, promptPrev, row);
+
+      if (state.confirmingDeleteRoutineId === r.routineId) {
+        const pop = document.createElement('div');
+        pop.className = 'confirm-inline';
+        const msg = document.createElement('span');
+        msg.textContent = '確定刪除例行排程「' + r.name + '」？已產生的歷史任務會保留在台帳中。';
+        const yes = document.createElement('button');
+        yes.type = 'button';
+        yes.className = 'danger sm';
+        yes.textContent = '確認刪除排程';
+        yes.addEventListener('click', async () => {
+          try {
+            await api('/routines/' + encodeURIComponent(r.routineId) + '/delete', 'POST', {});
+            state.confirmingDeleteRoutineId = null;
+            showToast('已刪除例行排程');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        const no = document.createElement('button');
+        no.type = 'button';
+        no.className = 'sm';
+        no.textContent = '取消';
+        no.addEventListener('click', () => {
+          state.confirmingDeleteRoutineId = null;
+          renderRoutines();
+        });
+        pop.append(msg, yes, no);
+        item.append(pop);
+      }
+
+      list.append(item);
+    }
+  }
+
   function renderEvents(events) {
     const box = $('events-list');
     box.textContent = '';
@@ -1418,17 +1669,20 @@ const js = `
 
   async function refresh() {
     try {
-      const [summary, tasksData, eventsData] = await Promise.all([
+      const [summary, tasksData, routinesData, eventsData] = await Promise.all([
         api('/status'),
         api('/tasks'),
+        api('/routines'),
         api('/events?limit=20'),
       ]);
       state.summary = summary;
       state.tasks = tasksData.tasks || [];
+      state.routines = routinesData.routines || [];
       state.events = eventsData.events || [];
       renderHeader(summary);
       renderInbox(summary);
       renderTasks();
+      renderRoutines();
       renderWorkers(summary);
       renderEvents(state.events);
     } catch (err) {
@@ -1572,6 +1826,54 @@ const js = `
     }
   });
 
+  // Routine schedule form dynamic fields & submit
+  function syncRoutineScheduleInputs() {
+    const f = $('routine-form');
+    const stype = f.elements.scheduleType.value;
+    $('routine-time-wrap').classList.toggle('hidden', stype === 'interval');
+    $('routine-interval-wrap').classList.toggle('hidden', stype !== 'interval');
+    $('routine-days-wrap').classList.toggle('hidden', stype !== 'weekly');
+  }
+  for (const r of document.querySelectorAll('#routine-form input[name="scheduleType"]')) {
+    r.addEventListener('change', syncRoutineScheduleInputs);
+  }
+  syncRoutineScheduleInputs();
+
+  $('routine-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('routine-form');
+    const btn = $('routine-submit-btn');
+    const stype = f.elements.scheduleType.value;
+    const schedule = { type: stype };
+    if (stype === 'interval') {
+      schedule.intervalMinutes = Number(f.elements.intervalMinutes.value || 60);
+    } else {
+      schedule.time = f.elements.time.value.trim();
+      if (stype === 'weekly') {
+        schedule.daysOfWeek = [...f.querySelectorAll('input[name="dow"]:checked')].map(el => Number(el.value));
+      }
+    }
+    btn.disabled = true;
+    try {
+      await api('/routines', 'POST', {
+        name: f.elements.name.value.trim(),
+        prompt: f.elements.prompt.value.trim(),
+        requestedTarget: f.elements.requestedTarget.value,
+        kind: f.elements.kind.value,
+        schedule,
+        concurrencyPolicy: f.elements.skipIfActive.checked ? 'skip_if_active' : 'allow_overlap',
+      });
+      f.reset();
+      syncRoutineScheduleInputs();
+      showToast('已建立例行排程');
+      await refresh();
+    } catch (err) {
+      pushAlert('建立排程失敗：' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Remove legacy Paperclip PWA Service Worker on this origin so offline fallback never hijacks /operator/orchestrator
   if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
     navigator.serviceWorker.getRegistrations().then(regs => {
@@ -1631,6 +1933,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     <button class="desk-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">待決 <span class="badge inbox-badge hidden">0</span></button>
     <button class="desk-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">派單</button>
     <button class="desk-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">任務</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="routines" aria-selected="false">例行排程</button>
     <button class="desk-tab" type="button" role="tab" data-tab="workers" aria-selected="false">連線與執行者</button>
   </nav>
 </header>
@@ -1743,7 +2046,92 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     </div>
   </section>
 
-  <!-- TAB 4: WORKERS & NATIVE PAIRING -->
+  <!-- TAB 4: ROUTINES -->
+  <section id="panel-routines" class="panel" role="tabpanel" hidden>
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">新增主機端例行排程</h2>
+        <span class="sec-sub">台灣時間（UTC+8）· 尊重暫停鍵 · 自動防重疊</span>
+      </div>
+      <div class="sec-body">
+        <form id="routine-form" class="form-stack">
+          <label class="field">排程名稱
+            <input type="text" name="name" placeholder="例如：每日晨間進度摘要" required maxlength="120">
+          </label>
+          <label class="field">例行任務指示
+            <textarea name="prompt" placeholder="描述每次觸發時要執行的項目與交付格式" required></textarea>
+          </label>
+          <fieldset class="seg">
+            <legend>排程頻率</legend>
+            <div class="seg-track">
+              <label class="seg-opt"><input type="radio" name="scheduleType" value="daily" checked><span>每日</span></label>
+              <label class="seg-opt"><input type="radio" name="scheduleType" value="weekdays"><span>平日</span></label>
+              <label class="seg-opt"><input type="radio" name="scheduleType" value="weekly"><span>每週</span></label>
+              <label class="seg-opt"><input type="radio" name="scheduleType" value="interval"><span>定時間隔</span></label>
+            </div>
+          </fieldset>
+          <div id="routine-time-wrap">
+            <label class="field">觸發時間（24 小時制 HH:MM，台灣時間）
+              <input type="text" name="time" value="08:30" placeholder="08:30" maxlength="5">
+            </label>
+          </div>
+          <div id="routine-interval-wrap" class="hidden">
+            <label class="field">間隔分鐘數（15 ～ 10080）
+              <input type="number" name="intervalMinutes" value="60" min="15" max="10080">
+            </label>
+          </div>
+          <div id="routine-days-wrap" class="hidden">
+            <fieldset class="seg">
+              <legend>每週觸發日</legend>
+              <div class="day-pills">
+                <label class="day-pill"><input type="checkbox" name="dow" value="1" checked><span>一</span></label>
+                <label class="day-pill"><input type="checkbox" name="dow" value="2"><span>二</span></label>
+                <label class="day-pill"><input type="checkbox" name="dow" value="3" checked><span>三</span></label>
+                <label class="day-pill"><input type="checkbox" name="dow" value="4"><span>四</span></label>
+                <label class="day-pill"><input type="checkbox" name="dow" value="5" checked><span>五</span></label>
+                <label class="day-pill"><input type="checkbox" name="dow" value="6"><span>六</span></label>
+                <label class="day-pill"><input type="checkbox" name="dow" value="0"><span>日</span></label>
+              </div>
+            </fieldset>
+          </div>
+          <fieldset class="seg">
+            <legend>目標執行者</legend>
+            <div class="seg-track">
+              <label class="seg-opt"><input type="radio" name="requestedTarget" value="auto" checked><span>自動分流</span></label>
+              <label class="seg-opt"><input type="radio" name="requestedTarget" value="omi"><span>主力 Omi</span></label>
+              <label class="seg-opt"><input type="radio" name="requestedTarget" value="muse-trial"><span>非主力麻糬</span></label>
+              <label class="seg-opt"><input type="radio" name="requestedTarget" value="t3"><span>PC T3</span></label>
+            </div>
+          </fieldset>
+          <fieldset class="seg">
+            <legend>任務類型</legend>
+            <div class="seg-track">
+              <label class="seg-opt"><input type="radio" name="kind" value="background" checked><span>背景雜務</span></label>
+              <label class="seg-opt"><input type="radio" name="kind" value="personal"><span>個人決策</span></label>
+              <label class="seg-opt"><input type="radio" name="kind" value="code"><span>程式開發</span></label>
+            </div>
+          </fieldset>
+          <label class="check-row">
+            <input type="checkbox" name="skipIfActive" checked>
+            <span>前一次排程尚未完成時自動跳過（防止任務堆積）</span>
+          </label>
+          <div class="actions-row">
+            <button id="routine-submit-btn" type="submit" class="primary">建立例行排程</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">已設定的例行排程</h2>
+        <span class="sec-sub">開機後由主機自動定時喚醒執行</span>
+      </div>
+      <div id="routines-list" class="row-list"></div>
+    </div>
+  </section>
+
+  <!-- TAB 5: WORKERS & NATIVE PAIRING -->
   <section id="panel-workers" class="panel" role="tabpanel" hidden>
     <div class="section">
       <div class="sec-head">
@@ -1799,6 +2187,10 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
   <button class="mob-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
     <span>任務</span>
+  </button>
+  <button class="mob-tab" type="button" role="tab" data-tab="routines" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+    <span>例行</span>
   </button>
   <button class="mob-tab" type="button" role="tab" data-tab="workers" aria-selected="false">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a4 4 0 0 0-8 0v2"/></svg>

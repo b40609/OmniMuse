@@ -9,6 +9,7 @@ import { renderOrchestratorPage } from './ui.mjs';
 import { NativeProtocolStore } from './native/store.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
 import { buildNativeSetupInstruction } from './native/assets.mjs';
+import { RoutineStore } from './routines.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const JSON_HEADERS = Object.freeze({
@@ -49,8 +50,8 @@ async function readJsonBody(req) {
 function errorStatus(err) {
   if (!(err instanceof PolicyError)) return 500;
   if (err.code === 'payload-too-large') return 413;
-  if (err.code === 'task-not-found' || err.code === 'attempt-not-found') return 404;
-  if (err.code === 'handoff-refused' || err.code === 'route-refused' || err.code === 'attempt-already-done') return 409;
+  if (err.code === 'task-not-found' || err.code === 'attempt-not-found' || err.code === 'routine-not-found') return 404;
+  if (err.code === 'handoff-refused' || err.code === 'route-refused' || err.code === 'attempt-already-done' || err.code === 'revision-refused') return 409;
   return 400;
 }
 
@@ -62,9 +63,11 @@ export function createOrchestratorHandler({
   probeLive = probeResidentInfrastructure,
   syncLive = (ledger, opts) => syncPaperclipTasks(ledger, opts),
   doorbellSender = undefined,
+  routineTickMs = 30_000,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
   const nativeStore = new NativeProtocolStore(dataDir);
+  const routines = new RoutineStore(dataDir);
   const native = createNativeMuseProtocol({
     store: nativeStore,
     ledger,
@@ -72,6 +75,58 @@ export function createOrchestratorHandler({
     doorbellEnvFile,
     ...(doorbellSender ? { doorbellSender } : {}),
   });
+
+  async function submitAndWake(body, nowMs = Date.now()) {
+    const state = ledger.load();
+    const preview = decideRoute(body, state, nowMs);
+    const sources = loadMemorySources(ledger.memoryConfigPath);
+    const contextSlice = sliceMemory({
+      project: body.project || '',
+      query: `${body.title || ''} ${body.prompt || ''}`,
+      maxChars: Number(body.maxChars) || 2400,
+      includePersonal: preview.target === 'omi',
+      sources,
+    });
+    const submitted = ledger.submitTask(body, { contextSlice, nowMs });
+    let doorbell = null;
+    if (body.live === true && !submitted.deduplicated) {
+      const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);
+      if (activeNative && activeNative.status === 'ready') {
+        try {
+          doorbell = await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
+        } catch (err) {
+          doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
+        }
+        return { ok: true, live: true, mode: 'native', doorbell, ...submitted };
+      }
+      if (process.env.OMNIMUSE_NATIVE_ONLY === '1' && submitted.attempt.worker !== 't3') {
+        return { ok: true, live: true, mode: 'native-queued-unbound', doorbell: { sent: false, reason: 'native-binding-not-ready' }, ...submitted };
+      }
+      const live = await dispatchLive(submitted.task, submitted.attempt);
+      const updated = ledger.recordAttemptUpdate(submitted.task.taskId, submitted.attempt.attemptId, live, nowMs);
+      return { ok: true, live: true, mode: 'paperclip-or-t3', ...updated, decision: submitted.decision };
+    }
+    return { ok: true, live: false, ...submitted };
+  }
+
+  let tickInFlight = false;
+  async function tickRoutines(nowMs = Date.now()) {
+    if (tickInFlight) return [];
+    tickInFlight = true;
+    try {
+      return await routines.tick({ ledger, submitAndWake, nowMs });
+    } catch {
+      return [];
+    } finally {
+      tickInFlight = false;
+    }
+  }
+
+  let routineTimer = null;
+  if (routineTickMs > 0) {
+    routineTimer = setInterval(() => { tickRoutines(); }, routineTickMs);
+    routineTimer.unref?.();
+  }
 
   async function handleOrchestrator(req, res) {
     const parsedUrl = new URL(req.url, 'https://local.invalid');
@@ -91,11 +146,58 @@ export function createOrchestratorHandler({
       if (req.method === 'GET' && sub === '/status') {
         const summary = ledger.getSummary();
         summary.nativeBindings = nativeStore.listBindings();
+        const rList = routines.list();
+        summary.routinesCount = rList.length;
+        summary.enabledRoutinesCount = rList.filter(r => r.enabled).length;
         if (parsedUrl.searchParams.get('probe') === '1') {
           summary.liveProbe = await probeLive();
         }
         sendJson(res, 200, summary);
         return true;
+      }
+
+      if (req.method === 'GET' && sub === '/routines') {
+        sendJson(res, 200, { routines: routines.list() });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/routines') {
+        const body = await readJsonBody(req);
+        const created = routines.create(body);
+        ledger.appendEvent('routine-created', {
+          routineId: created.routineId,
+          name: created.name,
+          schedule: created.scheduleLabel,
+          target: created.requestedTarget,
+        });
+        sendJson(res, 201, { ok: true, routine: created });
+        return true;
+      }
+
+      const routineActionMatch = /^\/routines\/([a-zA-Z0-9_-]+)\/(toggle|run|delete)$/.exec(sub);
+      if (req.method === 'POST' && routineActionMatch) {
+        const [, routineId, action] = routineActionMatch;
+        const body = await readJsonBody(req);
+        if (action === 'toggle') {
+          const cur = routines.get(routineId);
+          if (!cur) throw new PolicyError('routine-not-found', `Routine not found: ${routineId}`);
+          const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : !cur.enabled;
+          const updated = routines.update(routineId, { enabled: nextEnabled });
+          ledger.appendEvent('routine-toggled', { routineId, enabled: updated.enabled });
+          sendJson(res, 200, { ok: true, routine: updated });
+          return true;
+        }
+        if (action === 'run') {
+          const result = await routines.runRoutine(routineId, { ledger, submitAndWake, manual: true });
+          sendJson(res, 200, { ok: true, ...result });
+          return true;
+        }
+        if (action === 'delete') {
+          const removed = routines.remove(routineId);
+          ledger.appendEvent('routine-deleted', { routineId, name: removed.name });
+          sendJson(res, 200, { ok: true, routineId });
+          return true;
+        }
       }
 
       if (req.method === 'GET' && sub === '/attention') {
@@ -230,6 +332,16 @@ export function createOrchestratorHandler({
             sendJson(res, 201, { ok: true, live: true, mode: 'native', doorbell, ...submitted });
             return true;
           }
+          if (process.env.OMNIMUSE_NATIVE_ONLY === '1' && submitted.attempt.worker !== 't3') {
+            sendJson(res, 201, {
+              ok: true,
+              live: true,
+              mode: 'native-queued-unbound',
+              doorbell: { sent: false, reason: 'native-binding-not-ready' },
+              ...submitted,
+            });
+            return true;
+          }
           try {
             const live = await dispatchLive(submitted.task, submitted.attempt);
             const updated = ledger.recordAttemptUpdate(submitted.task.taskId, submitted.attempt.attemptId, live);
@@ -254,10 +366,30 @@ export function createOrchestratorHandler({
         return true;
       }
 
-      const actionMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/(report|stop-request|stop-confirm|handoff|answer|freeze-tree)$/.exec(sub);
+      const actionMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/(report|stop-request|stop-confirm|handoff|answer|freeze-tree|revise)$/.exec(sub);
       if (req.method === 'POST' && actionMatch) {
         const [, taskId, action] = actionMatch;
         const body = await readJsonBody(req);
+        if (action === 'revise') {
+          const revised = ledger.requestRevision(taskId, {
+            feedback: body.feedback,
+            target: body.target || null,
+            t3Allowed: body.t3Allowed !== false,
+          });
+          let doorbell = null;
+          if (body.live !== false) {
+            const activeNative = nativeStore.getActiveBindingForWorker(revised.attempt.worker);
+            if (activeNative && activeNative.status === 'ready') {
+              try {
+                doorbell = await native.maybeRingDoorbell(revised.attempt.worker, taskId);
+              } catch (err) {
+                doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
+              }
+            }
+          }
+          sendJson(res, 200, { ok: true, doorbell, ...revised });
+          return true;
+        }
         if (action === 'answer') {
           const result = ledger.answerQuestion(taskId, body.requestId, body.answer);
           let doorbell = null;
@@ -350,5 +482,8 @@ export function createOrchestratorHandler({
   handleOrchestrator.native = native;
   handleOrchestrator.nativeStore = nativeStore;
   handleOrchestrator.ledger = ledger;
+  handleOrchestrator.routines = routines;
+  handleOrchestrator.tickRoutines = tickRoutines;
+  handleOrchestrator.stopTimers = () => { if (routineTimer) { clearInterval(routineTimer); routineTimer = null; } };
   return handleOrchestrator;
 }

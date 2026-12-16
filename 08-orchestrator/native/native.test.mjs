@@ -498,3 +498,159 @@ test('native-only retirement mode runs zero Paperclip/WSL runtime, redirects / -
   });
   assert.equal(retiredToken.code, 410);
 });
+
+test('requestRevision preserves prior attempt history, injects feedback into native promptBody, and blocks active-attempt revisions', async t => {
+  const dir = makeTempDir('omnimuse-revision-');
+  const sentDoorbells = [];
+  const srv = await startStandaloneServer({
+    dataDir: dir,
+    privateOrigin: 'https://owner.local:18545',
+    publicOrigin: 'https://muse.omnikit.dpdns.org',
+    privatePort: 0,
+    publicPort: 0,
+    doorbellSender: async (_cfg, payload) => {
+      sentDoorbells.push(payload);
+      return { ok: true, mode: 'mock' };
+    },
+  });
+  t.after(async () => {
+    srv.handler.stopTimers?.();
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const ledger = srv.handler.ledger;
+  const sub = ledger.submitTask({
+    title: '週報初稿',
+    prompt: '整理本週三大里程碑',
+    kind: 'background',
+    requestedTarget: 'muse-trial',
+  });
+  const taskId = sub.task.taskId;
+  const a1 = sub.attempt.attemptId;
+
+  // Cannot request revision while task is still queued/in_progress
+  assert.throws(
+    () => ledger.requestRevision(taskId, { feedback: '請重寫' }),
+    err => err.code === 'revision-refused',
+  );
+
+  // Mark #a1 done with initial deliverable
+  ledger.recordAttemptUpdate(taskId, a1, {
+    status: 'done',
+    summary: '初稿：包含 8 點詳細流水帳。',
+  });
+
+  // Request revision via private operator HTTP API
+  const privHeaders = { host: 'owner.local:18545', origin: 'https://owner.local:18545', 'content-type': 'application/json' };
+  const revRes = await httpReq(srv.privatePort, `/operator/api/tasks/${taskId}/revise`, {
+    method: 'POST',
+    headers: privHeaders,
+    body: JSON.stringify({ feedback: '請濃縮成 3 點重點並加上下週行動項' }),
+  });
+  assert.equal(revRes.code, 200);
+  const revBody = JSON.parse(revRes.body);
+  assert.equal(revBody.attempt.attemptId, `${taskId}#a2`);
+  assert.equal(revBody.revision.revisionNo, 1);
+  assert.equal(revBody.task.attempts.length, 2);
+  assert.equal(revBody.task.attempts[0].summary, '初稿：包含 8 點詳細流水帳。');
+  assert.equal(revBody.task.status, 'queued');
+
+  // Verify buildTaskPromptBody includes both previous summary and revision feedback
+  const { buildTaskPromptBody } = await import('../adapters.mjs');
+  const promptBody = buildTaskPromptBody(revBody.task, revBody.attempt);
+  assert.match(promptBody, /退回修訂要求（修訂 #1）/);
+  assert.match(promptBody, /初稿：包含 8 點詳細流水帳/);
+  assert.match(promptBody, /請濃縮成 3 點重點並加上下週行動項/);
+});
+
+test('host-side routines enforce Taiwan daily schedule, no-misfire creation, skip_if_active concurrency, global pause, and manual run', async t => {
+  const dir = makeTempDir('omnimuse-routines-');
+  const srv = await startStandaloneServer({
+    dataDir: dir,
+    privateOrigin: 'https://owner.local:18545',
+    publicOrigin: 'https://muse.omnikit.dpdns.org',
+    privatePort: 0,
+    publicPort: 0,
+    routineTickMs: 0,
+  });
+  t.after(async () => {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Mark a ready native binding for muse-trial so routine ticks route directly via native mode
+  const paired = srv.handler.nativeStore.createPairing({
+    workerId: 'muse-trial',
+    workerLabel: '非主力麻糬',
+    doorbellEmail: 'omnimuse-mochi@muse.ai',
+  });
+  srv.handler.nativeStore.mutate(s => {
+    s.bindings[paired.binding.bindingId].status = 'ready';
+    s.bindings[paired.binding.bindingId].paired = true;
+    s.bindings[paired.binding.bindingId].backgroundReplyVerified = true;
+  });
+
+  // Create routine at 2026-12-16 18:00 Taipei (= 10:00Z) for daily 08:30 -> must NOT misfire today
+  const createdMs = Date.parse('2026-12-16T10:00:00Z');
+  const r = srv.handler.routines.create({
+    name: '每日晨間進度摘要',
+    prompt: '彙整 OmniMuse 昨日進度與今日三項重點',
+    requestedTarget: 'muse-trial',
+    kind: 'background',
+    schedule: { type: 'daily', time: '08:30', timezoneOffsetMinutes: 480 },
+    concurrencyPolicy: 'skip_if_active',
+  }, createdMs);
+  assert.equal(r.lastTriggeredSlot, '2026-12-16@08:30');
+
+  // Tick same evening -> 0 triggers
+  const sameDay = await srv.handler.tickRoutines(Date.parse('2026-12-16T11:00:00Z'));
+  assert.equal(sameDay.length, 0);
+
+  // Tick next day 08:29 Taipei (00:29Z) -> still not due
+  const beforeDue = await srv.handler.tickRoutines(Date.parse('2026-12-17T00:29:00Z'));
+  assert.equal(beforeDue.length, 0);
+
+  // Tick next day 08:30 Taipei (00:30Z) -> triggers once!
+  const onDue = await srv.handler.tickRoutines(Date.parse('2026-12-17T00:30:00Z'));
+  assert.equal(onDue.length, 1);
+  assert.equal(onDue[0].triggered, true);
+  assert.ok(onDue[0].task?.taskId);
+
+  // Repeat tick at 08:35 Taipei -> idempotent, 0 triggers
+  const repeatTick = await srv.handler.tickRoutines(Date.parse('2026-12-17T00:35:00Z'));
+  assert.equal(repeatTick.length, 0);
+
+  // Next day 08:30 Taipei while previous task is STILL queued -> skipped by skip_if_active!
+  const overlapTick = await srv.handler.tickRoutines(Date.parse('2026-12-18T00:30:00Z'));
+  assert.equal(overlapTick.length, 1);
+  assert.equal(overlapTick[0].triggered, false);
+  assert.equal(overlapTick[0].reason, 'previous-still-active');
+
+  // Mark previous task done, pause globally -> next day skipped by global-paused!
+  srv.handler.ledger.recordAttemptUpdate(onDue[0].task.taskId, onDue[0].attempt.attemptId, { status: 'done', summary: 'ok' });
+  srv.handler.ledger.pause('night-maintenance');
+  const pausedTick = await srv.handler.tickRoutines(Date.parse('2026-12-19T00:30:00Z'));
+  assert.equal(pausedTick.length, 1);
+  assert.equal(pausedTick[0].triggered, false);
+  assert.equal(pausedTick[0].reason, 'global-paused');
+
+  // Resume + HTTP toggle & delete routes work cleanly
+  srv.handler.ledger.resume();
+  const privHeaders = { host: 'owner.local:18545', origin: 'https://owner.local:18545', 'content-type': 'application/json' };
+  const listRes = await httpReq(srv.privatePort, '/operator/api/routines', { headers: privHeaders });
+  assert.equal(listRes.code, 200);
+  assert.equal(JSON.parse(listRes.body).routines.length, 1);
+
+  const toggleRes = await httpReq(srv.privatePort, `/operator/api/routines/${r.routineId}/toggle`, {
+    method: 'POST', headers: privHeaders, body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(toggleRes.code, 200);
+  assert.equal(JSON.parse(toggleRes.body).routine.enabled, false);
+
+  const delRes = await httpReq(srv.privatePort, `/operator/api/routines/${r.routineId}/delete`, {
+    method: 'POST', headers: privHeaders, body: JSON.stringify({}),
+  });
+  assert.equal(delRes.code, 200);
+  assert.equal(srv.handler.routines.list().length, 0);
+});

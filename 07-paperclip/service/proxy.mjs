@@ -274,6 +274,7 @@ export async function startProxies({
   publicServer.on('upgrade', (_req, socket) => socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'));
   const sockets = new Set();
   async function close() {
+    orchestratorHandler?.stopTimers?.();
     const closed = [publicServer, privateServer].filter(s => s.listening)
       .map(s => new Promise(resolve => s.close(resolve)));
     for (const socket of sockets) socket.destroy();

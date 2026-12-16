@@ -23,6 +23,17 @@ export function buildTaskPromptBody(task, attempt) {
   if (task.project) lines.push(`project: ${task.project}`);
   if (task.projectPath) lines.push(`projectPath: ${task.projectPath}`);
   lines.push('', '## 任務指示', task.prompt);
+  if (attempt.revisionFeedback) {
+    const revNo = attempt.revisionNo || (Array.isArray(task.revisions) ? task.revisions.length : 1);
+    const revRec = Array.isArray(task.revisions)
+      ? task.revisions.find(r => r.toAttemptId === attempt.attemptId) || task.revisions[task.revisions.length - 1]
+      : null;
+    lines.push('', `## 退回修訂要求（修訂 #${revNo}）`);
+    if (revRec?.previousSummary) {
+      lines.push('### 前版交付摘要', revRec.previousSummary, '');
+    }
+    lines.push('### 操作者修改意見（請以此為準重新交付）', attempt.revisionFeedback);
+  }
   if (task.contextSlice?.slices?.length) {
     lines.push('', '## 按需記憶切片（白名單）');
     for (const s of task.contextSlice.slices) {
