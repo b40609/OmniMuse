@@ -327,7 +327,7 @@ export function createNativeMuseProtocol({
 
     // Idempotency check (same key + same payload -> cached response; same key + different payload -> 409)
     const preState = store.load();
-    const binding = preState.bindings[auth.bindingId];
+    const binding = store.publicBinding(preState.bindings[auth.bindingId]);
     if (!binding || binding.status === 'revoked' || binding.generation !== auth.generation) {
       throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
     }
@@ -737,7 +737,7 @@ export function createNativeMuseProtocol({
           return true;
         }
         const state = store.load();
-        const binding = state.bindings[bindingId];
+        const binding = store.publicBinding(state.bindings[bindingId]);
         if (!binding) {
           sendJson(res, 404, { error: 'unknown_binding' });
           return true;

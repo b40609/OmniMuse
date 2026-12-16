@@ -164,7 +164,12 @@ export class NativeProtocolStore {
 
   publicBinding(b) {
     if (!b) return null;
-    const copy = { ...b, ownerMemberId: b.ownerMemberId || 'owner' };
+    const copy = { ...b };
+    // Pre-membership pairings had no owner field. Never reinterpret an
+    // explicit value (even an invalid one) as the owner's identity.
+    if (!Object.hasOwn(b, 'ownerMemberId') && ['omi', 'muse-trial'].includes(b.workerId)) {
+      copy.ownerMemberId = 'owner';
+    }
     delete copy.ticketHash;
     return copy;
   }

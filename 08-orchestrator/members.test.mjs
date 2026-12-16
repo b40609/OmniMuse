@@ -129,6 +129,44 @@ async function teamFixture(t) {
   return { owner, pair, srv, publicHost };
 }
 
+test('legacy owner Omi can connect, plan, receive child signals and review without rewriting identity', async t => {
+  const { owner, pair, srv, publicHost } = await teamFixture(t);
+  const omi = await pair({ workerId: 'omi' });
+  const helper = await pair({ workerId: 'muse-trial' });
+  const store = srv.handler.nativeStore;
+  const change = fn => store.mutate(s => fn(s.bindings[omi.bindingId]));
+  change(b => { delete b.ownerMemberId; });
+  assert.equal((await omi.cmd('team.connect')).status, 403);
+  assert.equal((await owner('native/team', { bindingId: omi.bindingId, enabled: true })).status, 200);
+  for (const invalid of ['other', '', null]) {
+    change(b => { b.ownerMemberId = invalid; });
+    assert.equal((await omi.cmd('team.connect')).status, 403);
+    assert.ok(!(await omi.poll()).team);
+  }
+  change(b => { delete b.ownerMemberId; });
+  assert.equal((await omi.cmd('team.connect')).status, 200);
+  assert.deepEqual((await omi.poll()).team.roster.map(w => w.id), ['muse-trial']);
+  const { task, attempt } = (await owner('tasks', { title: '核對', prompt: '比價', teamMode: 'smart' })).json;
+  const ids = { taskId: task.taskId, attemptId: attempt.attemptId };
+  assert.equal((await omi.cmd('task.claim', ids)).status, 200);
+  const plan = await omi.cmd('team.plan', { ...ids, steps: [{ prompt: '查月費', criterion: '列出費用' }] });
+  assert.equal(plan.status, 200);
+  const { taskId, attemptId } = (await helper.poll()).queuedTasks[0];
+  await helper.cmd('task.claim', { taskId, attemptId });
+  const summary = '每月 730 元';
+  await helper.cmd('task.complete', { taskId, attemptId, summary });
+  const wake = await reqJson(srv.publicPort, 'GET', '/api/omnimuse/v1/signal', {
+    host: publicHost, headers: { 'x-omnimuse-binding': omi.bindingId },
+  });
+  assert.ok(wake.json.signal?.reference);
+  assert.equal((await omi.cmd('task.complete', { ...ids, summary, evidence: [{ attemptId, quote: summary }] })).status, 200);
+  assert.equal(Object.hasOwn(store.load().bindings[omi.bindingId], 'ownerMemberId'), false);
+  await owner('native/team', { bindingId: omi.bindingId, enabled: false });
+  assert.equal((await omi.cmd('team.connect')).status, 403);
+  change(b => { b.status = 'revoked'; });
+  assert.equal((await omi.cmd('team.connect')).status, 401);
+});
+
 test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
   const { owner, pair, srv, publicHost } = await teamFixture(t);
   const worker = await pair({ workerId: 'omi' });
