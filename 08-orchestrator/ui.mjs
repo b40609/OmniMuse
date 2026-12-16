@@ -1572,6 +1572,13 @@ const js = `
     }
   });
 
+  // Remove legacy Paperclip PWA Service Worker on this origin so offline fallback never hijacks /operator/orchestrator
+  if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+    navigator.serviceWorker.getRegistrations().then(regs => {
+      for (const r of regs) r.unregister().catch(() => {});
+    }).catch(() => {});
+  }
+
   refresh();
 `;
 

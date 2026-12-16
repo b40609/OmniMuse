@@ -29,21 +29,23 @@ function parseEnvFile(filePath) {
 
 export function loadDoorbellConfig(env = process.env, envFile = null) {
   const merged = { ...parseEnvFile(envFile), ...env };
-  const mode = String(merged.OMNIMUSE_DOORBELL_MODE || '').toLowerCase();
-  if (mode === 'smtp') {
-    const host = merged.OMNIMUSE_SMTP_HOST;
-    const port = Number(merged.OMNIMUSE_SMTP_PORT || 465);
-    const user = merged.OMNIMUSE_SMTP_USER;
-    const pass = merged.OMNIMUSE_SMTP_PASS;
-    const from = merged.OMNIMUSE_SMTP_FROM || user;
-    if (!host || !user || !pass || !from || port !== 465) return null;
-    return { mode: 'smtp', host, port, user, pass, from };
-  }
-  if (mode === 'resend') {
-    const apiKey = merged.OMNIMUSE_RESEND_API_KEY;
-    const from = merged.OMNIMUSE_DOORBELL_FROM;
+  const mode = String(merged.OMNIMUSE_DOORBELL_MODE || '').trim().toLowerCase();
+  const hasSmtp = Boolean(merged.OMNIMUSE_SMTP_USER && merged.OMNIMUSE_SMTP_PASS);
+  const hasResend = Boolean(merged.OMNIMUSE_RESEND_API_KEY && merged.OMNIMUSE_DOORBELL_FROM);
+  if (mode === 'resend' || (!mode && hasResend && !hasSmtp)) {
+    const apiKey = String(merged.OMNIMUSE_RESEND_API_KEY || '').trim();
+    const from = String(merged.OMNIMUSE_DOORBELL_FROM || '').trim();
     if (!apiKey || !from) return null;
     return { mode: 'resend', apiKey, from };
+  }
+  if (mode === 'smtp' || (!mode && hasSmtp)) {
+    const host = String(merged.OMNIMUSE_SMTP_HOST || 'smtp.gmail.com').trim();
+    const port = Number(merged.OMNIMUSE_SMTP_PORT || 465);
+    const user = String(merged.OMNIMUSE_SMTP_USER || '').trim();
+    const pass = merged.OMNIMUSE_SMTP_PASS;
+    const from = String(merged.OMNIMUSE_SMTP_FROM || user).trim();
+    if (!host || !user || !pass || !from || port !== 465) return null;
+    return { mode: 'smtp', host, port, user, pass, from };
   }
   return null;
 }

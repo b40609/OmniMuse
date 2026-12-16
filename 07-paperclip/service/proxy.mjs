@@ -169,6 +169,7 @@ export async function startProxies({
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const orchestratorHandler = orchestrator || createOrchestratorHandler({
     dataDir: process.env.OMNIMUSE_ORCHESTRATOR_DIR || join(home, 'orchestrator'),
+    doorbellEnvFile: process.env.OMNIMUSE_DOORBELL_ENV || join(home, 'doorbell.env'),
   });
   const log = join(home, 'traffic.jsonl');
   const existing = lstatSync(log, { throwIfNoEntry: false });
