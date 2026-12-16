@@ -145,6 +145,31 @@ def main():
                 page.set_viewport_size({"width": 360, "height": 760})
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 assert '新增 Muse' in page.inner_text('#home-add')
+                assert '2 位助手可接單' in page.inner_text('#path-helpers')
+                def solo_fixture(route):
+                    data = route.fetch().json()
+                    data["teamHelperIds"] = []
+                    for binding in data["nativeBindings"]:
+                        binding["teamEnabled"] = binding["teamConnected"] = False
+                        if binding["workerId"] != "omi":
+                            binding["status"] = "revoked"
+                    route.fulfill(json=data)
+                page.route("**/operator/api/status", solo_fixture)
+                page.click('#refresh-btn')
+                page.wait_for_selector('#direct-omi')
+                assert page.is_disabled('#quick-submit')
+                assert '已連接' in page.inner_text('#primary-status')
+                assert '0 位助手可接單' in page.inner_text('#path-helpers')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.fill('#goal', '保留我正在寫的目標')
+                page.click('#direct-omi')
+                assert page.is_enabled('#quick-submit')
+                page.unroute("**/operator/api/status", solo_fixture)
+                page.click('#refresh-btn')
+                page.click('#use-team')
+                assert page.input_value('#goal') == '保留我正在寫的目標'
+                assert 'Omi 智慧分工' in page.inner_text('#mode-name')
+                page.fill('#goal', '')
                 page.click('#home-add')
                 page.fill('#new-name', '小禾')
                 page.fill('#new-skill', '查價格')
@@ -158,7 +183,29 @@ def main():
                 page.wait_for_selector('#workers-list :text("小禾")')
                 assert '查價格' in page.inner_text('#workers-list')
                 assert check_viewport_metrics(page)["overflow"] <= 0
-                page.click('#close-pair-btn')
+                def ready_fixture(route):
+                    data = route.fetch().json()
+                    new = next(b for b in data["nativeBindings"] if b["workerLabel"] == "小禾")
+                    new.update(status="ready", paired=True, backgroundReplyVerified=True)
+                    data["teamHelperIds"].append(new["workerId"])
+                    route.fulfill(json=data)
+                page.route("**/operator/api/status", ready_fixture)
+                page.click('#refresh-btn')
+                page.wait_for_selector('#try-muse')
+                assert '已連接' in page.inner_text('#pair-title')
+                assert page.is_visible('#pair-team')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#try-muse')
+                assert '小禾' in page.inner_text('#mode-name')
+                assert page.is_enabled('#quick-submit')
+                assert '自我介紹' in page.input_value('#goal')
+                assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
+                page.unroute("**/operator/api/status", ready_fixture)
+                page.click('#refresh-btn')
+                page.wait_for_selector('#quick-submit:disabled')
+                page.click('#use-team')
+                page.fill('#goal', '')
+                page.click('.mob-nav [data-tab="workers"]')
                 worker = page.locator('#workers-list article').filter(has_text='小禾')
                 worker.locator('details summary').first.click()
                 worker.locator('.skill-form input').fill('比較年費')
@@ -173,7 +220,7 @@ def main():
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.click('#enable-team')
                 assert page.is_hidden('#setup-text')
-                page.click('.mob-nav [data-tab="inbox"]')
+                page.click('#start-team')
                 page.click('#mode-name')
                 assert '小禾' not in page.inner_text('#choices')
                 assert page.locator('#choices button[value="to:muse-trial"]').count() == 1
@@ -190,9 +237,10 @@ def main():
                     team = data["tasks"][0]["team"]
                     assert team["reference"] == "甲每月 500 元"
                     team["steps"] = [
-                        {"workerId": "muse-trial", "taskId": "example-a", "criterion": "月費"},
+                        {"workerId": "muse-trial", "taskId": "example-a", "criterion": "月費", "reason": "專長符合「比較費用」"},
                         {"workerId": "muse-trial", "taskId": "example-b", "criterion": "限制"},
                     ]
+                    team["requirements"] = [{"text": "週五下午三點", "met": None}]
                     team["comparison"] = {"question": "月費", "status": "conflict",
                                           "values": ["500", "520"], "distinctWorkers": False}
                     route.fulfill(json=data)
@@ -201,6 +249,7 @@ def main():
                 page.wait_for_selector('#tasks .step-track :text("核對結果不一致")')
                 comparison = page.inner_text('#tasks .step-track')
                 assert '500 ／ 520' in comparison and '同一位 Muse' in comparison
+                assert '專長符合「比較費用」' in comparison and '待核對 · 週五下午三點' in comparison
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.unroute("**/operator/api/tasks", compare_fixture)
                 assert page.request.post(origin + "/fixture/revised").ok

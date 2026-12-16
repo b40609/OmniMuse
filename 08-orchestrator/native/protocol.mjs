@@ -12,7 +12,8 @@ import {
 } from './doorbell.mjs';
 import { NATIVE_BASE_PATH, OAuthError, createNativeOAuth } from './oauth.mjs';
 import { canonicalJson, sha256Hex } from './store.mjs';
-import { coordinator, planTeam, followUp, reviewTeam, teamInbox } from './team.mjs';
+import { coordinator, planTeam, followUp, reviewTeam, teamInbox, roster } from './team.mjs';
+import { planningAdvice } from './assignment.mjs';
 import { checkValue, missingFields, parseEvidence, verifyDocument } from './evidence.mjs';
 import { guidance, prepareGoal } from './guidance.mjs';
 import { requirementsFor } from './requirements.mjs';
@@ -719,11 +720,13 @@ export function createNativeMuseProtocol({
             result.payload.guidance = prepareGoal(state, body.goal, binding, now());
             if (coordinator(binding) && binding.teamConnected && !state.paused.active) {
               result.payload.requirements = requirementsFor({ prompt: body.goal });
+              result.payload.planning = planningAdvice({ prompt: body.goal }, roster(state, store, now()).length);
             }
           } else if (task?.team && task.currentAttemptId === result.payload.attemptId && task.status === 'in_progress' &&
               !state.paused.active && coordinator(binding) && binding.bindingId === auth.bindingId) {
             result.payload.guidance = guidance(state, task, binding, now());
             result.payload.requirements = requirementsFor(task);
+            if (!task.team.steps) result.payload.planning = planningAdvice(task, roster(state, store, now()).length);
           }
         }
         sendJson(res, result.status, result.payload);

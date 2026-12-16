@@ -806,6 +806,13 @@ const css = `
   .skill-form input { min-width: 0; flex: 1; }
   .step-track { display: grid; overflow-wrap: anywhere; gap: 8px; border-left: 3px solid var(--accent); padding-left: 12px; }
   .step-track blockquote { margin: 3px 0 8px; color: var(--ink-2); white-space: pre-wrap; }
+  .team-path { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 14px; }
+  .team-path::before, .team-path::after { content: ''; height: 1px; flex: 1; background: var(--border); }
+  .team-path span:first-child { order: -1; }
+  .team-path span:last-child { order: 1; }
+  .team-path .met { color: var(--accent-ink); font-weight: 650; }
+  .team-path .met::before { content: '✓ '; }
+  .step-track .row-meta { margin: 2px 0 0; }
   .team-note { overflow-wrap: anywhere; min-width: 0; }
   .team-note summary { cursor: pointer; padding: 11px 0; color: var(--accent); min-height: 44px; }
   .team-note .revise-box { min-width: 0; margin-block: 6px; }
@@ -1503,13 +1510,17 @@ const js = `
 
     $('pair-title').textContent = state.activePair.workerLabel + (isReady ? ' 已連接' : ' · 等待連接');
     $('try-muse').hidden = !isReady;
+    $('pair-team').hidden = !isReady;
+    $('pair-team').textContent = teamOnline() ? '交給 Omi 帶隊' : '繼續設定 Omi 帶隊';
+    $('pair-next').hidden = !isReady;
+    $('pair-next').textContent = '試派只交給這位 Muse。選擇帶隊則由 Omi 安排工作，按「交辦」後才會送出。';
     $('copy-pair-btn').hidden = $('pair-help').hidden = $('pair-textarea').hidden = isReady;
     $('pair-textarea').value = isReady ? '' : state.activePair.setupInstruction;
 
     const s1 = $('step-1'), s2 = $('step-2'), s3 = $('step-3');
-    s1.className = isPaired ? 'step-chip done' : 'step-chip active';
-    s2.className = isReady ? 'step-chip done' : (isPaired ? 'step-chip active' : 'step-chip');
-    s3.className = isReady ? 'step-chip done' : 'step-chip';
+    s1.className = isPaired || isReady ? 'step-chip done' : 'step-chip active';
+    s2.className = isPaired || isReady ? 'step-chip done' : 'step-chip';
+    s3.className = isReady ? 'step-chip done' : isPaired ? 'step-chip active' : 'step-chip';
 
     if (isReady) {
       $('pair-countdown').textContent = '背景就緒已確認 ✅';
@@ -2243,28 +2254,39 @@ const js = `
     const target = mode.slice(3);
     const connected = teamOnline();
     const ids = eligibleIds();
-    const helpers = ids.filter(id => id !== 't3' && id !== 'omi' && state.summary.workers[id].ownerMemberId === 'owner');
+    const helpers = state.summary?.teamHelperIds || [];
     const needsHelp = mode === 'project' && helpers.length < 2;
     $('source-option').hidden = mode !== 'project';
     const allowed = direct ? ids.includes(target) : connected && ids.includes('omi') && !needsHelp;
-    $('primary-status').textContent = connected ? 'Omi · 已能帶隊' : 'Omi · 尚未設定分工';
-    $('setup-link').hidden = !!connected || direct;
+    const linked = ready(active('omi'));
+    $('primary-status').textContent = connected ? 'Omi · 已啟用分工' : linked ? 'Omi · 已連接' : 'Omi · 尚未連接';
+    $('path-link').classList.toggle('met', !!linked);
+    $('path-team').classList.toggle('met', !!connected);
+    $('path-helpers').classList.toggle('met', !!helpers.length);
+    $('path-helpers').textContent = helpers.length + ' 位助手可接單';
+    $('setup-link').hidden = !!connected;
+    $('setup-link').textContent = linked ? '設定 Omi 分工' : '連接 Omi';
+    $('direct-omi').hidden = !!connected || !ids.includes('omi') || mode === 'to:omi';
+    $('use-team').hidden = !connected || (!direct && !needsHelp);
     $('copy-goal').hidden = !!direct;
     $('quick-submit').disabled = !allowed || state.summary?.paused?.active || !!state.sending;
     $('goal-help').textContent = direct
-      ? (allowed ? '只交給 ' + displayName(target) + '，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
-      : !connected ? '先設定 Omi，或從上方選單直接指定已連接的 Muse。'
+      ? (allowed ? '只交給 ' + displayName(target) + '，不附加主機記憶，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
+      : !connected ? (linked ? 'Omi 可以直接接單。想讓它拆解工作、核對需求，請先設定分工。' : '先連接 Omi，或從選單指定已連接的 Muse。')
       : !ids.includes('omi') ? 'Omi 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
       : needsHelp ? '需要兩位可接單的助手。可先選「Omi 智慧分工」，或到「我的 Muse」新增助手。'
       : mode === 'project' ? '兩位助手會分別查同一個關鍵事實。若缺少原文，Omi 會等你補上再結案。'
-      : 'Omi 自己處理或找合適的 Muse 幫忙。也可以直接在 Omi 的私人對話裡說。';
+      : !helpers.length ? '目前由 Omi 自己處理。新增或重新連接助手後，就能一起分工。'
+      : 'Omi 可自行處理，或依專長、過往交件與忙碌程度選人。需要兩人獨立核對，請選「拆解與驗證」。';
   }
 
   function renderWorkspace() {
     const b = active('omi');
     const linked = teamOnline();
+    $('start-team').hidden = !linked;
     $('team-help').textContent = linked
-      ? '已連接。在 Omi 的私人對話裡說「幫我比較兩份報價，請另一位找出漏算的成本，再給我結論」。'
+      ? (state.summary.teamHelperIds?.length ? '可接單的助手有 ' + state.summary.teamHelperIds.map(displayName).join('、') + '。可直接回首頁交辦，也能在 Omi 私人對話說出目標。'
+        : '協作已連接，目前由 Omi 自己處理。可在下方連接既有助手或新增 Muse。')
       : !ready(b) ? '連接你的 Omi，完成背景測試，再啟用分工。'
       : b.teamEnabled ? '把協作指令貼到 Omi 私人對話。收到 Omi 回報可用名單後，這裡會自動更新。'
       : '允許 Omi 把工作交給你自己的 Muse，查看交件並要求補做。啟用後只需貼一次指令。';
@@ -2458,12 +2480,23 @@ const js = `
       }
       track.append(section);
     }
-    if (!steps?.length) track.textContent = steps ? 'Omi 自己處理' : '等待 Omi 安排分工';
+    if (!steps?.length) track.append(steps ? 'Omi 自己處理' : '等待 Omi 安排分工');
+    for (const requirement of task.team.requirements || []) {
+      const row = document.createElement('div');
+      row.textContent = (requirement.met == null ? '待核對 · ' : requirement.met ? '✓ 文字符合 · ' : '請確認 · ') + requirement.text;
+      track.append(row);
+    }
     for (const step of steps || []) {
       const child = state.tasks.find(t => t.taskId === step.taskId);
       const line = document.createElement('div');
       line.textContent = displayName(step.workerId) + ' · ' + statusLabel(child?.status || 'unknown') + ' — ' + step.criterion;
       track.append(line);
+      if (step.reason) {
+        const why = document.createElement('div');
+        why.className = 'row-meta';
+        why.textContent = step.reason;
+        line.append(why);
+      }
       const evidence = cur?.review?.find(e => e.attemptId === child?.currentAttemptId);
       if (evidence) {
         const quote = document.createElement('blockquote');
@@ -2523,14 +2556,24 @@ const js = `
     if (await copyText($('team-instruction').value)) showToast('已複製，請貼給 Omi');
     else { $('team-instruction').select(); showToast('請複製選取的指令'); }
   };
+  function composeFor(mode, example = '') {
+    switchTab('inbox');
+    state.mode = mode;
+    if (!$('goal').value.trim()) $('goal').value = example;
+    renderGoal();
+    $('goal').focus();
+  }
+  $('direct-omi').onclick = () => composeFor('to:omi');
+  $('use-team').onclick = $('start-team').onclick = () => composeFor('smart');
+  $('pair-team').onclick = () => {
+    $('close-pair-btn').click();
+    if (teamOnline()) composeFor('smart');
+    else go('team-setup');
+  };
   $('try-muse').onclick = () => {
     const id = state.activePair.workerId;
     $('close-pair-btn').click();
-    switchTab('inbox');
-    state.mode = 'to:' + id;
-    if (!$('goal').value.trim()) $('goal').value = '簡短自我介紹，告訴我最適合交給你的三種工作。';
-    renderGoal();
-    $('goal').focus();
+    composeFor('to:' + id, '簡短自我介紹，告訴我最適合交給你的三種工作。');
   };
   document.addEventListener('click', e => { if (!$('mode').contains(e.target)) $('mode').open = false; });
   $('mode').addEventListener('keydown', e => {
@@ -2553,7 +2596,7 @@ const js = `
     const prompt = $('goal').value.trim();
     if (!prompt || $('quick-submit').disabled) return;
     const mode = state.mode || 'smart';
-    const route = mode.startsWith('to:') ? { requestedTarget: mode.slice(3), kind: 'background' } : { teamMode: mode };
+    const route = mode.startsWith('to:') ? { requestedTarget: mode.slice(3), kind: 'background', includeMemory: false } : { teamMode: mode };
     if (mode === 'project') route.reference = $('reference').value.trim();
     state.sending = true;
     renderGoal();
@@ -2952,6 +2995,9 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
         </div>
       </div>
       <p class="hint" id="goal-help" aria-live="polite"></p>
+      <div class="team-path" aria-label="Omi 分工準備狀態">
+        <span id="path-link">連接 Omi</span><span id="path-team">啟用分工</span><span id="path-helpers">助手</span>
+      </div>
       <details class="team-note" id="source-option" hidden>
         <summary>提供核對原文（選填）</summary>
         <label class="hint" for="reference">貼上含關鍵事實的原句，僅供系統比對。兩位助手不會收到這段文字。</label>
@@ -2959,6 +3005,8 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
       </details>
       <div class="actions-row">
         <button type="button" id="setup-link" class="primary sm">設定 Omi</button>
+        <button type="button" id="direct-omi" class="sm" hidden>只交給 Omi</button>
+        <button type="button" id="use-team" class="sm" hidden>改由 Omi 帶隊</button>
         <button type="button" id="sample" class="sm">試填一個例子</button>
         <button type="button" id="copy-goal" class="sm">複製給 Omi</button>
       </div>
@@ -3269,7 +3317,9 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
         </div>
         <p id="pair-help" class="hint">把指令貼到新帳號的私人對話，點 Connect 授權。等待背景測試完成後，回來試派第一件事。</p>
         <button id="copy-pair-btn" type="button" class="primary full">複製連接指令</button>
+        <p id="pair-next" class="hint" hidden></p>
         <button id="try-muse" type="button" class="primary full" hidden>試派第一件事</button>
+        <button id="pair-team" type="button" class="full" hidden>交給 Omi 帶隊</button>
         <textarea id="pair-textarea" class="copy-area" readonly aria-label="原生配對指令"></textarea>
         <div class="actions-row">
           <button id="close-pair-btn" type="button" class="sm">收起配對面板</button>
@@ -3279,6 +3329,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
         <strong>讓 Omi 在對話裡帶隊</strong>
         <p class="hint" id="team-help"></p>
         <div class="actions-row">
+          <button id="start-team" type="button" class="primary sm" hidden>回首頁交辦</button>
           <button id="enable-team" type="button" class="primary sm">啟用智慧分工</button>
           <button id="disable-team" type="button" class="sm" hidden>停用分工</button>
         </div>

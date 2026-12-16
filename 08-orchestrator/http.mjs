@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { comparison, coordinatorInstructions, isReady, roster, teamRequest } from './native/team.mjs';
 import { changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
+import { requirementsFor, missingRequirements } from './native/requirements.mjs';
 import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
@@ -188,6 +189,7 @@ export function createOrchestratorHandler({
       if (req.method === 'GET' && sub === '/status') {
         const summary = ledger.getSummary();
         summary.nativeBindings = nativeStore.listBindings();
+        summary.teamHelperIds = roster(ledger.load(), nativeStore, Date.now()).map(w => w.id);
         summary.accessibleWorkerIds = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, summary.workers).allowedWorkerIds;
         const rList = routines.list();
         summary.routinesCount = rList.length;
@@ -577,6 +579,11 @@ export function createOrchestratorHandler({
           if (!task.team || task.redacted) continue;
           task.team.comparison = comparison(snapshot, task);
           task.team.learning = lessonView(snapshot, task, nowMs);
+          const attempt = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+          const missing = task.status === 'done' ? missingRequirements(task, attempt?.summary || '') : [];
+          task.team.requirements = requirementsFor(task).map(item => ({
+            ...item, met: task.status === 'done' ? !missing.some(m => m.kind === item.kind && m.text === item.text) : null,
+          }));
         }
         sendJson(res, 200, { tasks });
         return true;
@@ -629,7 +636,7 @@ export function createOrchestratorHandler({
         }
         const targetWorker = decision.target ? state.workers[decision.target] : null;
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const sources = loadMemorySources(ledger.memoryConfigPath);
+        const sources = body.includeMemory === false ? [] : loadMemorySources(ledger.memoryConfigPath);
         const contextSlice = sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
@@ -664,7 +671,7 @@ export function createOrchestratorHandler({
           throw new PolicyError('route-refused', '這位 Muse 還沒連線，請到「我的 Muse」確認');
         }
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const contextSlice = team ? null : sliceMemory({
+        const contextSlice = team || body.includeMemory === false ? null : sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,

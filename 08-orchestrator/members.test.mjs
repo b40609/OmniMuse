@@ -129,6 +129,51 @@ async function teamFixture(t) {
   return { owner, pair, srv, publicHost };
 }
 
+test('Omi selects an eligible specialist, reuses reviewed work and reserves a named reviewer', async t => {
+  const { owner, pair } = await teamFixture(t);
+  const omi = await pair({ workerId: 'omi' });
+  await owner('native/team', { bindingId: omi.bindingId, enabled: true });
+  await omi.cmd('team.connect');
+  const advise = async goal => (await omi.cmd('team.prepare', { goal })).json.planning.action;
+  assert.equal(await advise('請獨立核對月費'), 'wait');
+  const a = await pair({ workerId: 'muse-trial' });
+  const b = await pair({ workerLabel: '新助手' });
+  const [general, expert] = [a, b].sort((x, y) => x.workerId.localeCompare(y.workerId));
+  const update = patch => owner('workers/' + expert.workerId + '/quota', patch);
+  await update({ specialty: '比較價格' });
+  assert.equal(await advise('整理這段摘要'), 'solo');
+  assert.equal(await advise('你自己處理，找出風險'), 'solo');
+  assert.equal(await advise('分別查兩個方案年費'), 'delegate');
+  assert.equal(await advise('請獨立核對月費'), 'suggest-project');
+  assert.equal((await owner('status')).json.counts.total, 0);
+  const goal = '比較月費，找出風險';
+  const step = { prompt: '查甲的月費', criterion: '列出金額' };
+  const start = async (steps, extra = {}) => (await omi.cmd('team.start', { goal, steps, ...extra })).json;
+  const root = await start([step]);
+  assert.equal(root.steps[0].workerId, expert.workerId);
+  assert.match(root.steps[0].reason, /專長符合/);
+  const inbox = await expert.poll();
+  assert.doesNotMatch(JSON.stringify(inbox), /專長符合|首次交件|planning/);
+  const { taskId, attemptId } = inbox.queuedTasks[0];
+  await expert.cmd('task.claim', { taskId, attemptId });
+  const summary = '甲每月收費 520 元';
+  await expert.cmd('task.complete', { taskId, attemptId, summary });
+  assert.equal((await omi.cmd('task.complete', { taskId: root.taskId, attemptId: root.attemptId,
+    summary, evidence: [{ attemptId, quote: summary }] })).json.status, 'done');
+  await update({ specialty: '' });
+  const another = await start([step]);
+  assert.equal(another.steps[0].workerId, expert.workerId);
+  assert.match(another.steps[0].reason, /首次交件獲採用 1\/1/);
+  assert.doesNotMatch(another.steps[0].reason, /專長符合|520/);
+  const busy = await start([step]);
+  assert.equal(busy.steps[0].workerId, general.workerId);
+  const verified = await start([step, { ...step, workerId: expert.workerId }], { mode: 'project', check: '甲的月費' });
+  assert.deepEqual(verified.steps.map(s => s.workerId), [general.workerId, expert.workerId]);
+  await update({ status: 'exhausted' });
+  assert.equal((await start([{ ...step, workerId: expert.workerId }])).error, 'worker-unavailable');
+  assert.equal((await start([step])).steps[0].workerId, general.workerId);
+});
+
 test('Omi receives private requirements, corrects a rejected hand-in and can report a gap', async t => {
   const { owner, pair } = await teamFixture(t);
   const omi = await pair({ workerId: 'omi' });
@@ -159,8 +204,11 @@ test('Omi receives private requirements, corrects a rejected hand-in and can rep
   const pending = (await omi.poll()).team.jobs[0];
   assert.equal(pending.status, 'in_progress');
   assert.deepEqual(pending.requirements, expected);
+  const checklist = async () => (await owner('tasks')).json.tasks.find(t => t.taskId === taskId).team.requirements;
+  assert.deepEqual(await checklist(), expected.map(item => ({ ...item, met: null })));
   const corrected = '週五 15:00，3 位去公園，雨備改參觀美術館。';
   assert.equal((await complete(corrected)).json.status, 'done');
+  assert.deepEqual(await checklist(), expected.map(item => ({ ...item, met: true })));
   assert.equal((await complete(corrected)).json.replayed, true);
   assert.equal((await omi.poll()).team.recent[0].summary, corrected);
 
@@ -497,6 +545,12 @@ test('P2 invites, HttpOnly sessions, CSRF Origin check, brute-force rate limit, 
     });
     assert.equal(ownerTask.status, 201);
     assert.ok(ownerTask.json.task.contextSlice.slices.some(s => s.text.includes('OWNER_SECRET_XYZ')));
+    const isolated = { title: '試派', prompt: '合成行程', requestedTarget: 'omi', kind: 'background', includeMemory: false };
+    const preview = await reqJson(srv.privatePort, 'POST', '/operator/api/route', { body: isolated });
+    assert.equal(preview.json.contextSlice.totalChars, 0);
+    const trial = await reqJson(srv.privatePort, 'POST', '/operator/api/tasks', { body: isolated });
+    assert.equal(trial.status, 201);
+    assert.equal(trial.json.task.contextSlice, null);
 
     const aliceTasksBefore = await reqJson(srv.publicPort, 'GET', '/api/member/v1/tasks', {
       host: publicHost,
