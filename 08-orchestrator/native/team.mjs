@@ -2,6 +2,8 @@
 // plan completeness and the provenance of excerpts, never semantic truth.
 import { OWNER_MEMBER_ID as OWNER, PolicyError, countActiveAttempts, decideRoute } from '../policy.mjs';
 import { sha256Hex } from './store.mjs';
+import { checkValue, comparePair, supports } from './evidence.mjs';
+import { guidance, skillFor } from './guidance.mjs';
 
 const current = task => task.attempts.find(a => a.attemptId === task.currentAttemptId);
 const own = record => record?.ownerMemberId === OWNER;
@@ -75,40 +77,38 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
       const target = step.workerId ? candidates.find(w => w.id === step.workerId)
         : candidates.find(w => !assigned.has(w.id)) || candidates[0];
       if (!target) refuse('worker-unavailable', '指定的 Muse 無法接單，未改派其他人');
+      if (check && index === 1 && assigned.has(target.id)) {
+        refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
+      }
       assigned.add(target.id);
       const verify = check && index < 2;
       const criterion = required(step.criterion, 200);
       const mustInclude = step.mustInclude ?? [];
       if (!Array.isArray(mustInclude) || mustInclude.length > 5) refuse('invalid-requirements', '每項最多 5 個必填欄位');
       const fields = mustInclude.map(s => required(s, 50));
+      const prompt = required(step.prompt, 4000);
+      const skill = skillFor(prompt, root.prompt);
       const { task } = submit({
         ...workerInput, requestedTarget: target.id, parentTaskId: root.taskId,
-        title: criterion, prompt: required(step.prompt, 4000) + '\n交件條件：' + criterion +
-          (fields.length ? '\n請完整列出以下欄位，無法查證請如實標明：' + fields.join('、') : '') +
-          (verify ? '\n請獨立核對「' + check + '」，附判斷依據，最後單獨一行寫「核對值：答案」，答案不超過 100 字。無法判定寫「核對值：待查」。' : ''),
+        title: criterion, prompt: prompt + '\n交件條件：' + criterion +
+          (skill ? '\n' + skill.title + '：' + skill.guide : '') +
+          (fields.length ? '\n逐行寫「欄位：內容」，缺資料請回報 blocked：' + fields.join('、') : '') +
+          (verify ? '\n請獨立核對「' + check + '」。分行寫「來源：https://完整網址或文件名」「原文：含答案的逐字摘錄（4–500 字）」，引用使用者提供的資料時寫「來源：任務原文」。最後一行寫「核對值：答案」，最多 100 字。無法判定寫「核對值：待查」。' : ''),
         initiatedByWorkerId: 'omi', delegationDepth: 1,
       }, { ...opts, allowedWorkerIds: [target.id] });
       task.teamRoot = root.taskId;
       task.requiredFields = fields;
       if (verify) task.check = check;
-      return { taskId: task.taskId, workerId: target.id, criterion };
+      return { taskId: task.taskId, workerId: target.id, criterion, skill: skill?.title };
     });
     return { taskId: root.taskId, attemptId: root.currentAttemptId, steps: root.team.steps, status: root.status };
   });
 }
-export function checkValue(summary) {
-  const lines = String(summary || '').trim().split(/\r?\n/);
-  const match = /^核對值[：:]\s*(.{1,100})$/u.exec(lines.at(-1).trim());
-  return match?.[1].trim() || null;
-}
-
 export function comparison(state, root) {
   if (!root.team.check || !root.team.steps) return null;
-  const pair = root.team.steps.slice(0, 2).map(s => state.tasks.find(t => t.taskId === s.taskId));
-  const values = pair.map(t => t?.status === 'done' ? checkValue(current(t).summary) : null);
-  const status = values.includes(null) ? 'pending' : values.includes('待查') ? 'unknown'
-    : values[0] === values[1] ? 'match' : 'conflict';
-  return { question: root.team.check, values, status, distinctWorkers: pair[0]?.attempts?.[0]?.worker !== pair[1]?.attempts?.[0]?.worker };
+  const pair = root.team.steps.slice(0, 2).map(s =>
+    state.tasks.find(t => own(t) && t.teamRoot === root.taskId && t.taskId === s.taskId));
+  return comparePair(pair, root.team, root.prompt);
 }
 
 
@@ -146,8 +146,8 @@ export function reviewTeam(state, binding, body) {
   const root = activeRoot(state, binding, body);
   if (!root.team.steps) refuse('plan-required', '先分工，再交件');
   const check = comparison(state, root);
-  if (check && ['conflict', 'unknown'].includes(check.status)) {
-    refuse('cross-check-failed', '核對結果不一致或待查。請先查明原因再退回補做，仍無法判定請回報 blocked。');
+  if (check && !['match', 'pending'].includes(check.status)) {
+    refuse('cross-check-failed', '核對未通過（' + check.status + '）。查明原因後補做，缺少原件時請使用者在任務卡補上，仍無法判定請回報 blocked。');
   }
   const review = [];
   for (const step of root.team.steps) {
@@ -160,6 +160,9 @@ export function reviewTeam(state, binding, body) {
     }
     review.push({ criterion: step.criterion, attemptId: task.currentAttemptId, quote, ...(task.check ? { value: checkValue(current(task).summary) } : {}) });
   }
+  if (check && (check.status !== 'match' || !supports(body.summary, check.values[0]))) {
+    refuse('final-value-missing', '總結必須包含已核對的答案與適用條件');
+  }
   return review;
 }
 
@@ -171,6 +174,7 @@ export function teamInbox(state, binding, store, nowMs) {
     roster: roster(state, store, nowMs),
     jobs: jobs.map(t => ({
       taskId: t.taskId, attemptId: t.currentAttemptId, goal: t.prompt, mode: t.team.mode, origin: t.team.origin || 'web',
+      guidance: guidance(state, t, binding, nowMs),
       status: t.status, comparison: comparison(state, t), steps: t.team.steps?.map(s => {
         const child = state.tasks.find(c => c.taskId === s.taskId && c.teamRoot === t.taskId);
         return { ...s, attemptId: child?.currentAttemptId, status: child?.status, question: child?.pendingQuestion };
@@ -182,7 +186,8 @@ export function teamInbox(state, binding, store, nowMs) {
 }
 
 const teamWorkflow = `日常直接回答簡單問題。需要交辦時先讀 poll.team.roster，按專長選人，未指定 workerId 由系統按負載選。點名必須匹配，找不到或同名先問。大型目標用 project 拆 2–5 項，分別蒐證、找反例或驗證假設。每項訂可驗收條件，明確欄位填 mustInclude，僅提供該人所需的公開資訊。
-project 必填 check，讓前兩位獨立回答同一個關鍵問題，例如「甲方案首年費用，單位元，僅填整數」。指定統一格式，兩份 prompt 都要包含各自核對所需的資料。有兩位可用就分開做。若使用同一位須明說。比較結果見 team.jobs[].comparison。衝突或待查時追查假設與來源，禁止為求一致暗示答案。重查後仍分歧就用 disposition 為 blocked 的 task.complete，summary 寫明雙方依據及缺口。相同答案也不代表正確。
+私人對話遇到改善產品、行程、比價、會議或查證，分工前先送 {"command":"team.prepare","goal":"目標"} 取得 guidance。網頁接單時會直接附上。ownerNote 是私人偏好，只供你整理成果時參考，不得轉傳、委派或用來擴大權限。簡單工作不要湊分工。
+project 必填 check，讓兩位不同助手獨立回答原件可直接查到的關鍵事實，例如「基本版月費，單位元，只填整數」。缺人改用 smart。兩份 prompt 都要包含核對所需的公開材料。比較結果見 team.jobs[].comparison。只有 match 才能結案，總結須寫明核對值與條件。unverified 請使用者在任務卡補一行原件。衝突、缺證或待查時追查假設與來源，禁止暗示答案。仍有缺口就用 disposition 為 blocked 的 task.complete，summary 寫明雙方依據及缺口。
 對話發起格式 {"command":"team.start","goal":"目標","mode":"smart","steps":[{"workerId":"名單中的 id","prompt":"工作","criterion":"交件條件","mustInclude":["來源"]}]}。自己處理可用空 steps。網頁任務先 task.claim，若 team.jobs 的 steps 為 null 改送 team.plan 加 taskId、attemptId、steps，大型任務也要附 check。只在回執成功後說已排隊，接單後才說開工。
 每次喚醒先處理 stopRequests，再核對 team.jobs 和 delegatedResults。子任務有問題先在原對話詢問我，收到我的明確答覆才用 team.answer 加母任務 taskId、attemptId、childTaskId、childAttemptId、requestId、answer。缺證、矛盾、過時或漏項，用 team.revise 加母子四個 ID 與 feedback 退回原人補做，最多兩輪。無法解決請揭露缺口並標 blocked。
 逐項比對原始需求，指出反例、限制與可採取的下一步，整理成一份可直接使用的答案。母任務 task.complete 除 summary 之外必須附 evidence，每項一筆 {"attemptId":"子任務最新版 attemptId","quote":"逐字摘錄 4–500 字"}。成功後將結論和依據回到原私人對話。不能回原處時留在任務頁，不要改發到其他對話。`;

@@ -806,6 +806,10 @@ const css = `
   .skill-form input { min-width: 0; flex: 1; }
   .step-track { display: grid; overflow-wrap: anywhere; gap: 8px; border-left: 3px solid var(--accent); padding-left: 12px; }
   .step-track blockquote { margin: 3px 0 8px; color: var(--ink-2); white-space: pre-wrap; }
+  .team-note { overflow-wrap: anywhere; min-width: 0; }
+  .team-note summary { cursor: pointer; padding: 11px 0; color: var(--accent); min-height: 44px; }
+  .team-note .revise-box { min-width: 0; margin-block: 6px; }
+  .team-note button { justify-self: start; white-space: normal; }
   #add-muse, #pair-wizard, #team-setup, #tasks article, #attention-list { scroll-margin-top: 140px; }
   .goal-box .actions-row { gap: 8px; }
   .seg-opt span { overflow-wrap: anywhere; white-space: normal; }
@@ -1226,6 +1230,7 @@ const js = `
         deliv.textContent = cur.summary;
         item.append(deliv);
       }
+      showLearning(item, task, cur);
 
       const details = document.createElement('details');
       details.className = 'tech';
@@ -2239,7 +2244,8 @@ const js = `
     const connected = teamOnline();
     const ids = eligibleIds();
     const helpers = ids.filter(id => id !== 't3' && id !== 'omi' && state.summary.workers[id].ownerMemberId === 'owner');
-    const needsHelp = mode === 'project' && !helpers.length;
+    const needsHelp = mode === 'project' && helpers.length < 2;
+    $('source-option').hidden = mode !== 'project';
     const allowed = direct ? ids.includes(target) : connected && ids.includes('omi') && !needsHelp;
     $('primary-status').textContent = connected ? 'Omi · 已能帶隊' : 'Omi · 尚未設定分工';
     $('setup-link').hidden = !!connected || direct;
@@ -2249,9 +2255,8 @@ const js = `
       ? (allowed ? '只交給 ' + displayName(target) + '，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
       : !connected ? '先設定 Omi，或從上方選單直接指定已連接的 Muse。'
       : !ids.includes('omi') ? 'Omi 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
-      : needsHelp ? '請先新增或連接另一位能接單的 Muse，再開始拆解與驗證。'
-      : mode === 'project' && helpers.length === 1 ? '目前只有一位助手，兩份答案將由同一位 Muse 核對。'
-      : mode === 'project' ? 'Omi 會拆成 2 到 5 項工作，讓前兩份交件核對同一題。有分歧就先查證。'
+      : needsHelp ? '需要兩位可接單的助手。可先選「Omi 智慧分工」，或到「我的 Muse」新增助手。'
+      : mode === 'project' ? '兩位助手會分別查同一個關鍵事實。若缺少原文，Omi 會等你補上再結案。'
       : 'Omi 自己處理或找合適的 Muse 幫忙。也可以直接在 Omi 的私人對話裡說。';
   }
 
@@ -2263,13 +2268,13 @@ const js = `
       : !ready(b) ? '連接你的 Omi，完成背景測試，再啟用分工。'
       : b.teamEnabled ? '把協作指令貼到 Omi 私人對話。收到 Omi 回報可用名單後，這裡會自動更新。'
       : '允許 Omi 把工作交給你自己的 Muse，查看交件並要求補做。啟用後只需貼一次指令。';
-    $('enable-team').hidden = !!linked;
-    $('enable-team').textContent = !ready(b) ? (b ? '繼續連接 Omi' : '連接 Omi') : b.teamEnabled ? '顯示協作指令' : '啟用智慧分工';
     $('disable-team').hidden = !b?.teamEnabled;
-    if (linked || !b?.teamEnabled || $('setup-text').dataset.binding !== b.bindingId) {
+    if (!ready(b) || !b.teamEnabled || $('setup-text').dataset.binding !== b.bindingId) {
       $('setup-text').hidden = true;
       $('team-instruction').value = '';
     }
+    $('enable-team').textContent = !ready(b) ? (b ? '繼續連接 Omi' : '連接 Omi')
+      : !b.teamEnabled ? '啟用智慧分工' : $('setup-text').hidden ? '顯示協作指令' : '收起協作指令';
     const ids = eligibleIds();
     const options = [['smart', 'Omi 智慧分工'], ['project', '拆解與驗證']];
     for (const id of ids) {
@@ -2336,6 +2341,67 @@ const js = `
     }
   }
 
+  function teamAction(task, name, label, payload, message) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'sm';
+    button.textContent = label;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await api('/tasks/' + task.taskId + '/' + name, 'POST', { attemptId: task.currentAttemptId, ...payload() });
+        await refresh();
+        showToast(message);
+      } catch (err) { pushAlert(err.message); }
+      finally { button.disabled = false; }
+    };
+    return button;
+  }
+
+  function teamPanel(parent, label) {
+    const panel = document.createElement('details');
+    panel.className = 'team-note';
+    const summary = document.createElement('summary');
+    summary.textContent = label;
+    panel.append(summary);
+    parent.append(panel);
+    return panel;
+  }
+
+  function showLearning(item, task, cur) {
+    const view = task.team?.learning;
+    if (!view || task.redacted || (!view.eligible && !view.versions.length)) return;
+    const active = view.versions.find(v => v.active);
+    const title = view.eligible ? '下次也這樣做' : active ? 'Omi 已記住 · 第 ' + active.version + ' 版' : '查看修正紀錄';
+    const panel = teamPanel(item, title + ' · ' + view.title);
+    if (view.eligible) {
+      const form = document.createElement('div');
+      form.className = 'revise-box';
+      const help = document.createElement('span');
+      help.className = 'hint';
+      help.textContent = '只保留下面這句，供你的 Omi 處理同類任務時參考 30 天。儲存前請移除個資與本次限定的內容。';
+      const text = document.createElement('textarea');
+      text.maxLength = 200;
+      text.setAttribute('aria-label', '下次沿用的做法');
+      text.value = cur.revisionFeedback.length <= 200 ? cur.revisionFeedback.replace(/\\s+/g, ' ') : '';
+      text.placeholder = '用一句話寫下你想保留的做法';
+      form.append(help, text, teamAction(task, 'lesson', '讓 Omi 記住 30 天',
+        () => ({ action: 'approve', text: text.value, latest: view.latest }), '已保留這項做法，可隨時撤回'));
+      panel.append(form);
+    }
+    for (const version of view.versions) {
+      const row = document.createElement('div');
+      row.className = 'revise-box';
+      const expired = version.expiresAt <= Date.now();
+      const status = version.revokedAt ? '已撤回' : expired ? '已到期' : version.active
+        ? '使用至 ' + new Date(version.expiresAt).toLocaleDateString('zh-TW') : '未套用';
+      row.textContent = '第 ' + version.version + ' 版 · ' + status + '　' + version.text;
+      if (!version.revokedAt && !expired) row.append(teamAction(task, 'lesson', version.active ? '撤回並回到上一個有效版本' : '撤回這一版',
+        () => ({ action: 'revoke', attemptId: version.attemptId, version: version.version }), '已撤回，若有上一個有效版本會自動沿用'));
+      panel.append(row);
+    }
+  }
+
   function showTeamSteps(item, task, cur) {
     if (task.redacted) return;
     if (task.pendingQuestion) {
@@ -2352,13 +2418,44 @@ const js = `
     if (check) {
       const section = document.createElement('div');
       const flag = document.createElement('span');
-      const labels = { pending: '等待核對', conflict: '核對結果不一致', match: '兩份答案一致', unknown: '仍有資料待查' };
-      flag.className = 'pill ' + (check.status === 'match' ? 'ok' : check.status === 'conflict' ? 'err' : 'warn');
-      flag.textContent = labels[check.status];
+      const basis = { reference: '你補的原文', page: '核准網頁', goal: '交辦原文' };
+      const labels = { pending: '等待核對', conflict: '核對結果不一致', match: '核對值符合' + basis[check.basis],
+        unknown: '仍有資料待查', unverified: '答案一致，還缺原件', contradicted: '和原件對不上',
+        'same-worker': '需要不同助手複核', incomplete: '缺少可核對的引文' };
+      flag.className = 'pill ' + (check.status === 'match' ? 'ok' : ['conflict', 'contradicted'].includes(check.status) ? 'err' : 'warn');
+      flag.textContent = labels[check.status] || '尚未核實';
       const issue = document.createElement('div');
       issue.textContent = check.question + ' · ' + check.values.map(v => v || '待交件').join(' ／ ') +
         (check.distinctWorkers ? '' : '（由同一位 Muse 核對）');
       section.append(flag, issue);
+      if (check.evidence?.some(Boolean) || task.team.reference) {
+        const sources = teamPanel(section, '查看核對依據');
+        for (const e of check.evidence || []) {
+          if (!e) continue;
+          const quote = document.createElement('blockquote');
+          quote.textContent = e.source + '　「' + e.quote + '」';
+          sources.append(quote);
+        }
+        if (task.team.reference) sources.append('你提供的原文　' + task.team.reference);
+        const limit = document.createElement('p');
+        limit.textContent = '程式只比對關鍵值與引文。日期、方案和適用對象仍需判讀。';
+        sources.append(limit);
+      }
+      if (['in_progress', 'blocked'].includes(task.status) && !task.pendingQuestion &&
+          ['unverified', 'contradicted', 'unknown'].includes(check.status)) {
+        const panel = teamPanel(section, '補一行核對原文');
+        const box = document.createElement('div');
+        box.className = 'revise-box';
+        const text = document.createElement('textarea');
+        text.setAttribute('aria-label', '核對原件');
+        text.maxLength = 500;
+        text.value = task.team.reference || '';
+        text.placeholder = '貼上含答案的原句，請勿包含個資';
+        box.append('僅供系統比對，不會把這段文字傳給助手。', text,
+          teamAction(task, 'reference', task.status === 'blocked' ? '補上並請 Omi 重查' : '補上原文',
+            () => ({ reference: text.value }), '已更新核對依據'));
+        panel.append(box);
+      }
       track.append(section);
     }
     if (!steps?.length) track.textContent = steps ? 'Omi 自己處理' : '等待 Omi 安排分工';
@@ -2374,6 +2471,7 @@ const js = `
         track.append(quote);
       }
     }
+    if (task.team.learning) track.prepend('做法 · ' + task.team.learning.title);
     item.append(track);
   }
 
@@ -2401,7 +2499,15 @@ const js = `
       return $('pair-omi').click();
     }
     try {
-      const result = await api('/native/team', 'POST', { bindingId: b.bindingId, enabled });
+      const display = enabled && b.teamEnabled;
+      if (display && !$('setup-text').hidden) {
+        $('setup-text').hidden = true;
+        $('team-instruction').value = '';
+        $('enable-team').textContent = '顯示協作指令';
+        return;
+      }
+      const result = display ? await api('/native/team') : await api('/native/team', 'POST', { bindingId: b.bindingId, enabled });
+      if (display && result.bindingId !== b.bindingId) return refresh();
       $('team-instruction').value = result.instruction || '';
       $('setup-text').dataset.binding = b.bindingId;
       $('setup-text').hidden = !enabled;
@@ -2448,11 +2554,14 @@ const js = `
     if (!prompt || $('quick-submit').disabled) return;
     const mode = state.mode || 'smart';
     const route = mode.startsWith('to:') ? { requestedTarget: mode.slice(3), kind: 'background' } : { teamMode: mode };
+    if (mode === 'project') route.reference = $('reference').value.trim();
     state.sending = true;
     renderGoal();
     try {
       const res = await api('/tasks', 'POST', { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
       if ($('goal').value.trim() === prompt) $('goal').value = '';
+      $('reference').value = '';
+      $('source-option').open = false;
       await refresh();
       document.querySelector('[data-filter="all"]').click();
       switchTab('tasks');
@@ -2843,6 +2952,11 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
         </div>
       </div>
       <p class="hint" id="goal-help" aria-live="polite"></p>
+      <details class="team-note" id="source-option" hidden>
+        <summary>提供核對原文（選填）</summary>
+        <label class="hint" for="reference">貼上含關鍵事實的原句，僅供系統比對。兩位助手不會收到這段文字。</label>
+        <textarea id="reference" maxlength="500" rows="2" placeholder="例如，基本版每人月費 520 元"></textarea>
+      </details>
       <div class="actions-row">
         <button type="button" id="setup-link" class="primary sm">設定 Omi</button>
         <button type="button" id="sample" class="sm">試填一個例子</button>

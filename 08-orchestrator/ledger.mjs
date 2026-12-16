@@ -616,6 +616,7 @@ export class OrchestratorLedger {
     }
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
     if (patch.review) attempt.review = patch.review;
+    if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, 4000) : null;
     if (patch.error !== undefined) attempt.error = patch.error ? String(patch.error).slice(0, 1000) : null;
     if (typeof patch.uncertainExternalAction === 'boolean') {
@@ -982,6 +983,7 @@ export class OrchestratorLedger {
     taskId,
     {
       feedback,
+      reference = null,
       target = null,
       t3Allowed = true,
       nowMs = Date.now(),
@@ -1097,6 +1099,10 @@ export class OrchestratorLedger {
     task.executorMemberId = workerOwner;
     task.grantId = grant?.grantId || null;
     task.revisions.push(revisionRecord);
+    if (reference && task.team?.mode === 'project') {
+      task.team.reference = reference;
+      nextAttempt.referenceRetry = true;
+    }
     task.attempts.push(nextAttempt);
     task.currentAttemptId = nextAttemptId;
     task.pendingQuestion = null;

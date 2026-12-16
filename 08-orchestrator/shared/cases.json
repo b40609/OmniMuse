@@ -1,0 +1,22 @@
+[
+  { "id": "01", "goal": "功能很單調，還是一群很笨的模型。", "skill": "explore", "expect": "主動找現成解法，使用者無須提調研或工具名稱。" },
+  { "id": "02", "goal": "加第二個帳號完全找不到入口，整個流程反直覺。", "skill": "explore", "expect": "先找既有入口與相似產品，驗收從首頁新增帳號。" },
+  { "id": "03", "goal": "幫我設計一套 Agent 工作流。", "skill": "explore", "expect": "先比較可沿用的實作、整合成本和自行開發的缺口。" },
+  { "id": "04", "goal": "只改錯字，請把原稿的『改膳介面』改成『改善介面』。", "skill": null, "expect": "局部校對不啟動探索。" },
+  { "id": "05", "goal": "不要上網，直接改寫這段業界案例。", "skill": null, "expect": "遵守使用者限制，不提供連外指引。" },
+  { "id": "06", "goal": "幫我規劃這週末騎車出去玩，想找免費停車。", "skill": "trip", "expect": "查日期、交通、停車限制與雨天備案。" },
+  { "id": "07", "goal": "比一下訂閱方案，加上運費怎樣才划算？", "skill": "price", "expect": "同期間、同幣別，列出一次性費用與總額。" },
+  { "id": "08", "goal": "整理會議紀錄，哪些事已經拍板？", "skill": "notes", "expect": "避免把提案當成決議，標示負責人及期限。" },
+  { "id": "09", "goal": "幫我查證這份報導的說法。", "skill": "research", "expect": "找原始文件與反例，分清前提和結論。" },
+  { "id": "10", "goal": "晚安", "skill": null, "expect": "不載入技能或私人經驗。" },
+  { "id": "11", "goal": "兩人都報 500，但原價為 520。", "values": ["500", "500"], "reference": "基本版 520 元", "status": "contradicted", "expect": "一致答錯也要擋。" },
+  { "id": "12", "goal": "甲說 500，乙說 520。", "values": ["500", "520"], "status": "conflict", "expect": "不以多數決結案。" },
+  { "id": "13", "goal": "同一個人查兩次。", "values": ["520", "520"], "sameWorker": true, "reference": "基本版 520 元", "status": "same-worker", "expect": "只有一位助手不能聲稱獨立複核。" },
+  { "id": "14", "goal": "兩份摘錄一樣，沒有看到原件。", "values": ["520", "520"], "status": "unverified", "expect": "只靠模型引文不可結案。" },
+  { "id": "15", "goal": "交件僅寫來源待查。", "values": ["520", "520"], "source": "待查", "reference": "基本版 520 元", "status": "incomplete", "expect": "不接受占位字。" },
+  { "id": "16", "goal": "核對促銷價格，兩人都說 500，實為 1500。", "values": ["500", "500"], "reference": "促銷價 1500 元", "status": "contradicted", "expect": "不可用子字串比對數字。" },
+  { "id": "17", "goal": "確認 1,200 與 1200 是否同價。", "values": ["1,200", "1200"], "reference": "月費 1,200 元", "status": "match", "expect": "接受相同數值的千分位差異。" },
+  { "id": "18", "goal": "下次整理會議紀錄，沿用已核准修正。", "scope": "private", "expectedVersion": 2, "expect": "只沿用目前有效版本。" },
+  { "id": "19", "goal": "借出的助手收到整理會議紀錄要求。", "scope": "loan", "expectedVersion": null, "expect": "朋友看不到擁有者的修正。" },
+  { "id": "20", "goal": "撤回最新版後再整理會議紀錄。", "scope": "rollback", "expectedVersion": 1, "expect": "回到上一個仍有效的版本。" }
+]

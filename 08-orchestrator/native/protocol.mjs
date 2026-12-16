@@ -12,7 +12,9 @@ import {
 } from './doorbell.mjs';
 import { NATIVE_BASE_PATH, OAuthError, createNativeOAuth } from './oauth.mjs';
 import { canonicalJson, sha256Hex } from './store.mjs';
-import { checkValue, coordinator, planTeam, followUp, reviewTeam, teamInbox } from './team.mjs';
+import { coordinator, planTeam, followUp, reviewTeam, teamInbox } from './team.mjs';
+import { checkValue, missingFields, parseEvidence, verifyDocument } from './evidence.mjs';
+import { guidance, prepareGoal } from './guidance.mjs';
 
 const MAX_OAUTH_BODY = 16 * 1024;
 const MAX_API_BODY = 256 * 1024;
@@ -249,7 +251,7 @@ export function createNativeMuseProtocol({
     };
   }
 
-  function handleCommand(auth, body, nowMs) {
+  function handleCommand(auth, body, nowMs, sourceCheck = null) {
     if (body.bindingId && body.bindingId !== auth.bindingId) {
       throw new OAuthError('invalid_request', 'bindingId does not match Bearer grant', 403);
     }
@@ -325,6 +327,12 @@ export function createNativeMuseProtocol({
         return saveAndReturn(200, { ok: true, command });
       }
       if (!binding.teamConnected) return { status: 409, payload: { error: 'connect-first' } };
+      if (command === 'team.prepare') {
+        if (typeof body.goal !== 'string' || !body.goal.trim() || body.goal.length > 8000) {
+          return { status: 400, payload: { error: 'invalid-goal' } };
+        }
+        return saveAndReturn(200, { ok: true, command });
+      }
       const context = { ledger, store, binding, body, commandKey, nowMs };
       let result;
       if (command === 'team.start' || command === 'team.plan') result = planTeam(context);
@@ -409,10 +417,20 @@ export function createNativeMuseProtocol({
         if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 4000) {
           return { status: 409, payload: { error: 'summary-required-1-to-4000' } };
         }
-        const missing = task.requiredFields?.filter(field => !body.summary.includes(field));
+        const missing = missingFields(task.requiredFields, body.summary);
         if (missing?.length) return { status: 409, payload: { error: 'missing-required-fields', missing } };
         if (task.check && !checkValue(body.summary)) {
           return { status: 409, payload: { error: 'check-value-required', message: '最後一行請寫「核對值：答案」，最多 100 字' } };
+        }
+        if (task.check && checkValue(body.summary) !== '待查') {
+          const citation = parseEvidence(body.summary);
+          if (!citation) return { status: 409, payload: { error: 'citation-required',
+            message: '分行填寫「來源：網址或文件名」「原文：包含核對值的原文（4–500 字）」及「核對值：答案」' } };
+          if (sourceCheck === null && task.teamRoot && task.ownerMemberId === OWNER_MEMBER_ID &&
+              binding.ownerMemberId === OWNER_MEMBER_ID && !task.grantId) {
+            // Recheck the binding, receipt, attempt and stop state after any network wait.
+            return verifyDocument(citation).then(result => handleCommand(auth, body, now(), result));
+          }
         }
         if (task.team) review = reviewTeam(ledger.load(), binding, body);
       }
@@ -429,6 +447,7 @@ export function createNativeMuseProtocol({
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
         status: disposition === 'done' ? 'done' : 'failed',
         review,
+        sourceCheck,
         summary: body.summary ? String(body.summary).slice(0, 4000) : null,
         error: disposition === 'blocked' ? String(body.error || 'worker-blocked').slice(0, 400) : null,
       }, nowMs);
@@ -687,7 +706,21 @@ export function createNativeMuseProtocol({
       if (req.method === 'POST' && sub === '/commands') {
         const auth = oauth.authenticateBearer(req.headers.authorization, nowMs);
         const body = await readBody(req, MAX_API_BODY);
-        const result = handleCommand(auth, body, nowMs);
+        const result = await handleCommand(auth, body, nowMs);
+        // Do not cache private notes in receipts. A replay after rollback must
+        // resolve the current version under the current binding.
+        if (result.status === 200 && ['team.prepare', 'team.start', 'team.plan', 'task.claim'].includes(result.payload.command) &&
+            auth.workerId === 'omi') {
+          const state = ledger.load();
+          const task = state.tasks.find(t => t.taskId === result.payload.taskId);
+          const binding = store.getActiveBindingForWorker('omi');
+          if (result.payload.command === 'team.prepare' && binding?.bindingId === auth.bindingId) {
+            result.payload.guidance = prepareGoal(state, body.goal, binding, now());
+          } else if (task?.team && task.currentAttemptId === result.payload.attemptId && task.status === 'in_progress' &&
+              !state.paused.active && coordinator(binding) && binding.bindingId === auth.bindingId) {
+            result.payload.guidance = guidance(state, task, binding, now());
+          }
+        }
         sendJson(res, result.status, result.payload);
         return true;
       }

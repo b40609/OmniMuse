@@ -32,6 +32,15 @@ let server;
 let handler;
 server = http.createServer((req, res) => {
   const path = req.url.split('?')[0];
+  if (path === '/fixture/revised') {
+    const ledger = handler.ledger;
+    const root = ledger.listTasks().find(t => t.team);
+    ledger.recordAttemptUpdate(root.taskId, root.currentAttemptId, { status: 'done', summary: '甲比較便宜' });
+    const revised = ledger.requestRevision(root.taskId, { feedback: '加上設定費', actorMemberId: 'owner' });
+    ledger.recordAttemptUpdate(root.taskId, revised.attempt.attemptId, { status: 'done', summary: '甲第一年 6000 元' });
+    res.end('ok');
+    return;
+  }
   const fn = (path === '/app' || path.startsWith('/api/member/v1/'))
     ? () => handler.member.handlePublicMemberRequest(req, res)
     : () => handler(req, res);
@@ -55,7 +64,8 @@ server.listen(0, '127.0.0.1', () => {
     memberAllowedOrigins: [origin],
     routineTickMs: 0,
   });
-  for (const workerId of ['muse-trial', 'omi']) {
+  handler.ledger.registerWorker({ id: 'fixture-second', label: '松子', lendable: false });
+  for (const workerId of ['muse-trial', 'omi', 'fixture-second']) {
     const { binding } = handler.nativeStore.createPairing({ workerId });
     handler.nativeStore.mutate(s => Object.assign(s.bindings[binding.bindingId], {
       status: 'ready', backgroundReplyVerified: true, teamEnabled: workerId === 'omi', teamConnected: workerId === 'omi',
@@ -151,18 +161,28 @@ def main():
                 assert check_viewport_metrics(page)["minInputFont"] >= 16
                 worker.locator('.skill-form button').click()
                 page.wait_for_selector('#workers-list :text("比較年費")')
+                page.click('#enable-team:has-text("顯示協作指令")')
+                page.wait_for_selector('#enable-team:has-text("收起協作指令")')
+                assert 'team.prepare' in page.input_value('#team-instruction')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#enable-team')
+                assert page.is_hidden('#setup-text')
                 page.click('.mob-nav [data-tab="inbox"]')
                 page.click('#mode-name')
                 assert '小禾' not in page.inner_text('#choices')
                 assert page.locator('#choices button[value="to:muse-trial"]').count() == 1
                 page.click('#choices button[value="project"]')
                 page.click('#sample')
+                page.click('#source-option summary')
+                page.fill('#reference', '甲每月 500 元')
+                assert check_viewport_metrics(page)["overflow"] <= 0
                 page.click('#quick-submit')
                 page.wait_for_selector('#tasks .step-track')
                 assert '等待 Omi' in page.inner_text('#tasks .step-track')
                 def compare_fixture(route):
                     data = route.fetch().json()
                     team = data["tasks"][0]["team"]
+                    assert team["reference"] == "甲每月 500 元"
                     team["steps"] = [
                         {"workerId": "muse-trial", "taskId": "example-a", "criterion": "月費"},
                         {"workerId": "muse-trial", "taskId": "example-b", "criterion": "限制"},
@@ -177,6 +197,23 @@ def main():
                 assert '500 ／ 520' in comparison and '同一位 Muse' in comparison
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.unroute("**/operator/api/tasks", compare_fixture)
+                assert page.request.post(origin + "/fixture/revised").ok
+                page.click("#refresh-btn")
+                page.click('#tasks summary:has-text("下次也這樣做")')
+                lesson = page.get_by_label("下次沿用的做法")
+                assert lesson.input_value() == "加上設定費"
+                lesson.fill("先列出一次性費用")
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#tasks button:has-text("讓 Omi 記住")')
+                page.click('#tasks summary:has-text("Omi 已記住")')
+                assert '先列出一次性費用' in page.inner_text('#tasks')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#tasks button:has-text("撤回並回到")')
+                page.click('#tasks summary:has-text("查看修正紀錄")')
+                assert '已撤回' in page.inner_text('#tasks')
+                page.set_viewport_size({"width": 1280, "height": 900})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.click('#tasks summary:has-text("查看修正紀錄")')
                 page.set_viewport_size(device['viewport'])
 
                 # Dispatch
@@ -317,6 +354,9 @@ def main():
                 fpage.wait_for_selector('#panel-tasks:not([hidden]) #tasks-list .row-item')
                 m_f_tasks = check_viewport_metrics(fpage)
                 assert m_f_tasks["overflow"] <= 0, m_f_tasks
+                member_tasks = fpage.request.get(origin + '/api/member/v1/tasks')
+                assert member_tasks.ok
+                assert '先列出一次性費用' not in member_tasks.text() and '加上設定費' not in member_tasks.text()
 
                 # Owner verifies privacy redaction & consented break-glass workflow
                 phase[0] = "owner-redaction-and-breakglass"

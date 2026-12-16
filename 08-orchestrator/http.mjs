@@ -3,7 +3,9 @@
 // Also instantiates and exposes the isolated public Member Portal handler (/app, /api/member/v1/*).
 
 import { randomUUID } from 'node:crypto';
-import { comparison, coordinatorInstructions, isReady, teamRequest } from './native/team.mjs';
+import { comparison, coordinatorInstructions, isReady, roster, teamRequest } from './native/team.mjs';
+import { changeLesson, lessonView } from './native/guidance.mjs';
+import { ownerReference } from './native/evidence.mjs';
 import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
@@ -471,6 +473,15 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method === 'GET' && sub === '/native/team') {
+        const primary = nativeStore.getActiveBindingForWorker('omi');
+        if (!isReady(primary, OWNER_MEMBER_ID) || !primary.teamEnabled) {
+          throw new PolicyError('team-offline', '請先啟用 Omi 協作');
+        }
+        sendJson(res, 200, { bindingId: primary.bindingId, instruction: coordinatorInstructions(primary.bindingId) });
+        return true;
+      }
+
       if (req.method === 'POST' && sub === '/native/team') {
         const body = await readJsonBody(req);
         const primary = nativeStore.getActiveBindingForWorker('omi');
@@ -560,8 +571,12 @@ export function createOrchestratorHandler({
         const worker = parsedUrl.searchParams.get('worker') || null;
         const ownerMemberId = parsedUrl.searchParams.get('memberId') || null;
         const tasks = ledger.listTasks({ status, worker, ownerMemberId, viewerMemberId: OWNER_MEMBER_ID });
+        const snapshot = ledger.load();
+        const nowMs = Date.now();
         for (const task of tasks) {
-          if (task.team?.check && !task.redacted) task.team.comparison = comparison({ tasks }, task);
+          if (!task.team || task.redacted) continue;
+          task.team.comparison = comparison(snapshot, task);
+          task.team.learning = lessonView(snapshot, task, nowMs);
         }
         sendJson(res, 200, { tasks });
         return true;
@@ -632,6 +647,12 @@ export function createOrchestratorHandler({
         const team = body.teamMode ? teamRequest(body.teamMode, nativeStore.getActiveBindingForWorker('omi')) : null;
         if (team) Object.assign(body, { requestedTarget: 'omi', kind: 'background', t3Allowed: false, live: true, requireReady: true });
         const state = ledger.load();
+        if (team?.mode === 'project') {
+          if (roster(state, nativeStore, Date.now()).length < 2) {
+            throw new PolicyError('route-refused', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
+          }
+          if (body.reference) team.reference = ownerReference(body.reference);
+        }
         const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
         const preview = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
         const targetWorker = preview.target ? state.workers[preview.target] : null;
@@ -704,23 +725,52 @@ export function createOrchestratorHandler({
         return true;
       }
 
-      const actionMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/(report|stop-request|stop-confirm|handoff|answer|freeze-tree|revise)$/.exec(sub);
+      const actionMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/(report|stop-request|stop-confirm|handoff|answer|freeze-tree|revise|lesson|reference)$/.exec(sub);
       if (req.method === 'POST' && actionMatch) {
         const [, taskId, action] = actionMatch;
         const body = await readJsonBody(req);
-        if (action === 'revise') {
+        if (action === 'lesson') {
+          const result = changeLesson(ledger, taskId, body, nativeStore.getActiveBindingForWorker('omi'));
+          sendJson(res, 200, { ok: true, ...result });
+          return true;
+        }
+        if (action === 'reference' || action === 'revise') {
           const state = ledger.load();
+          let reference;
+          if (action === 'reference') {
+            const task = state.tasks.find(t => t.taskId === taskId);
+            const binding = nativeStore.getActiveBindingForWorker('omi');
+            if (task?.ownerMemberId !== OWNER_MEMBER_ID || task.team?.mode !== 'project' ||
+                task.team.bindingId !== binding?.bindingId || task.grantId) {
+              throw new PolicyError('task-forbidden', '只能補充自己的協作任務');
+            }
+            teamRequest('project', binding);
+            if (task.currentAttemptId !== body.attemptId || !['blocked', 'in_progress'].includes(task.status) ||
+                task.pendingQuestion || state.paused.active || task.attempts.find(a => a.attemptId === body.attemptId)?.stopState !== 'none') {
+              throw new PolicyError('revision-refused', '請先更新或回覆待決問題');
+            }
+            reference = ownerReference(body.reference);
+            if (task.status === 'in_progress') {
+              task.team.reference = reference;
+              ledger.save(state);
+              ledger.appendEvent('team-reference', { taskId, attemptId: body.attemptId });
+              const doorbell = await native.maybeRingDoorbell('omi', taskId).catch(() => null);
+              sendJson(res, 200, { ok: true, doorbell });
+              return true;
+            }
+          }
           const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
           const revised = ledger.requestRevision(taskId, {
-            feedback: body.feedback,
-            target: body.target || null,
+            reference,
+            feedback: reference ? '已補上核對原件，請重新查看核對結果。' : body.feedback,
+            target: reference ? 'omi' : body.target || null,
             t3Allowed: body.t3Allowed !== false,
             actorMemberId: OWNER_MEMBER_ID,
             allowedWorkerIds,
             grantsByWorker,
           });
           let doorbell = null;
-          if (body.live !== false) {
+          if (reference || body.live !== false) {
             const activeNative = nativeStore.getActiveBindingForWorker(revised.attempt.worker);
             if (activeNative && activeNative.status === 'ready') {
               try {
