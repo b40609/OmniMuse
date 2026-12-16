@@ -201,9 +201,9 @@ const css = `
     z-index: 30;
     background: var(--surface);
     border-top: 1px solid var(--border);
-    padding: 6px 6px max(6px, env(safe-area-inset-bottom));
+    padding: 6px 4px max(6px, env(safe-area-inset-bottom));
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 2px;
   }
   .mob-tab {
@@ -761,6 +761,15 @@ const css = `
   @media (min-width: 760px) {
     #toast { bottom: 24px; }
   }
+  select { display: none; }
+  .invite-result {
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    display: grid;
+    gap: 10px;
+  }
   .hidden { display: none !important; }
 `;
 
@@ -772,13 +781,19 @@ const js = `
     summary: null,
     tasks: [],
     routines: [],
+    membersData: null,
     events: [],
     activePair: null, // { workerId, bindingId, generation, setupInstruction, expiresAt }
+    latestInvite: null, // { code, inviteUrl, label, expiresAt }
     pairPollTimer: null,
     countdownTimer: null,
     confirmingRevokeId: null,
     revisingTaskId: null,
+    inspectingTaskId: null,
+    unlockedTaskPreview: null, // { inspectionId, task }
     confirmingDeleteRoutineId: null,
+    confirmingRevokeMemberId: null,
+    confirmingRevokeGrantId: null,
   };
 
   // Theme preference
@@ -986,6 +1001,46 @@ const js = `
       return;
     }
 
+    for (const g of attn.pendingGrantApprovals || []) {
+      const item = document.createElement('div');
+      item.className = 'row-item';
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const title = document.createElement('div');
+      title.className = 'row-title';
+      title.textContent = '雙向借用確認：' + g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+      const pill = document.createElement('span');
+      pill.className = 'pill accent';
+      pill.textContent = '待你同意';
+      top.append(title, pill);
+      const meta = document.createElement('div');
+      meta.className = 'row-meta';
+      meta.textContent = '每日上限 ' + g.dailyTaskCap + ' 次 · 代理間協作：' + (g.capabilities?.agent_to_agent ? '允許' : '關閉') + (g.note ? ' · ' + g.note : '');
+      const row = document.createElement('div');
+      row.className = 'actions-row';
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button'; okBtn.className = 'primary sm'; okBtn.textContent = '同意雙向授權';
+      okBtn.addEventListener('click', async () => {
+        try {
+          await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
+          showToast('雙向借用已生效');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      const rejBtn = document.createElement('button');
+      rejBtn.type = 'button'; rejBtn.className = 'danger-ghost sm'; rejBtn.textContent = '婉拒提案';
+      rejBtn.addEventListener('click', async () => {
+        try {
+          await api('/grants/' + encodeURIComponent(g.grantId) + '/revoke', 'POST', { reason: 'owner-declined' });
+          showToast('已婉拒提案');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      row.append(okBtn, rejBtn);
+      item.append(top, meta, row);
+      list.append(item);
+    }
+
     for (const q of attn.questions || []) {
       const item = document.createElement('div');
       item.className = 'row-item';
@@ -1157,7 +1212,73 @@ const js = `
       }
       item.append(details);
 
-      if (cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
+      if (task.redacted) {
+        const privMeta = document.createElement('div');
+        privMeta.className = 'row-meta';
+        privMeta.textContent = '成員 ' + task.ownerMemberId + ' 的隔離任務（平時僅見中繼資料與資源使用，不讀內文）';
+        item.append(privMeta);
+        const inspRow = document.createElement('div');
+        inspRow.className = 'actions-row';
+        const inspBtn = document.createElement('button');
+        inspBtn.type = 'button';
+        inspBtn.className = 'sm';
+        inspBtn.textContent = state.inspectingTaskId === task.taskId ? '收起例外查閱申請' : '申請例外查閱（事前告知）';
+        inspBtn.addEventListener('click', () => {
+          state.inspectingTaskId = state.inspectingTaskId === task.taskId ? null : task.taskId;
+          renderTasks();
+        });
+        inspRow.append(inspBtn);
+        item.append(inspRow);
+
+        if (state.inspectingTaskId === task.taskId) {
+          const ibox = document.createElement('div');
+          ibox.className = 'revise-box';
+          const rInput = document.createElement('textarea');
+          rInput.placeholder = '填寫具體查閱理由（必填，將立刻事前告知該成員並寫入不可竄改稽核紀錄）…';
+          let inspMode = 'consented';
+          const modeGroup = document.createElement('div');
+          modeGroup.className = 'seg-track';
+          modeGroup.setAttribute('role', 'radiogroup');
+          modeGroup.setAttribute('aria-label', '例外查閱模式');
+          for (const [val, txt] of [['consented', '標準：先告知等成員同意（30分）'], ['emergency', '緊急單方解鎖（事前告知＋永久稽核）']]) {
+            const lbl = document.createElement('label');
+            lbl.className = 'seg-opt';
+            const rad = document.createElement('input');
+            rad.type = 'radio';
+            rad.name = 'insp-mode-' + task.taskId;
+            rad.value = val;
+            if (val === inspMode) rad.checked = true;
+            rad.addEventListener('change', () => { if (rad.checked) inspMode = val; });
+            const sp = document.createElement('span');
+            sp.textContent = txt;
+            lbl.append(rad, sp);
+            modeGroup.append(lbl);
+          }
+          const iActs = document.createElement('div');
+          iActs.className = 'actions-row';
+          const sendI = document.createElement('button');
+          sendI.type = 'button'; sendI.className = 'primary sm'; sendI.textContent = '送出例外查閱申請';
+          sendI.addEventListener('click', async () => {
+            const reason = rInput.value.trim();
+            if (reason.length < 6) return pushAlert('請填寫至少 6 字的具體理由');
+            try {
+              const res = await api('/inspections/request', 'POST', { taskId: task.taskId, reason, mode: inspMode, ttlMinutes: 30 });
+              state.inspectingTaskId = null;
+              showToast(res.inspection.mode === 'emergency' ? '已記入事前告知並緊急解鎖，請至「成員」頁檢視' : '已送出事前告知，等待成員同意');
+              await refresh();
+              switchTab('members');
+            } catch (err) { pushAlert('申請失敗：' + err.message); }
+          });
+          const cancelI = document.createElement('button');
+          cancelI.type = 'button'; cancelI.className = 'sm'; cancelI.textContent = '取消';
+          cancelI.addEventListener('click', () => { state.inspectingTaskId = null; renderTasks(); });
+          iActs.append(sendI, cancelI);
+          ibox.append(rInput, modeGroup, iActs);
+          item.append(ibox);
+        }
+      }
+
+      if (!task.redacted && cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
         const revRow = document.createElement('div');
         revRow.className = 'actions-row';
         const revToggleBtn = document.createElement('button');
@@ -1236,7 +1357,7 @@ const js = `
         }
       }
 
-      if (cur && task.status !== 'done' && task.status !== 'cancelled') {
+      if (!task.redacted && cur && task.status !== 'done' && task.status !== 'cancelled') {
         const actions = document.createElement('div');
         actions.className = 'actions-row';
 
@@ -1441,6 +1562,18 @@ const js = `
           });
           row.append(revBtn);
         }
+        const lendToggle = document.createElement('button');
+        lendToggle.type = 'button';
+        lendToggle.className = 'sm';
+        lendToggle.textContent = w.lendable ? '出借：已開放申請' : '出借：已鎖定';
+        lendToggle.addEventListener('click', async () => {
+          try {
+            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { lendable: !w.lendable });
+            showToast(w.label + (w.lendable ? ' 已鎖定不出借' : ' 已開放雙向出借申請'));
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        row.append(lendToggle);
       }
 
       for (const [label, q] of [['可用', 'available'], ['耗盡', 'exhausted'], ['未知', 'unknown']]) {
@@ -1667,22 +1800,348 @@ const js = `
     }
   }
 
+  function renderMembers() {
+    const md = state.membersData;
+    if (!md) return;
+
+    // 1. Invite box & existing invites
+    const invBox = $('latest-invite-box');
+    if (state.latestInvite) {
+      invBox.classList.remove('hidden');
+      $('latest-invite-url').value = state.latestInvite.inviteUrl;
+      $('latest-invite-meta').textContent = '對象備註：' + state.latestInvite.label + ' · 有效至 ' + state.latestInvite.expiresAt.slice(0, 16).replace('T', ' ') + ' UTC（一次性使用）';
+    } else {
+      invBox.classList.add('hidden');
+    }
+
+    const invList = $('invites-list');
+    invList.textContent = '';
+    const openInvites = (md.invites || []).filter(i => i.usable);
+    if (!openInvites.length) {
+      const e = document.createElement('div');
+      e.className = 'row-meta';
+      e.textContent = '目前沒有尚未領取的邀請碼。';
+      invList.append(e);
+    } else {
+      for (const inv of openInvites) {
+        const row = document.createElement('div');
+        row.className = 'row-item';
+        const top = document.createElement('div');
+        top.className = 'row-top';
+        const t = document.createElement('div');
+        t.className = 'row-title';
+        t.textContent = inv.label + (inv.kind === 'relogin' ? '（重登碼）' : '（新成員邀請）');
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'danger-ghost sm'; btn.textContent = '作廢邀請碼';
+        btn.addEventListener('click', async () => {
+          try {
+            await api('/members/invites/' + encodeURIComponent(inv.inviteId) + '/revoke', 'POST', {});
+            showToast('已作廢邀請碼');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        top.append(t, btn);
+        const meta = document.createElement('div');
+        meta.className = 'row-meta num';
+        meta.textContent = inv.inviteId + ' · 到期：' + inv.expiresAt.slice(0, 16).replace('T', ' ') + ' UTC';
+        row.append(top, meta);
+        invList.append(row);
+      }
+    }
+
+    // 2. Members list (privacy-preserving resource summary)
+    const mList = $('members-list');
+    mList.textContent = '';
+    const friends = (md.members || []).filter(m => m.role === 'member');
+    if (!friends.length) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      const p = document.createElement('p');
+      p.textContent = '尚未邀請任何朋友。在上方產生一次性邀請連結傳給朋友即可加入（無須安裝 Tailscale）。';
+      e.append(p);
+      mList.append(e);
+    } else {
+      for (const m of friends) {
+        const row = document.createElement('article');
+        row.className = 'row-item';
+        const top = document.createElement('div');
+        top.className = 'row-top';
+        const title = document.createElement('div');
+        title.className = 'row-title';
+        title.textContent = m.displayName + '（' + m.memberId + '）';
+        const pill = document.createElement('span');
+        pill.className = m.status === 'active' ? 'pill ok' : (m.status === 'suspended' ? 'pill warn' : 'pill err');
+        pill.textContent = m.status === 'active' ? '使用中' : (m.status === 'suspended' ? '已暫停' : '已撤銷');
+        top.append(title, pill);
+
+        const meta = document.createElement('div');
+        meta.className = 'row-meta num';
+        meta.textContent = '任務總計 ' + m.taskCount + '（進行中 ' + m.activeTaskCount + '）· 自建 Muse ' + m.workerCount + ' 台 · 本機 T3：' + (m.t3Allowed ? '特例開放' : '禁止');
+
+        const acts = document.createElement('div');
+        acts.className = 'actions-row';
+        if (m.status === 'active') {
+          const reloginBtn = document.createElement('button');
+          reloginBtn.type = 'button'; reloginBtn.className = 'sm'; reloginBtn.textContent = '發一次性重登連結';
+          reloginBtn.addEventListener('click', async () => {
+            try {
+              const res = await api('/members/invites', 'POST', { label: m.displayName + ' 重登', ttlHours: 24, reloginMemberId: m.memberId });
+              state.latestInvite = { code: res.code, inviteUrl: res.inviteUrl, label: res.invite.label, expiresAt: res.invite.expiresAt };
+              showToast('已產生重登連結，可直接一鍵複製');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const suspBtn = document.createElement('button');
+          suspBtn.type = 'button'; suspBtn.className = 'sm'; suspBtn.textContent = '暫停帳號';
+          suspBtn.addEventListener('click', async () => {
+            try {
+              await api('/members/' + encodeURIComponent(m.memberId) + '/status', 'POST', { status: 'suspended', reason: 'owner-ui' });
+              showToast('已暫停 ' + m.displayName);
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button'; revBtn.className = 'danger-ghost sm'; revBtn.textContent = '撤銷成員';
+          revBtn.addEventListener('click', () => { state.confirmingRevokeMemberId = m.memberId; renderMembers(); });
+          acts.append(reloginBtn, suspBtn, revBtn);
+        } else if (m.status === 'suspended') {
+          const resBtn = document.createElement('button');
+          resBtn.type = 'button'; resBtn.className = 'primary sm'; resBtn.textContent = '恢復使用';
+          resBtn.addEventListener('click', async () => {
+            try {
+              await api('/members/' + encodeURIComponent(m.memberId) + '/status', 'POST', { status: 'active' });
+              showToast('已恢復 ' + m.displayName);
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          acts.append(resBtn);
+        }
+        row.append(top, meta);
+        if (acts.children.length) row.append(acts);
+
+        if (state.confirmingRevokeMemberId === m.memberId) {
+          const pop = document.createElement('div');
+          pop.className = 'confirm-inline';
+          const txt = document.createElement('span');
+          txt.textContent = '確定撤銷「' + m.displayName + '」？將立刻登出 Session、撤銷所有雙向借用並送出 410 拆鉤。';
+          const yes = document.createElement('button');
+          yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認撤銷成員';
+          yes.addEventListener('click', async () => {
+            try {
+              await api('/members/' + encodeURIComponent(m.memberId) + '/status', 'POST', { status: 'revoked', reason: 'owner-ui-revoke' });
+              state.confirmingRevokeMemberId = null;
+              showToast('已撤銷成員並終止相關借用');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const no = document.createElement('button');
+          no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
+          no.addEventListener('click', () => { state.confirmingRevokeMemberId = null; renderMembers(); });
+          pop.append(txt, yes, no);
+          row.append(pop);
+        }
+        mList.append(row);
+      }
+    }
+
+    // 3. Populate lend-to-friend segmented radio selectors (zero <select> for strict WebKit CSP)
+    const wTrack = $('lend-worker-track');
+    const bTrack = $('lend-borrower-track');
+    const lendableOwn = Object.values(state.summary?.workers || {}).filter(w => (w.ownerMemberId || 'owner') === 'owner' && w.lendable && w.id !== 't3');
+    const activeFriends = friends.filter(m => m.status === 'active');
+    const prevW = $('owner-lend-form').querySelector('input[name="workerId"]:checked')?.value || null;
+    const prevB = $('owner-lend-form').querySelector('input[name="borrowerMemberId"]:checked')?.value || null;
+    wTrack.textContent = '';
+    lendableOwn.forEach((w, idx) => {
+      const lbl = document.createElement('label');
+      lbl.className = 'seg-opt';
+      const r = document.createElement('input');
+      r.type = 'radio'; r.name = 'workerId'; r.value = w.id;
+      if (prevW ? prevW === w.id : idx === 0) r.checked = true;
+      const sp = document.createElement('span');
+      sp.textContent = w.label + '（' + w.id + '）';
+      lbl.append(r, sp);
+      wTrack.append(lbl);
+    });
+    bTrack.textContent = '';
+    activeFriends.forEach((f, idx) => {
+      const lbl = document.createElement('label');
+      lbl.className = 'seg-opt';
+      const r = document.createElement('input');
+      r.type = 'radio'; r.name = 'borrowerMemberId'; r.value = f.memberId;
+      if (prevB ? prevB === f.memberId : idx === 0) r.checked = true;
+      const sp = document.createElement('span');
+      sp.textContent = f.displayName;
+      lbl.append(r, sp);
+      bTrack.append(lbl);
+    });
+    const canProposeLend = lendableOwn.length > 0 && activeFriends.length > 0;
+    $('owner-lend-form').classList.toggle('hidden', !canProposeLend);
+    $('owner-lend-hint').classList.toggle('hidden', canProposeLend);
+
+    // 4. Mutual grants list
+    const gList = $('owner-grants-list');
+    gList.textContent = '';
+    const grants = md.grants || [];
+    if (!grants.length) {
+      const e = document.createElement('div');
+      e.className = 'row-meta';
+      e.textContent = '尚無跨成員雙向借用紀錄。';
+      gList.append(e);
+    } else {
+      for (const g of grants) {
+        const row = document.createElement('div');
+        row.className = 'row-item';
+        const top = document.createElement('div');
+        top.className = 'row-top';
+        const t = document.createElement('div');
+        t.className = 'row-title';
+        t.textContent = g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+        const p = document.createElement('span');
+        p.className = g.status === 'active' ? 'pill ok' : (g.status === 'revoked' ? 'pill err' : 'pill warn');
+        p.textContent = g.status === 'active' ? '雙向生效中' : (g.status === 'revoked' ? '已撤銷' : '等待對方確認');
+        top.append(t, p);
+        const meta = document.createElement('div');
+        meta.className = 'row-meta num';
+        meta.textContent = '每日上限 ' + g.dailyTaskCap + ' · 代理協作：' + (g.capabilities?.agent_to_agent ? '開' : '關') + ' · 到期：' + (g.expiresAt || '').slice(0, 10);
+        const acts = document.createElement('div');
+        acts.className = 'actions-row';
+        if ((g.status === 'proposed_by_lender' && g.borrowerMemberId === 'owner') || (g.status === 'proposed_by_borrower' && g.lenderMemberId === 'owner')) {
+          const ab = document.createElement('button');
+          ab.type = 'button'; ab.className = 'primary sm'; ab.textContent = '同意雙向授權';
+          ab.addEventListener('click', async () => {
+            try {
+              await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
+              showToast('雙向借用已生效');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          acts.append(ab);
+        }
+        if (g.status !== 'revoked') {
+          const rb = document.createElement('button');
+          rb.type = 'button'; rb.className = 'danger-ghost sm'; rb.textContent = '撤銷授權';
+          rb.addEventListener('click', () => { state.confirmingRevokeGrantId = g.grantId; renderMembers(); });
+          acts.append(rb);
+        }
+        row.append(top, meta);
+        if (acts.children.length) row.append(acts);
+        if (state.confirmingRevokeGrantId === g.grantId) {
+          const pop = document.createElement('div');
+          pop.className = 'confirm-inline';
+          const txt = document.createElement('span');
+          txt.textContent = '確定撤銷此借用？進行中的任務會立即收到停止訊號。';
+          const yes = document.createElement('button');
+          yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認撤銷借用';
+          yes.addEventListener('click', async () => {
+            try {
+              await api('/grants/' + encodeURIComponent(g.grantId) + '/revoke', 'POST', { reason: 'owner-ui-revoke' });
+              state.confirmingRevokeGrantId = null;
+              showToast('已撤銷授權並停工相關任務');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const no = document.createElement('button');
+          no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
+          no.addEventListener('click', () => { state.confirmingRevokeGrantId = null; renderMembers(); });
+          pop.append(txt, yes, no);
+          row.append(pop);
+        }
+        gList.append(row);
+      }
+    }
+
+    // 5. Break-glass inspections & hash-chained audit
+    const iList = $('owner-inspections-list');
+    iList.textContent = '';
+    const insps = md.inspections || [];
+    if (!insps.length) {
+      const e = document.createElement('div');
+      e.className = 'row-meta';
+      e.textContent = '尚無例外查閱紀錄（平時保持盲視隔離；若需排查朋友任務，請在「任務」頁點選「申請例外查閱」）。';
+      iList.append(e);
+    } else {
+      for (const ins of insps) {
+        const row = document.createElement('div');
+        row.className = 'row-item';
+        const top = document.createElement('div');
+        top.className = 'row-top';
+        const t = document.createElement('div');
+        t.className = 'row-title';
+        t.textContent = ins.targetMemberName + ' · 任務 ' + ins.scope.taskId + '（' + (ins.mode === 'emergency' ? '緊急單方' : '標準同意') + '）';
+        const p = document.createElement('span');
+        p.className = ins.effectiveActive ? 'pill warn' : (ins.status === 'pending_consent' ? 'pill accent' : 'pill');
+        p.textContent = ins.effectiveActive ? '已解鎖（已讀 ' + ins.readCount + ' 次）' : ins.status;
+        top.append(t, p);
+        const meta = document.createElement('div');
+        meta.className = 'row-meta';
+        let expText = '';
+        if (ins.expiresAt) {
+          const remMin = Math.ceil((Date.parse(ins.expiresAt) - Date.now()) / 60000);
+          expText = remMin > 0 ? (' · 剩餘約 ' + remMin + ' 分鐘') : ' · 已到期';
+        }
+        meta.textContent = '理由：' + ins.reason + expText;
+        row.append(top, meta);
+        if (ins.effectiveActive) {
+          const acts = document.createElement('div');
+          acts.className = 'actions-row';
+          const readBtn = document.createElement('button');
+          readBtn.type = 'button'; readBtn.className = 'primary sm'; readBtn.textContent = '讀取解鎖內容（記入稽核）';
+          readBtn.addEventListener('click', async () => {
+            try {
+              const res = await api('/inspections/' + encodeURIComponent(ins.inspectionId) + '/read', 'POST', {});
+              state.unlockedTaskPreview = { inspectionId: ins.inspectionId, task: res.task };
+              showToast('已讀取並追加雜湊鏈稽核紀錄');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const endBtn = document.createElement('button');
+          endBtn.type = 'button'; endBtn.className = 'danger-ghost sm'; endBtn.textContent = '提前結束查閱';
+          endBtn.addEventListener('click', async () => {
+            try {
+              await api('/inspections/' + encodeURIComponent(ins.inspectionId) + '/revoke', 'POST', {});
+              state.unlockedTaskPreview = null;
+              showToast('已提前關閉查閱並重新上鎖');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          acts.append(readBtn, endBtn);
+          row.append(acts);
+        }
+        if (state.unlockedTaskPreview && state.unlockedTaskPreview.inspectionId === ins.inspectionId) {
+          const prev = document.createElement('div');
+          prev.className = 'deliverable';
+          const tk = state.unlockedTaskPreview.task;
+          prev.textContent = '【已解鎖原文】\\n標題：' + tk.title + '\\n指示：' + tk.prompt;
+          row.append(prev);
+        }
+        iList.append(row);
+      }
+    }
+    const chainEl = $('breakglass-chain-pill');
+    chainEl.className = md.audit?.chainValid ? 'pill ok' : 'pill err';
+    chainEl.textContent = md.audit?.chainValid ? ('雜湊鏈完整（' + (md.audit.totalEntries || 0) + ' 筆）') : '雜湊鏈檢核異常！';
+  }
+
   async function refresh() {
     try {
-      const [summary, tasksData, routinesData, eventsData] = await Promise.all([
+      const [summary, tasksData, routinesData, membersData, eventsData] = await Promise.all([
         api('/status'),
         api('/tasks'),
         api('/routines'),
+        api('/members'),
         api('/events?limit=20'),
       ]);
       state.summary = summary;
       state.tasks = tasksData.tasks || [];
       state.routines = routinesData.routines || [];
+      state.membersData = membersData;
       state.events = eventsData.events || [];
       renderHeader(summary);
       renderInbox(summary);
       renderTasks();
       renderRoutines();
+      renderMembers();
       renderWorkers(summary);
       renderEvents(state.events);
     } catch (err) {
@@ -1874,6 +2333,64 @@ const js = `
     }
   });
 
+  // Member invite & mutual lending forms
+  $('invite-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('invite-form');
+    const btn = $('invite-submit-btn');
+    btn.disabled = true;
+    try {
+      const res = await api('/members/invites', 'POST', {
+        label: f.elements.label.value.trim(),
+        ttlHours: Number(f.elements.ttlHours.value || 72),
+        allowCustomWorkers: f.elements.allowCustomWorkers.checked,
+      });
+      state.latestInvite = {
+        code: res.code,
+        inviteUrl: res.inviteUrl,
+        label: res.invite.label,
+        expiresAt: res.invite.expiresAt,
+      };
+      f.reset();
+      showToast('已產生一次性邀請連結');
+      await refresh();
+    } catch (err) {
+      pushAlert('產生邀請失敗：' + err.message);
+    } finally { btn.disabled = false; }
+  });
+
+  $('copy-invite-btn').addEventListener('click', async () => {
+    if (!state.latestInvite) return;
+    const ok = await copyText(state.latestInvite.inviteUrl);
+    if (ok) {
+      $('copy-invite-btn').className = 'copied full';
+      $('copy-invite-btn').textContent = '已複製專屬邀請連結';
+      showToast('已複製連結，直接傳給朋友即可啟用');
+    } else {
+      pushAlert('請手動長按下方連結複製', true);
+    }
+  });
+
+  $('owner-lend-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('owner-lend-form');
+    const workerId = f.querySelector('input[name="workerId"]:checked')?.value || '';
+    const borrowerMemberId = f.querySelector('input[name="borrowerMemberId"]:checked')?.value || '';
+    if (!workerId || !borrowerMemberId) return pushAlert('請選擇出借工作者與對象');
+    try {
+      await api('/grants/propose', 'POST', {
+        workerId,
+        borrowerMemberId,
+        dailyTaskCap: Number(f.elements.dailyTaskCap.value || 15),
+        capabilities: { submit_task: true, ask_borrower: true, agent_to_agent: f.elements.a2a.checked },
+        note: f.elements.note.value.trim(),
+      });
+      f.reset();
+      showToast('已送出出借提案，待朋友點同意後雙向生效');
+      await refresh();
+    } catch (err) { pushAlert('送出提案失敗：' + err.message); }
+  });
+
   // Remove legacy Paperclip PWA Service Worker on this origin so offline fallback never hijacks /operator/orchestrator
   if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
     navigator.serviceWorker.getRegistrations().then(regs => {
@@ -1934,6 +2451,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     <button class="desk-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">派單</button>
     <button class="desk-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">任務</button>
     <button class="desk-tab" type="button" role="tab" data-tab="routines" aria-selected="false">例行排程</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="members" aria-selected="false">成員與授權</button>
     <button class="desk-tab" type="button" role="tab" data-tab="workers" aria-selected="false">連線與執行者</button>
   </nav>
 </header>
@@ -2131,7 +2649,86 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     </div>
   </section>
 
-  <!-- TAB 5: WORKERS & NATIVE PAIRING -->
+  <!-- TAB 5: MEMBERS, MUTUAL LENDING & BREAK-GLASS AUDIT -->
+  <section id="panel-members" class="panel" role="tabpanel" hidden>
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">私人朋友邀請制</h2>
+        <span class="sec-sub">一次性連結 · 免裝 Tailscale · 獨立隔離空間</span>
+      </div>
+      <div class="sec-body">
+        <form id="invite-form" class="form-stack">
+          <div class="field-grid">
+            <label class="field">對象備註
+              <input type="text" name="label" placeholder="例如：小明" required maxlength="80">
+            </label>
+            <label class="field">有效時數（1 ～ 168 小時）
+              <input type="number" name="ttlHours" value="72" min="1" max="168">
+            </label>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" name="allowCustomWorkers" checked>
+            <span>允許朋友掛載自己的 Muse 工作者（最多 3 台；永不開放本機 T3）</span>
+          </label>
+          <div class="actions-row">
+            <button id="invite-submit-btn" type="submit" class="primary">產生一次性邀請連結</button>
+          </div>
+        </form>
+        <div id="latest-invite-box" class="invite-result hidden">
+          <strong>專屬邀請連結已就緒（僅此顯示一次）</strong>
+          <div id="latest-invite-meta" class="row-meta"></div>
+          <input id="latest-invite-url" type="text" readonly aria-label="一次性邀請連結">
+          <button id="copy-invite-btn" type="button" class="primary full">一鍵複製專屬邀請連結</button>
+        </div>
+      </div>
+      <div id="invites-list" class="row-list"></div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">受邀朋友與盲視資源用量</h2>
+        <span class="sec-sub">平時僅見任務數與狀態 · 絕不讀取他人內文</span>
+      </div>
+      <div id="members-list" class="row-list"></div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">跨成員雙向借用授權</h2>
+        <span class="sec-sub">雙方點同意才生效 · 預設僅可出借非主力</span>
+      </div>
+      <div class="sec-body">
+        <div id="owner-lend-hint" class="row-meta">尚無活躍朋友或開放出借的工作者。請先邀請朋友，或在「連線」頁開啟非主力工作者出借。</div>
+        <form id="owner-lend-form" class="form-stack hidden">
+          <fieldset class="seg">
+            <legend>出借工作者</legend>
+            <div id="lend-worker-track" class="seg-track"></div>
+          </fieldset>
+          <fieldset class="seg">
+            <legend>出借對象</legend>
+            <div id="lend-borrower-track" class="seg-track"></div>
+          </fieldset>
+          <div class="field-grid">
+            <label class="field">每日任務上限<input type="number" name="dailyTaskCap" value="15" min="1" max="200"></label>
+            <label class="field">備註（選填）<input type="text" name="note" placeholder="例如：提供背景查證使用" maxlength="160"></label>
+          </div>
+          <label class="check-row"><input type="checkbox" name="a2a"><span>允許代理間協作（讓對方 Muse 呼叫此工作者，最大深度 2）</span></label>
+          <button type="submit" class="primary">發起雙向出借提案</button>
+        </form>
+      </div>
+      <div id="owner-grants-list" class="row-list"></div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <h2 class="sec-title">可稽核例外查閱（Break-Glass）</h2>
+        <span id="breakglass-chain-pill" class="pill ok">雜湊鏈完整</span>
+      </div>
+      <div id="owner-inspections-list" class="row-list"></div>
+    </div>
+  </section>
+
+  <!-- TAB 6: WORKERS & NATIVE PAIRING -->
   <section id="panel-workers" class="panel" role="tabpanel" hidden>
     <div class="section">
       <div class="sec-head">
@@ -2191,6 +2788,10 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
   <button class="mob-tab" type="button" role="tab" data-tab="routines" aria-selected="false">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
     <span>例行</span>
+  </button>
+  <button class="mob-tab" type="button" role="tab" data-tab="members" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    <span>成員</span>
   </button>
   <button class="mob-tab" type="button" role="tab" data-tab="workers" aria-selected="false">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a4 4 0 0 0-8 0v2"/></svg>

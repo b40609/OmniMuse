@@ -88,7 +88,7 @@ export class NativeProtocolStore {
     return result;
   }
 
-  createPairing({ workerId, workerLabel = workerId, doorbellEmail = null, replaceBindingId = null } = {}, nowMs = Date.now()) {
+  createPairing({ workerId, workerLabel = workerId, ownerMemberId = 'owner', doorbellEmail = null, replaceBindingId = null } = {}, nowMs = Date.now()) {
     if (!workerId || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(workerId)) {
       throw new Error('invalid-worker-id');
     }
@@ -126,6 +126,7 @@ export class NativeProtocolStore {
         bindingId,
         workerId,
         workerLabel: String(workerLabel || workerId).slice(0, 80),
+        ownerMemberId: String(ownerMemberId || 'owner').trim() || 'owner',
         generation,
         revision: 1,
         status: 'pairing', // pairing -> connected -> ready -> revoked
@@ -163,7 +164,7 @@ export class NativeProtocolStore {
 
   publicBinding(b) {
     if (!b) return null;
-    const copy = { ...b };
+    const copy = { ...b, ownerMemberId: b.ownerMemberId || 'owner' };
     delete copy.ticketHash;
     return copy;
   }
@@ -173,10 +174,11 @@ export class NativeProtocolStore {
     return this.publicBinding(state.bindings[bindingId] || null);
   }
 
-  listBindings() {
+  listBindings({ ownerMemberId = null } = {}) {
     const state = this.load();
     return Object.values(state.bindings)
       .map(b => this.publicBinding(b))
+      .filter(b => !ownerMemberId || b.ownerMemberId === ownerMemberId)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 

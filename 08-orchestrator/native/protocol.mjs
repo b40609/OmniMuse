@@ -1,7 +1,7 @@
 // Core OmniMuse Native Muse protocol HTTP controller (zero Paperclip, zero PostgreSQL).
 // Mountable both behind 07-paperclip/service/proxy.mjs (dual-track) and standalone server.mjs.
 
-import { PolicyError } from '../policy.mjs';
+import { OWNER_MEMBER_ID, PolicyError } from '../policy.mjs';
 import { buildTaskPromptBody } from '../adapters.mjs';
 import { loadNativeAssets } from './assets.mjs';
 import {
@@ -58,9 +58,9 @@ async function readBody(req, limit) {
   }
 }
 
-function computeSignalReference({ binding, tasks }) {
+function computeSignalReference({ binding, tasks, memberStore = null, nowMs = Date.now() }) {
   const tokens = [];
-  if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > Date.now()) {
+  if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs) {
     tokens.push(`challenge:${binding.challenge.nonce}`);
   }
   for (const task of tasks) {
@@ -70,6 +70,11 @@ function computeSignalReference({ binding, tasks }) {
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
     } else if (cur.status === 'queued') {
+      // If cross-member lent task, ensure mutual lending grant is still active before signaling
+      if (task.grantId && memberStore) {
+        const g = memberStore.findActiveGrant(task.ownerMemberId || OWNER_MEMBER_ID, cur.worker, nowMs);
+        if (!g || g.grantId !== task.grantId) continue;
+      }
       tokens.push(`queued:${task.taskId}:${cur.attemptId}`);
     } else if (cur.status === 'in_progress' && Array.isArray(task.answeredQuestions)) {
       const unconsumed = task.answeredQuestions.filter(q => !q.consumedAt);
@@ -86,6 +91,7 @@ function computeSignalReference({ binding, tasks }) {
 export function createNativeMuseProtocol({
   store,
   ledger,
+  memberStore = null,
   publicOrigin,
   basePath = NATIVE_BASE_PATH,
   doorbellEnvFile = null,
@@ -148,8 +154,25 @@ export function createNativeMuseProtocol({
     const queuedTasks = [];
     const resumedTasks = [];
     const stopRequests = [];
+    const delegatedResults = [];
 
     for (const task of ledgerState.tasks) {
+      // Collect terminal delegated child results initiated by this worker for active parent tasks
+      if (task.initiatedByWorkerId === binding.workerId && ['done', 'blocked', 'failed', 'cancelled'].includes(task.status)) {
+        const parent = task.parentTaskId ? ledgerState.tasks.find(p => p.taskId === task.parentTaskId) : null;
+        if (parent && !['done', 'cancelled'].includes(parent.status)) {
+          const childCur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+          delegatedResults.push({
+            parentTaskId: task.parentTaskId,
+            childTaskId: task.taskId,
+            targetWorker: childCur?.worker || null,
+            status: task.status,
+            summary: childCur?.summary || null,
+            error: childCur?.error || null,
+            updatedAt: task.updatedAt,
+          });
+        }
+      }
       if (task.status === 'done' || task.status === 'cancelled') continue;
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
       if (!cur || cur.worker !== binding.workerId) continue;
@@ -167,6 +190,10 @@ export function createNativeMuseProtocol({
       if (paused || !binding.backgroundReplyVerified) continue;
 
       if (cur.status === 'queued') {
+        if (task.grantId && memberStore) {
+          const g = memberStore.findActiveGrant(task.ownerMemberId || OWNER_MEMBER_ID, cur.worker, nowMs);
+          if (!g || g.grantId !== task.grantId) continue;
+        }
         queuedTasks.push({
           taskId: task.taskId,
           attemptId: cur.attemptId,
@@ -205,6 +232,7 @@ export function createNativeMuseProtocol({
       stopRequests,
       queuedTasks: queuedTasks.slice(0, 1), // Single concurrency per wake turn
       resumedTasks,
+      delegatedResults,
     };
   }
 
@@ -359,6 +387,112 @@ export function createNativeMuseProtocol({
       });
     }
 
+    if (command === 'agent.delegate') {
+      const targetWorkerId = String(body.targetWorkerId || '').trim();
+      const childTitle = String(body.title || '').trim();
+      const childPrompt = String(body.prompt || '').trim();
+      if (!targetWorkerId || !childTitle || !childPrompt) {
+        return { status: 400, payload: { ok: false, error: 'delegate-params-required' } };
+      }
+      if (attempt.status !== 'in_progress') {
+        return { status: 409, payload: { ok: false, error: 'parent-attempt-must-be-in-progress' } };
+      }
+      const ledgerState = ledger.load();
+      const targetWorker = ledgerState.workers[targetWorkerId];
+      if (!targetWorker) {
+        return { status: 404, payload: { ok: false, error: 'target-worker-not-found' } };
+      }
+      if (targetWorkerId === 't3' || targetWorker.channel === 't3') {
+        return { status: 403, payload: { ok: false, error: 'agent-delegate-cannot-target-t3' } };
+      }
+      if (targetWorkerId === auth.workerId) {
+        return { status: 409, payload: { ok: false, error: 'agent-delegate-self-loop' } };
+      }
+
+      // Cycle detection along ancestor chain
+      const visitedWorkers = new Set([auth.workerId]);
+      let cursor = task;
+      while (cursor) {
+        if (cursor.initiatedByWorkerId) visitedWorkers.add(cursor.initiatedByWorkerId);
+        const curA = cursor.attempts?.find(a => a.attemptId === cursor.currentAttemptId);
+        if (curA?.worker) visitedWorkers.add(curA.worker);
+        cursor = cursor.parentTaskId ? ledgerState.tasks.find(t => t.taskId === cursor.parentTaskId) : null;
+      }
+      if (visitedWorkers.has(targetWorkerId)) {
+        return { status: 409, payload: { ok: false, error: 'agent-delegate-cycle-detected' } };
+      }
+
+      const callerMemberId = task.ownerMemberId || OWNER_MEMBER_ID;
+      const targetOwnerId = targetWorker.ownerMemberId || OWNER_MEMBER_ID;
+      const isCrossMember = callerMemberId !== targetOwnerId;
+      const nextDepth = (task.delegationDepth || 0) + 1;
+      let grant = null;
+      let grantsByWorker = {};
+
+      if (isCrossMember) {
+        if (!memberStore) {
+          return { status: 403, payload: { ok: false, error: 'cross-member-delegation-unavailable' } };
+        }
+        grant = memberStore.findActiveGrant(callerMemberId, targetWorkerId, nowMs);
+        if (!grant) {
+          return { status: 403, payload: { ok: false, error: 'mutual-lending-grant-required' } };
+        }
+        if (grant.capabilities?.agent_to_agent !== true) {
+          return { status: 403, payload: { ok: false, error: 'agent-to-agent-not-permitted-by-grant' } };
+        }
+        const maxDepth = Math.min(2, grant.capabilities?.maxAgentDepth || 2);
+        if (nextDepth > maxDepth) {
+          return { status: 409, payload: { ok: false, error: 'agent-delegate-max-depth-exceeded', maxDepth } };
+        }
+        const rate = memberStore.checkAndRecordAgentCall(grant.grantId, grant.capabilities?.maxAgentCallsPerHour || 10, nowMs);
+        if (!rate.allowed) {
+          return { status: 429, payload: { ok: false, error: 'agent-delegate-hourly-rate-exceeded', limit: rate.limit } };
+        }
+        grantsByWorker = { [targetWorkerId]: grant };
+      } else if (nextDepth > 2) {
+        return { status: 409, payload: { ok: false, error: 'agent-delegate-max-depth-exceeded', maxDepth: 2 } };
+      }
+
+      const submitted = ledger.submitTask(
+        {
+          title: childTitle,
+          prompt: childPrompt,
+          kind: 'background',
+          requestedTarget: targetWorkerId,
+          priority: body.priority || task.priority || 'medium',
+          parentTaskId: task.taskId,
+          delegationDepth: nextDepth,
+          initiatedByWorkerId: auth.workerId,
+          sourceTrust: isCrossMember ? 'delegated_member' : 'worker',
+          t3Allowed: false,
+          requiresPersonalContext: false,
+          idempotencyKey: `delegate:${auth.bindingId}:${auth.generation}:${commandKey}`,
+        },
+        {
+          contextSlice: null, // Zero personal memory forwarded across agent delegation
+          nowMs,
+          actorMemberId: callerMemberId,
+          allowedWorkerIds: [targetWorkerId],
+          grantsByWorker,
+        },
+      );
+
+      // Fire-and-forget doorbell wake for target native worker
+      maybeRingDoorbell(targetWorkerId, submitted.task.taskId).catch(() => {});
+
+      return saveAndReturn(200, {
+        ok: true,
+        command,
+        parentTaskId: task.taskId,
+        childTaskId: submitted.task.taskId,
+        childAttemptId: submitted.attempt.attemptId,
+        targetWorkerId,
+        delegationDepth: nextDepth,
+        crossMember: isCrossMember,
+        grantId: grant?.grantId || null,
+      });
+    }
+
     if (command === 'worker.quiescent') {
       const stopNonce = String(body.stopNonce || '');
       if (attempt.stopNonce && stopNonce !== attempt.stopNonce) {
@@ -482,7 +616,7 @@ export function createNativeMuseProtocol({
           }
         });
         const tasks = ledger.load().tasks;
-        const ref = computeSignalReference({ binding, tasks });
+        const ref = computeSignalReference({ binding, tasks, memberStore, nowMs });
         sendJson(res, 200, { version: 1, signal: ref ? { reference: ref } : null });
         return true;
       }

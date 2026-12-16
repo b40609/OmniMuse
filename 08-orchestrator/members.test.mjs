@@ -1,0 +1,774 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { startStandaloneServer } from './native/server.mjs';
+import { startProxies } from '../07-paperclip/service/proxy.mjs';
+
+function makeTempDir(prefix) {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function reqJson(port, method, path, { host, headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const reqHeaders = {
+      ...(host ? { host } : {}),
+      ...(payload !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
+      ...headers,
+    };
+    const req = http.request({ hostname: '127.0.0.1', port, method, path, headers: reqHeaders }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(text); } catch { }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+function extractCookie(setCookieHeader) {
+  const first = Array.isArray(setCookieHeader) ? setCookieHeader[0] : setCookieHeader;
+  return first ? first.split(';')[0] : '';
+}
+
+async function completeNativePairing({ publicPort, publicHost, publicOrigin, setupInstruction, bindingId }) {
+  const ticketMatch = /pairing_ticket=([A-Za-z0-9_-]+)/.exec(setupInstruction);
+  assert.ok(ticketMatch, 'setupInstruction must contain pairing_ticket');
+  const ticket = ticketMatch[1];
+
+  const reg = await reqJson(publicPort, 'POST', '/api/omnimuse/v1/oauth/register', {
+    host: publicHost,
+    body: {
+      client_name: 'test-muse-client',
+      redirect_uris: ['https://muse.meta.example/cb'],
+      token_endpoint_auth_method: 'none',
+    },
+  });
+  assert.equal(reg.status, 201);
+  const clientId = reg.json.client_id;
+
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const authUrl = `/api/omnimuse/v1/oauth/authorize?client_id=${encodeURIComponent(clientId)}` +
+    `&redirect_uri=${encodeURIComponent('https://muse.meta.example/cb')}` +
+    `&response_type=code&code_challenge=${challenge}&code_challenge_method=S256` +
+    `&scope=${encodeURIComponent('omnimuse:worker offline_access')}` +
+    `&resource=${encodeURIComponent(publicOrigin + '/api/omnimuse/v1')}` +
+    `&pairing_ticket=${encodeURIComponent(ticket)}`;
+  const authRes = await reqJson(publicPort, 'GET', authUrl, { host: publicHost });
+  assert.equal(authRes.status, 303);
+  const code = new URL(authRes.headers.location).searchParams.get('code');
+
+  const tokRes = await reqJson(publicPort, 'POST', '/api/omnimuse/v1/oauth/token', {
+    host: publicHost,
+    body: {
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      code,
+      redirect_uri: 'https://muse.meta.example/cb',
+      code_verifier: verifier,
+    },
+  });
+  assert.equal(tokRes.status, 200);
+  const accessToken = tokRes.json.access_token;
+
+  const poll1 = await reqJson(publicPort, 'POST', '/api/omnimuse/v1/poll', {
+    host: publicHost,
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: { bindingId },
+  });
+  assert.equal(poll1.status, 200);
+  assert.ok(poll1.json.challenge?.nonce);
+
+  const confirm = await reqJson(publicPort, 'POST', '/api/omnimuse/v1/commands', {
+    host: publicHost,
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: {
+      bindingId,
+      commandKey: `chk-${bindingId}`,
+      command: 'challenge.confirm',
+      nonce: poll1.json.challenge.nonce,
+    },
+  });
+  assert.equal(confirm.status, 200);
+  assert.equal(confirm.json.status, 'ready');
+  return { accessToken, clientId };
+}
+
+test('P2 invites, HttpOnly sessions, CSRF Origin check, brute-force rate limit, and isolation', async () => {
+  const dir = makeTempDir('omnimuse-p2-iso-');
+  const publicOrigin = 'https://muse.omnikit.dpdns.org';
+  const publicHost = 'muse.omnikit.dpdns.org';
+  const srv = await startStandaloneServer({
+    dataDir: dir,
+    publicOrigin,
+    privatePort: 0,
+    publicPort: 0,
+    routineTickMs: 0,
+    secureMemberCookie: false,
+  });
+
+  try {
+    // Seed owner personal memory source that friends MUST NEVER see
+    const ownerSecretNote = join(dir, 'owner-personal.md');
+    writeFileSync(ownerSecretNote, '# 擁有者秘密行程\n明天下午三點秘密會議 OWNER_SECRET_XYZ\n', 'utf8');
+    writeFileSync(join(dir, 'memory-sources.json'), JSON.stringify({
+      sources: [{ id: 'owner-diary', project: '*', path: ownerSecretNote, tags: ['秘密'], personalOnly: true }],
+    }), 'utf8');
+
+    // 1. Owner creates one-time invite
+    const invRes = await reqJson(srv.privatePort, 'POST', '/operator/api/members/invites', {
+      body: { label: 'Alice', ttlHours: 24 },
+    });
+    assert.equal(invRes.status, 201);
+    assert.ok(invRes.json.code.startsWith('om_inv_'));
+    assert.ok(invRes.json.inviteUrl.includes('/app?invite='));
+
+    // 2. CSRF protection: POST without Origin or with foreign Origin is blocked
+    const noOrigin = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost,
+      body: { code: invRes.json.code, displayName: 'Alice' },
+    });
+    assert.equal(noOrigin.status, 403);
+    assert.equal(noOrigin.json.error, 'origin-not-allowed');
+
+    const evilOrigin = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost,
+      headers: { origin: 'https://evil.example' },
+      body: { code: invRes.json.code, displayName: 'Alice' },
+    });
+    assert.equal(evilOrigin.status, 403);
+
+    // 3. Valid redemption issues HttpOnly SameSite=Strict cookie
+    const redeem = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost,
+      headers: { origin: publicOrigin },
+      body: { code: invRes.json.code, displayName: 'Alice' },
+    });
+    assert.equal(redeem.status, 200);
+    assert.equal(redeem.json.member.displayName, 'Alice');
+    assert.equal(redeem.json.member.t3Allowed, false);
+    const setCookie = String(redeem.headers['set-cookie']);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    const aliceCookie = extractCookie(setCookie);
+    const aliceId = redeem.json.member.memberId;
+
+    // 4. Replay of one-use invite is rejected
+    const replay = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost,
+      headers: { origin: publicOrigin },
+      body: { code: invRes.json.code, displayName: 'Mallory' },
+    });
+    assert.equal(replay.status, 400);
+
+    // 5. Brute-force invite guessing from same IP triggers 429
+    for (let i = 0; i < 10; i++) {
+      await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+        host: publicHost,
+        headers: { origin: publicOrigin, 'cf-connecting-ip': '203.0.113.99' },
+        body: { code: `om_inv_wrong_guess_${i}_padding_xyz`, displayName: 'Bot' },
+      });
+    }
+    const throttled = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost,
+      headers: { origin: publicOrigin, 'cf-connecting-ip': '203.0.113.99' },
+      body: { code: 'om_inv_another_guess_padding_xyz', displayName: 'Bot' },
+    });
+    assert.equal(throttled.status, 429);
+    assert.equal(throttled.json.error, 'rate-limited');
+
+    // 6. Hard T3 prohibition & unlent owner workers blocked for friend
+    const tryT3 = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '試圖跑 T3', prompt: '幫我改主機程式碼', requestedTarget: 't3' },
+    });
+    assert.equal(tryT3.status, 403);
+    assert.equal(tryT3.json.error, 't3-permission-denied');
+
+    const tryOmi = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '偷用 Omi', prompt: '查詢擁有者秘密行程', requestedTarget: 'omi' },
+    });
+    assert.equal(tryOmi.status, 409);
+    assert.ok(tryOmi.json.details.blockedReasons.includes('worker-access-denied'));
+
+    const tryMochiUnapproved = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '未授權偷用麻糬', prompt: '查資料', requestedTarget: 'muse-trial' },
+    });
+    assert.equal(tryMochiUnapproved.status, 409);
+    assert.ok(tryMochiUnapproved.json.details.blockedReasons.includes('mutual-lending-grant-required'));
+
+    // 7. Isolated member notes: Alice can save own note, cannot traverse paths or store secrets, cannot read owner memory
+    const badNote = await reqJson(srv.publicPort, 'POST', '/api/member/v1/notes', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { name: 'my-secret.env', content: 'KEY=123' },
+    });
+    assert.equal(badNote.status, 400);
+
+    const saveNote = await reqJson(srv.publicPort, 'POST', '/api/member/v1/notes', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { name: 'alice-plan.md', content: '# 旅遊計畫\nAlice 想去京都看楓葉 ALICE_NOTE_OK' },
+    });
+    assert.equal(saveNote.status, 201);
+
+    // Owner submits own personal task; Alice must not see or act on it
+    const ownerTask = await reqJson(srv.privatePort, 'POST', '/operator/api/tasks', {
+      body: { title: '擁有者私人行程', prompt: '查詢擁有者秘密行程', kind: 'personal' },
+    });
+    assert.equal(ownerTask.status, 201);
+    assert.ok(ownerTask.json.task.contextSlice.slices.some(s => s.text.includes('OWNER_SECRET_XYZ')));
+
+    const aliceTasksBefore = await reqJson(srv.publicPort, 'GET', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { cookie: aliceCookie },
+    });
+    assert.equal(aliceTasksBefore.status, 200);
+    assert.equal(aliceTasksBefore.json.tasks.length, 0);
+
+    const aliceTryOwnerTask = await reqJson(srv.publicPort, 'POST', `/api/member/v1/tasks/${ownerTask.json.task.taskId}/stop-request`, {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { reason: 'hijack' },
+    });
+    assert.equal(aliceTryOwnerTask.status, 404);
+
+    // 8. Regression test for ledger.mjs:691 fix: owner personal task revision cannot target non-personal worker
+    await reqJson(srv.privatePort, 'POST', `/operator/api/tasks/${ownerTask.json.task.taskId}/report`, {
+      body: { attemptId: ownerTask.json.attempt.attemptId, status: 'done', summary: '初版完成' },
+    });
+    const badRevise = await reqJson(srv.privatePort, 'POST', `/operator/api/tasks/${ownerTask.json.task.taskId}/revise`, {
+      body: { feedback: '請再修改', target: 'muse-trial', live: false },
+    });
+    assert.equal(badRevise.status, 409);
+    assert.ok(badRevise.json.details.reasons.includes('personal-context-isolation-violation'));
+
+    // 9. Revoking member kills session immediately
+    const suspend = await reqJson(srv.privatePort, 'POST', `/operator/api/members/${aliceId}/status`, {
+      body: { status: 'suspended', reason: 'pause-test' },
+    });
+    assert.equal(suspend.status, 200);
+    const afterSuspend = await reqJson(srv.publicPort, 'GET', '/api/member/v1/me', {
+      host: publicHost,
+      headers: { cookie: aliceCookie },
+    });
+    assert.equal(afterSuspend.status, 401);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P2 mutual lending grant, privacy-by-default redaction, consented & emergency break-glass audit, and revocation stop', async () => {
+  const dir = makeTempDir('omnimuse-p2-lend-');
+  const publicOrigin = 'https://muse.omnikit.dpdns.org';
+  const publicHost = 'muse.omnikit.dpdns.org';
+  const srv = await startStandaloneServer({
+    dataDir: dir,
+    publicOrigin,
+    privatePort: 0,
+    publicPort: 0,
+    routineTickMs: 0,
+    secureMemberCookie: false,
+  });
+
+  try {
+    // Seed owner personal memory to ensure lent worker never receives owner's memory
+    const ownerPersonal = join(dir, 'owner-notes.md');
+    writeFileSync(ownerPersonal, '# 機密\nOWNER_PRIVATE_TOKEN_999\n', 'utf8');
+    writeFileSync(join(dir, 'memory-sources.json'), JSON.stringify({
+      sources: [{ id: 'owner-all', project: '*', path: ownerPersonal, tags: ['機密'], personalOnly: false }],
+    }), 'utf8');
+
+    // Create & redeem invite for Alice
+    const inv = await reqJson(srv.privatePort, 'POST', '/operator/api/members/invites', {
+      body: { label: 'Alice' },
+    });
+    const redeem = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost,
+      headers: { origin: publicOrigin },
+      body: { code: inv.json.code, displayName: 'Alice' },
+    });
+    const aliceCookie = extractCookie(redeem.headers['set-cookie']);
+    const aliceId = redeem.json.member.memberId;
+
+    // Save Alice's private note
+    await reqJson(srv.publicPort, 'POST', '/api/member/v1/notes', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { name: 'trip.md', content: '# 旅遊\nALICE_PRIVATE_KYOTO_NOTE' },
+    });
+
+    // Cannot lend T3 (ever) or primary omi (by default)
+    const lendT3 = await reqJson(srv.privatePort, 'POST', '/operator/api/grants/propose', {
+      body: { workerId: 't3', borrowerMemberId: aliceId },
+    });
+    assert.equal(lendT3.status, 403);
+    assert.equal(lendT3.json.error, 't3-cannot-be-lent');
+
+    const lendOmi = await reqJson(srv.privatePort, 'POST', '/operator/api/grants/propose', {
+      body: { workerId: 'omi', borrowerMemberId: aliceId },
+    });
+    assert.equal(lendOmi.status, 403);
+    assert.equal(lendOmi.json.error, 'worker-not-lendable');
+
+    // Owner proposes lending non-primary muse-trial to Alice (dailyTaskCap: 2)
+    const propose = await reqJson(srv.privatePort, 'POST', '/operator/api/grants/propose', {
+      body: { workerId: 'muse-trial', borrowerMemberId: aliceId, dailyTaskCap: 2, note: '借你跑背景查詢' },
+    });
+    assert.equal(propose.status, 201);
+    assert.equal(propose.json.grant.status, 'proposed_by_lender');
+    const grantId = propose.json.grant.grantId;
+
+    // Before Alice approves, grant is NOT active -> Alice still cannot submit
+    const beforeApprove = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '未同意前派單', prompt: '旅遊查詢', requestedTarget: 'muse-trial' },
+    });
+    assert.equal(beforeApprove.status, 409);
+
+    // Alice approves -> mutual grant becomes active
+    const approve = await reqJson(srv.publicPort, 'POST', `/api/member/v1/grants/${grantId}/approve`, {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: {},
+    });
+    assert.equal(approve.status, 200);
+    assert.equal(approve.json.grant.status, 'active');
+
+    // Alice submits task to lent muse-trial -> receives ONLY Alice's note, ZERO owner memory
+    const submit1 = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: 'Alice 私密旅遊規劃', prompt: '整理京都旅遊與機密清單', requestedTarget: 'muse-trial', live: false },
+    });
+    assert.equal(submit1.status, 201);
+    const aliceTaskId = submit1.json.task.taskId;
+    const sliceText = JSON.stringify(submit1.json.task.contextSlice || {});
+    assert.match(sliceText, /ALICE_PRIVATE_KYOTO_NOTE/);
+    assert.doesNotMatch(sliceText, /OWNER_PRIVATE_TOKEN_999/);
+
+    // Simulate worker asking a question on Alice's task -> goes to Alice's inbox, NOT owner's inbox
+    srv.handler.ledger.askQuestion(aliceTaskId, submit1.json.attempt.attemptId, {
+      requestId: 'req-alice-q1',
+      question: 'Alice 你要住哪間飯店？ALICE_SECRET_Q',
+      options: ['京都站', '河原町'],
+    });
+    const ownerInbox = await reqJson(srv.privatePort, 'GET', '/operator/api/attention');
+    assert.equal(ownerInbox.json.questions.length, 0);
+    const aliceMe = await reqJson(srv.publicPort, 'GET', '/api/member/v1/me', {
+      host: publicHost,
+      headers: { cookie: aliceCookie },
+    });
+    assert.equal(aliceMe.json.attention.questions.length, 1);
+    assert.match(aliceMe.json.attention.questions[0].question, /ALICE_SECRET_Q/);
+
+    // Privacy-by-default: owner viewing tasks sees metadata ONLY, all content redacted, and events.jsonl has no title
+    const ownerTaskList = await reqJson(srv.privatePort, 'GET', '/operator/api/tasks');
+    const redactedInList = ownerTaskList.json.tasks.find(t => t.taskId === aliceTaskId);
+    assert.equal(redactedInList.redacted, true);
+    assert.equal(redactedInList.title, '[受隱私隔離保護]');
+    assert.equal(redactedInList.prompt, '[受隱私隔離保護]');
+    assert.equal(redactedInList.pendingQuestion.question, '[受隱私隔離保護]');
+
+    const eventsRaw = readFileSync(join(dir, 'events.jsonl'), 'utf8');
+    assert.doesNotMatch(eventsRaw, /Alice 私密旅遊規劃/);
+    assert.doesNotMatch(eventsRaw, /ALICE_SECRET_Q/);
+
+    // Break-glass standard mode (consented): owner requests -> still redacted until Alice consents
+    const reqInsp = await reqJson(srv.privatePort, 'POST', '/operator/api/inspections/request', {
+      body: { taskId: aliceTaskId, reason: '排查任務卡住超過一小時原因', mode: 'consented', ttlMinutes: 30 },
+    });
+    assert.equal(reqInsp.status, 201);
+    assert.equal(reqInsp.json.inspection.status, 'pending_consent');
+    const inspId = reqInsp.json.inspection.inspectionId;
+
+    const readBeforeConsent = await reqJson(srv.privatePort, 'POST', `/operator/api/inspections/${inspId}/read`, { body: {} });
+    assert.equal(readBeforeConsent.status, 409);
+
+    const getInspectBefore = await reqJson(srv.privatePort, 'GET', `/operator/api/tasks/${aliceTaskId}?inspect=1`);
+    assert.equal(getInspectBefore.json.task.redacted, true);
+
+    // Alice sees prior notice and consents
+    const aliceConsents = await reqJson(srv.publicPort, 'POST', `/api/member/v1/inspections/${inspId}/respond`, {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { decision: 'consent', note: '同意你幫我排錯' },
+    });
+    assert.equal(aliceConsents.status, 200);
+    assert.equal(aliceConsents.json.inspection.status, 'active');
+
+    // Owner can now read the exact task, and read is permanently logged in hash-chained audit
+    const readAfterConsent = await reqJson(srv.privatePort, 'POST', `/operator/api/inspections/${inspId}/read`, { body: {} });
+    assert.equal(readAfterConsent.status, 200);
+    assert.equal(readAfterConsent.json.task.redacted, false);
+    assert.equal(readAfterConsent.json.task.title, 'Alice 私密旅遊規劃');
+    assert.equal(readAfterConsent.json.inspection.readCount, 1);
+
+    // Alice revokes inspection -> owner immediately becomes blind again
+    await reqJson(srv.publicPort, 'POST', `/api/member/v1/inspections/${inspId}/respond`, {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { decision: 'revoke' },
+    });
+    const readAfterRevoke = await reqJson(srv.privatePort, 'GET', `/operator/api/tasks/${aliceTaskId}?inspect=1`);
+    assert.equal(readAfterRevoke.json.task.redacted, true);
+
+    // Break-glass emergency mode: unlocks immediately WITH mandatory prior notice & hash-chained audit visible to Alice
+    const emerg = await reqJson(srv.privatePort, 'POST', '/operator/api/inspections/request', {
+      body: { taskId: aliceTaskId, reason: '偵測到疑似異常迴圈耗盡額度緊急排查', mode: 'emergency', ttlMinutes: 15 },
+    });
+    assert.equal(emerg.status, 201);
+    assert.equal(emerg.json.inspection.status, 'active');
+    const emergRead = await reqJson(srv.privatePort, 'POST', `/operator/api/inspections/${emerg.json.inspection.inspectionId}/read`, { body: {} });
+    assert.equal(emergRead.status, 200);
+    assert.equal(emergRead.json.task.title, 'Alice 私密旅遊規劃');
+
+    const aliceInspections = await reqJson(srv.publicPort, 'GET', '/api/member/v1/inspections', {
+      host: publicHost,
+      headers: { cookie: aliceCookie },
+    });
+    assert.equal(aliceInspections.json.audit.chainValid, true);
+    assert.ok(aliceInspections.json.audit.entries.some(e => e.type === 'inspection-emergency-unlocked'));
+    assert.ok(aliceInspections.json.audit.entries.some(e => e.type === 'inspection-read'));
+
+    // Tamper detection on breakglass-audit.jsonl
+    const auditFile = join(dir, 'breakglass-audit.jsonl');
+    const originalAudit = readFileSync(auditFile, 'utf8');
+    writeFileSync(auditFile, originalAudit.replace('緊急排查', '偷偷改理由'), 'utf8');
+    const tamperedCheck = await reqJson(srv.privatePort, 'GET', '/operator/api/audit/breakglass');
+    assert.equal(tamperedCheck.json.chainValid, false);
+
+    // Revoking lending grant immediately issues stop-request on active lent tasks and blocks new tasks
+    const revokeGrant = await reqJson(srv.privatePort, 'POST', `/api/member/v1/grants/${grantId}/revoke`, {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { reason: 'done-borrowing' },
+    });
+    assert.equal(revokeGrant.status, 404); // wrong port check? No, grant revoke is on publicPort!
+    const revokeGrantOk = await reqJson(srv.publicPort, 'POST', `/api/member/v1/grants/${grantId}/revoke`, {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { reason: 'done-borrowing' },
+    });
+    assert.equal(revokeGrantOk.status, 200);
+    assert.equal(revokeGrantOk.json.haltedTasks.length, 1);
+    const haltedTask = srv.handler.ledger.getTask(aliceTaskId);
+    assert.equal(haltedTask.attempts[0].stopState, 'stop_requested');
+
+    const afterRevokeSubmit = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost,
+      headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '撤權後再派', prompt: '應該被擋', requestedTarget: 'muse-trial' },
+    });
+    assert.equal(afterRevokeSubmit.status, 409);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P2 friend custom Muse OAuth2 PKCE pairing and agent-to-agent delegation permission matrix', async () => {
+  const dir = makeTempDir('omnimuse-p2-a2a-');
+  const publicOrigin = 'https://muse.omnikit.dpdns.org';
+  const publicHost = 'muse.omnikit.dpdns.org';
+  const srv = await startStandaloneServer({
+    dataDir: dir,
+    publicOrigin,
+    privatePort: 0,
+    publicPort: 0,
+    routineTickMs: 0,
+    secureMemberCookie: false,
+  });
+
+  try {
+    // Invite & onboard Alice and Bob
+    const invA = await reqJson(srv.privatePort, 'POST', '/operator/api/members/invites', { body: { label: 'Alice' } });
+    const invB = await reqJson(srv.privatePort, 'POST', '/operator/api/members/invites', { body: { label: 'Bob' } });
+    const redA = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost, headers: { origin: publicOrigin }, body: { code: invA.json.code, displayName: 'Alice' },
+    });
+    const redB = await reqJson(srv.publicPort, 'POST', '/api/member/v1/redeem', {
+      host: publicHost, headers: { origin: publicOrigin }, body: { code: invB.json.code, displayName: 'Bob' },
+    });
+    const aliceCookie = extractCookie(redA.headers['set-cookie']);
+    const bobCookie = extractCookie(redB.headers['set-cookie']);
+    const aliceId = redA.json.member.memberId;
+
+    // Both register & pair their own native Muse workers via full OAuth2 PKCE + challenge.confirm
+    const wA = await reqJson(srv.publicPort, 'POST', '/api/member/v1/workers', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { slug: 'assistant', label: 'Alice Muse', lendable: true },
+    });
+    assert.equal(wA.status, 201);
+    const aliceWorkerId = wA.json.worker.id;
+
+    const wB = await reqJson(srv.publicPort, 'POST', '/api/member/v1/workers', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: bobCookie },
+      body: { slug: 'helper', label: 'Bob Muse', lendable: true },
+    });
+    assert.equal(wB.status, 201);
+    const bobWorkerId = wB.json.worker.id;
+
+    // Alice cannot pair Bob's worker
+    const hijackPair = await reqJson(srv.publicPort, 'POST', `/api/member/v1/workers/${bobWorkerId}/pair`, {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie }, body: {},
+    });
+    assert.equal(hijackPair.status, 403);
+
+    const pairA = await reqJson(srv.publicPort, 'POST', `/api/member/v1/workers/${aliceWorkerId}/pair`, {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie }, body: {},
+    });
+    const pairB = await reqJson(srv.publicPort, 'POST', `/api/member/v1/workers/${bobWorkerId}/pair`, {
+      host: publicHost, headers: { origin: publicOrigin, cookie: bobCookie }, body: {},
+    });
+    assert.equal(pairA.status, 201);
+    assert.equal(pairB.status, 201);
+
+    const authA = await completeNativePairing({
+      publicPort: srv.publicPort, publicHost, publicOrigin,
+      setupInstruction: pairA.json.setupInstruction, bindingId: pairA.json.binding.bindingId,
+    });
+    const authB = await completeNativePairing({
+      publicPort: srv.publicPort, publicHost, publicOrigin,
+      setupInstruction: pairB.json.setupInstruction, bindingId: pairB.json.binding.bindingId,
+    });
+
+    // Alice submits a task to her own Muse and claims it
+    const taskRes = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '跨代理協作主任務', prompt: '請請 Bob Muse 協助翻譯摘要', requestedTarget: aliceWorkerId },
+    });
+    assert.equal(taskRes.status, 201);
+    const parentTaskId = taskRes.json.task.taskId;
+    const parentAttemptId = taskRes.json.attempt.attemptId;
+
+    const claimA = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authA.accessToken}` },
+      body: {
+        bindingId: pairA.json.binding.bindingId,
+        commandKey: 'claim-a1',
+        command: 'task.claim',
+        taskId: parentTaskId,
+        attemptId: parentAttemptId,
+      },
+    });
+    assert.equal(claimA.status, 200);
+
+    // 1. Agent-to-agent delegation to T3 is strictly forbidden
+    const delT3 = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authA.accessToken}` },
+      body: {
+        bindingId: pairA.json.binding.bindingId,
+        commandKey: 'del-t3',
+        command: 'agent.delegate',
+        taskId: parentTaskId,
+        attemptId: parentAttemptId,
+        targetWorkerId: 't3',
+        title: '偷叫 T3',
+        prompt: '執行 shell',
+      },
+    });
+    assert.equal(delT3.status, 403);
+    assert.equal(delT3.json.error, 'agent-delegate-cannot-target-t3');
+
+    // 2. Grant WITHOUT agent_to_agent capability blocks agent.delegate
+    const g1 = await reqJson(srv.publicPort, 'POST', '/api/member/v1/grants/propose', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: bobCookie },
+      body: { workerId: bobWorkerId, borrowerMemberId: aliceId, capabilities: { submit_task: true, agent_to_agent: false } },
+    });
+    await reqJson(srv.publicPort, 'POST', `/api/member/v1/grants/${g1.json.grant.grantId}/approve`, {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie }, body: {},
+    });
+    const delDenied = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authA.accessToken}` },
+      body: {
+        bindingId: pairA.json.binding.bindingId,
+        commandKey: 'del-no-cap',
+        command: 'agent.delegate',
+        taskId: parentTaskId,
+        attemptId: parentAttemptId,
+        targetWorkerId: bobWorkerId,
+        title: '子任務',
+        prompt: '翻譯',
+      },
+    });
+    assert.equal(delDenied.status, 403);
+    assert.equal(delDenied.json.error, 'agent-to-agent-not-permitted-by-grant');
+
+    // 3. Replace grant with agent_to_agent: true (maxAgentDepth: 1, maxAgentCallsPerHour: 1)
+    await reqJson(srv.publicPort, 'POST', `/api/member/v1/grants/${g1.json.grant.grantId}/revoke`, {
+      host: publicHost, headers: { origin: publicOrigin, cookie: bobCookie }, body: {},
+    });
+    const g2 = await reqJson(srv.publicPort, 'POST', '/api/member/v1/grants/propose', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: bobCookie },
+      body: {
+        workerId: bobWorkerId,
+        borrowerMemberId: aliceId,
+        capabilities: { submit_task: true, agent_to_agent: true, maxAgentDepth: 1, maxAgentCallsPerHour: 1 },
+      },
+    });
+    await reqJson(srv.publicPort, 'POST', `/api/member/v1/grants/${g2.json.grant.grantId}/approve`, {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie }, body: {},
+    });
+
+    const delOk = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authA.accessToken}` },
+      body: {
+        bindingId: pairA.json.binding.bindingId,
+        commandKey: 'del-ok-1',
+        command: 'agent.delegate',
+        taskId: parentTaskId,
+        attemptId: parentAttemptId,
+        targetWorkerId: bobWorkerId,
+        title: '翻譯一段文字',
+        prompt: '請翻成英文：你好世界',
+      },
+    });
+    assert.equal(delOk.status, 200);
+    assert.equal(delOk.json.crossMember, true);
+    assert.equal(delOk.json.delegationDepth, 1);
+
+    // 4. Hourly rate limit (maxAgentCallsPerHour: 1) blocks second call immediately
+    const delRate = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authA.accessToken}` },
+      body: {
+        bindingId: pairA.json.binding.bindingId,
+        commandKey: 'del-rate-2',
+        command: 'agent.delegate',
+        taskId: parentTaskId,
+        attemptId: parentAttemptId,
+        targetWorkerId: bobWorkerId,
+        title: '第二筆應被限流',
+        prompt: '測試限流',
+      },
+    });
+    assert.equal(delRate.status, 429);
+    assert.equal(delRate.json.error, 'agent-delegate-hourly-rate-exceeded');
+
+    // 5. Bob's Muse polls, claims, tries to delegate back to Alice (cycle blocked!), then completes
+    const pollB = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/poll', {
+      host: publicHost, headers: { authorization: `Bearer ${authB.accessToken}` },
+      body: { bindingId: pairB.json.binding.bindingId },
+    });
+    assert.equal(pollB.json.queuedTasks.length, 1);
+    const childTaskId = pollB.json.queuedTasks[0].taskId;
+    const childAttemptId = pollB.json.queuedTasks[0].attemptId;
+    assert.equal(pollB.json.queuedTasks[0].sourceTrust, 'delegated_member');
+
+    await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authB.accessToken}` },
+      body: {
+        bindingId: pairB.json.binding.bindingId,
+        commandKey: 'claim-b1',
+        command: 'task.claim',
+        taskId: childTaskId,
+        attemptId: childAttemptId,
+      },
+    });
+
+    const cycle = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authB.accessToken}` },
+      body: {
+        bindingId: pairB.json.binding.bindingId,
+        commandKey: 'cycle-back',
+        command: 'agent.delegate',
+        taskId: childTaskId,
+        attemptId: childAttemptId,
+        targetWorkerId: aliceWorkerId,
+        title: '回頭循環',
+        prompt: '應該被循環偵測擋下',
+      },
+    });
+    assert.equal(cycle.status, 409);
+    assert.equal(cycle.json.error, 'agent-delegate-cycle-detected');
+
+    await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/commands', {
+      host: publicHost, headers: { authorization: `Bearer ${authB.accessToken}` },
+      body: {
+        bindingId: pairB.json.binding.bindingId,
+        commandKey: 'done-b1',
+        command: 'task.complete',
+        taskId: childTaskId,
+        attemptId: childAttemptId,
+        summary: 'Hello World!',
+      },
+    });
+
+    // 6. Alice's Muse receives delegatedResults on next poll
+    const pollA2 = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/poll', {
+      host: publicHost, headers: { authorization: `Bearer ${authA.accessToken}` },
+      body: { bindingId: pairA.json.binding.bindingId },
+    });
+    assert.equal(pollA2.json.delegatedResults.length, 1);
+    assert.equal(pollA2.json.delegatedResults[0].summary, 'Hello World!');
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proxy.mjs exposes public /app and /api/member/v1/* while keeping /operator/* strictly private (404 on public)', async () => {
+  const dir = makeTempDir('omnimuse-p2-proxy-');
+  const privateOrigin = 'https://owner.example.ts.net:18545';
+  const proxies = await startProxies({
+    home: dir,
+    privateOrigin,
+    nativeOnly: true,
+    identity: { login: 'owner@example.com', allowedIps: ['100.64.0.1'] },
+    publicPort: 0,
+    privatePort: 0,
+  });
+
+  try {
+    const pubPort = proxies.publicServer.address().port;
+    const privPort = proxies.privateServer.address().port;
+
+    // Public /app returns 200 HTML with strict CSP
+    const pubApp = await reqJson(pubPort, 'GET', '/app', { host: 'muse.omnikit.dpdns.org' });
+    assert.equal(pubApp.status, 200);
+    assert.match(String(pubApp.headers['content-security-policy']), /frame-ancestors 'none'/);
+
+    // Public /api/member/v1/me without cookie returns 401
+    const pubMe = await reqJson(pubPort, 'GET', '/api/member/v1/me', { host: 'muse.omnikit.dpdns.org' });
+    assert.equal(pubMe.status, 401);
+
+    // Public /operator/orchestrator and /operator/api/members MUST remain 404
+    const pubOp = await reqJson(pubPort, 'GET', '/operator/orchestrator', { host: 'muse.omnikit.dpdns.org' });
+    assert.equal(pubOp.status, 404);
+    const pubOpMembers = await reqJson(pubPort, 'GET', '/operator/api/members', { host: 'muse.omnikit.dpdns.org' });
+    assert.equal(pubOpMembers.status, 404);
+
+    // Private /operator/api/members works for verified Tailscale owner
+    const privMembers = await reqJson(privPort, 'GET', '/operator/api/members', {
+      host: 'owner.example.ts.net:18545',
+      headers: {
+        'tailscale-user-login': 'owner@example.com',
+        'x-forwarded-for': '100.64.0.1',
+      },
+    });
+    assert.equal(privMembers.status, 200);
+    assert.equal(privMembers.json.members[0].memberId, 'owner');
+  } finally {
+    await proxies.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

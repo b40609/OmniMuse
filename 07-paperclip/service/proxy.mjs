@@ -260,6 +260,10 @@ export async function startProxies({
       Promise.resolve(orchestratorHandler.native.handlePublicRequest(req, res)).catch(() => deny(res, 502));
       return;
     }
+    if (req.headers.host === PUBLIC_HOST && (reqPath === '/app' || reqPath.startsWith('/api/member/v1/')) && orchestratorHandler?.member) {
+      Promise.resolve(orchestratorHandler.member.handlePublicMemberRequest(req, res)).catch(() => deny(res, 502));
+      return;
+    }
     if (nativeOnly) {
       if (req.headers.host === PUBLIC_HOST && (reqPath === '/api/muse/v1/signal' || reqPath === '/api/muse/v1/oauth/token')) {
         // Retire legacy Paperclip channel: return 410 Gone so any dormant legacy detector disables itself cleanly.

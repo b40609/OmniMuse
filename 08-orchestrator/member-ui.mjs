@@ -1,0 +1,1321 @@
+// OmniMuse Member Portal (/app) — Operate-grade mobile + desktop WebApp for invited friends.
+// Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
+// isolated workspace (tasks, private notes, own native Muse pairing, mutual lending grants, break-glass consent & audit).
+
+import { createHash } from 'node:crypto';
+
+const css = `
+  :root {
+    --bg: #f5f7f9;
+    --surface: #ffffff;
+    --surface-2: #edf2f5;
+    --border: #d7e1e8;
+    --border-strong: #b6c6d2;
+    --ink: #0f1b24;
+    --ink-2: #4a5e6d;
+    --ink-3: #6c8090;
+    --accent: #0d746d;
+    --accent-hover: #0a5e58;
+    --accent-soft: #e4f4f2;
+    --accent-ink: #08544f;
+    --ok: #15803d;
+    --ok-soft: #e6f6ec;
+    --warn: #b45309;
+    --warn-soft: #fef3dc;
+    --err: #c81e1e;
+    --err-soft: #fde8e8;
+    --shadow-sm: 0 1px 2px rgba(15, 27, 36, .05);
+    --shadow-md: 0 6px 20px rgba(15, 27, 36, .08);
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --nav-h: 64px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0b1015;
+      --surface: #121922;
+      --surface-2: #18222e;
+      --border: #243242;
+      --border-strong: #35475c;
+      --ink: #eef4f8;
+      --ink-2: #9db0c2;
+      --ink-3: #74889c;
+      --accent: #14b8a6;
+      --accent-hover: #2dd4bf;
+      --accent-soft: rgba(20, 184, 166, .14);
+      --accent-ink: #5eead4;
+      --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, .15);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, .16);
+      --err: #f87171;
+      --err-soft: rgba(248, 113, 113, .16);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, .25);
+      --shadow-md: 0 10px 28px rgba(0, 0, 0, .4);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0b1015;
+    --surface: #121922;
+    --surface-2: #18222e;
+    --border: #243242;
+    --border-strong: #35475c;
+    --ink: #eef4f8;
+    --ink-2: #9db0c2;
+    --ink-3: #74889c;
+    --accent: #14b8a6;
+    --accent-hover: #2dd4bf;
+    --accent-soft: rgba(20, 184, 166, .14);
+    --accent-ink: #5eead4;
+    --ok: #22c55e;
+    --ok-soft: rgba(34, 197, 94, .15);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, .16);
+    --err: #f87171;
+    --err-soft: rgba(248, 113, 113, .16);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .25);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, .4);
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html {
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--ink);
+    overflow-x: clip;
+    padding-bottom: calc(var(--nav-h) + max(20px, env(safe-area-inset-bottom)));
+  }
+  .num { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
+  .app-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .header-inner {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-mark {
+    width: 32px; height: 32px; border-radius: var(--radius-sm);
+    background: var(--accent-soft); color: var(--accent-ink);
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; }
+  .brand-sub { font-size: 12px; color: var(--ink-2); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; flex-shrink: 0; }
+  .header-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .desk-tabs { display: none; max-width: 920px; margin: 0 auto; padding: 0 14px; gap: 4px; border-top: 1px solid var(--border); }
+  .desk-tab {
+    background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+    padding: 10px 14px; min-height: 44px; color: var(--ink-2); font-size: 14px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  }
+  .desk-tab[aria-selected="true"] { color: var(--accent-ink); border-bottom-color: var(--accent); }
+  .mob-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+    background: var(--surface); border-top: 1px solid var(--border);
+    padding: 6px 6px max(6px, env(safe-area-inset-bottom));
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
+  }
+  .mob-tab {
+    background: transparent; color: var(--ink-2); border: 0; border-radius: var(--radius-sm);
+    min-height: 48px; padding: 4px 2px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; position: relative;
+  }
+  .mob-tab[aria-selected="true"] { color: var(--accent-ink); background: var(--accent-soft); }
+  .badge {
+    display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
+    padding: 0 5px; border-radius: 999px; background: var(--err); color: #fff; font-size: 11px; font-weight: 700;
+  }
+  .mob-tab .badge { position: absolute; top: 4px; right: 14%; }
+  @media (min-width: 760px) {
+    body { padding-bottom: 40px; }
+    .mob-nav { display: none; }
+    .desk-tabs { display: flex; }
+  }
+  .main { max-width: 920px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+  .panel { display: grid; gap: 16px; }
+  .panel[hidden] { display: none; }
+  .auth-wrap { max-width: 480px; margin: 24px auto; width: 100%; display: grid; gap: 14px; }
+  .section {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm); overflow: hidden;
+  }
+  .sec-head {
+    padding: 14px 16px; border-bottom: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .sec-title { margin: 0; font-size: 15px; font-weight: 700; }
+  .sec-sub { font-size: 12px; color: var(--ink-2); }
+  .sec-body { padding: 16px; display: grid; gap: 12px; }
+  .stat-strip {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px;
+    background: var(--border); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden;
+  }
+  @media (min-width: 600px) { .stat-strip { grid-template-columns: repeat(4, 1fr); } }
+  .stat-cell { background: var(--surface); padding: 12px 14px; display: grid; gap: 2px; }
+  .stat-label { font-size: 12px; color: var(--ink-2); font-weight: 600; }
+  .stat-val { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .row-list { display: grid; }
+  .row-item { padding: 14px 16px; border-bottom: 1px solid var(--border); display: grid; gap: 8px; }
+  .row-item:last-child { border-bottom: 0; }
+  .row-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .row-title { font-size: 15px; font-weight: 650; word-break: break-word; }
+  .row-meta { font-size: 12.5px; color: var(--ink-2); word-break: break-word; }
+  .pill {
+    display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 650; background: var(--surface-2); color: var(--ink-2); white-space: nowrap;
+  }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .pill.err { background: var(--err-soft); color: var(--err); }
+  .pill.accent { background: var(--accent-soft); color: var(--accent-ink); }
+  button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; padding: 0 14px; border-radius: var(--radius-sm);
+    font: inherit; font-size: 14px; font-weight: 600; line-height: 1; cursor: pointer;
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: var(--surface-2); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.copied { background: var(--ok); border-color: var(--ok); color: #fff; }
+  button.danger { background: var(--err); border-color: var(--err); color: #fff; }
+  button.danger-ghost { background: transparent; border-color: var(--err); color: var(--err); }
+  button.sm { min-height: 44px; padding: 0 12px; font-size: 13px; }
+  button.icon-btn { min-width: 44px; padding: 0 10px; }
+  button.full { width: 100%; }
+  .form-stack { display: grid; gap: 14px; }
+  .field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+  input[type="text"], input[type="number"], input[type="email"], textarea {
+    width: 100%; min-height: 44px; padding: 10px 12px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+    font: inherit; font-size: 16px; line-height: 1.45;
+  }
+  textarea { min-height: 96px; resize: vertical; }
+  fieldset.seg { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+  fieldset.seg legend { font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 0; }
+  .seg-track { display: flex; flex-wrap: wrap; gap: 6px; }
+  .seg-opt { position: relative; }
+  .seg-opt input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+  .seg-opt span {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 44px; padding: 0 14px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink-2);
+    font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  .seg-opt input[type="radio"]:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .check-row {
+    display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-size: 14px; color: var(--ink);
+  }
+  .check-row input { width: 20px; height: 20px; accent-color: var(--accent); flex-shrink: 0; }
+  .actions-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .deliverable {
+    padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2);
+    font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  }
+  .confirm-inline {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px;
+    border-radius: var(--radius-sm); background: var(--err-soft); color: var(--err); font-size: 13px; font-weight: 600;
+  }
+  .banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-radius: var(--radius-md); border: 1px solid var(--border);
+    background: var(--err-soft); color: var(--err); font-size: 14px; font-weight: 550;
+  }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+  .banner.info { background: var(--accent-soft); color: var(--accent-ink); }
+  .pair-box { padding: 16px; background: var(--surface-2); border-top: 1px solid var(--border); display: grid; gap: 12px; }
+  .copy-area {
+    width: 100%; min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 16px; line-height: 1.45; background: var(--surface); color: var(--ink);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 10px 12px;
+  }
+  .empty-state { padding: 24px 16px; text-align: center; color: var(--ink-2); font-size: 14px; }
+  .audit-row {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px;
+    padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  .audit-row:last-child { border-bottom: 0; }
+  .sr-copy { position: fixed; left: -9999px; top: 0; opacity: 0; pointer-events: none; }
+  #toast {
+    position: fixed; left: 50%; bottom: calc(var(--nav-h) + max(14px, env(safe-area-inset-bottom)));
+    transform: translateX(-50%); background: var(--ink); color: var(--surface);
+    padding: 8px 16px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    box-shadow: var(--shadow-md); opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 50;
+    max-width: calc(100vw - 32px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #toast.show { opacity: 1; }
+  @media (min-width: 760px) { #toast { bottom: 24px; } }
+`;
+
+const js = `
+  const $ = id => document.getElementById(id);
+  const state = {
+    tab: 'inbox',
+    me: null,
+    activePair: null,
+    confirmRevokeGrantId: null,
+    confirmDeleteNote: null,
+    confirmRevokeWorkerId: null,
+    revisingTaskId: null,
+  };
+
+  function applyTheme(pref) {
+    if (pref === 'light' || pref === 'dark') document.documentElement.setAttribute('data-theme', pref);
+    else document.documentElement.removeAttribute('data-theme');
+  }
+  try { applyTheme(localStorage.getItem('omnimuse-member-theme')); } catch {}
+  $('theme-btn').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    const isDark = cur === 'dark' || (!cur && matchMedia('(prefers-color-scheme: dark)').matches);
+    const next = isDark ? 'light' : 'dark';
+    try { localStorage.setItem('omnimuse-member-theme', next); } catch {}
+    applyTheme(next);
+  });
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function pushAlert(message, warn = false) {
+    const box = $('alerts');
+    while (box.children.length >= 2) box.firstElementChild.remove();
+    const div = document.createElement('div');
+    div.className = warn ? 'banner warn' : 'banner';
+    div.setAttribute('role', 'alert');
+    const span = document.createElement('span');
+    span.textContent = message;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sm';
+    btn.textContent = '關閉';
+    btn.addEventListener('click', () => div.remove());
+    div.append(span, btn);
+    box.append(div);
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); return true; } catch {}
+    }
+    const tmp = document.createElement('textarea');
+    tmp.value = text;
+    tmp.setAttribute('readonly', '');
+    tmp.className = 'sr-copy';
+    document.body.append(tmp);
+    tmp.focus(); tmp.select(); tmp.setSelectionRange(0, text.length);
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    tmp.remove();
+    return ok;
+  }
+
+  async function api(path, method = 'GET', body = null) {
+    const opts = { method, credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: {} };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch('/api/member/v1' + path, opts);
+    const data = await res.json().catch(() => ({ ok: false, message: '回應格式錯誤' }));
+    if (!res.ok) {
+      const err = new Error(data.message || 'HTTP ' + res.status);
+      err.status = res.status;
+      err.code = data.error;
+      throw err;
+    }
+    return data;
+  }
+
+  function relTime(iso) {
+    if (!iso) return '尚無紀錄';
+    const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+    if (s < 15) return '剛剛';
+    if (s < 60) return s + ' 秒前';
+    if (s < 3600) return Math.floor(s / 60) + ' 分鐘前';
+    if (s < 86400) return Math.floor(s / 3600) + ' 小時前';
+    return Math.floor(s / 86400) + ' 天前';
+  }
+
+  function statusLabel(st) {
+    const m = {
+      queued: '排隊中', dispatched: '已派送', in_progress: '執行中', waiting_input: '等你回覆',
+      blocked: '已阻斷', done: '已完成', failed: '失敗', cancelled: '已取消',
+      active: '已生效', proposed_by_lender: '待借用方同意', proposed_by_borrower: '待出借方同意',
+      revoked: '已撤銷', pending_consent: '待你決定', denied: '已拒絕', expired: '已到期',
+      ready: '在線就緒', connected: '待背景確認', pairing: '等待配對',
+    };
+    return m[st] || st;
+  }
+
+  function pillClass(st) {
+    if (['done', 'active', 'ready'].includes(st)) return 'pill ok';
+    if (['waiting_input', 'queued', 'dispatched', 'in_progress', 'pending_consent', 'proposed_by_lender', 'proposed_by_borrower', 'connected', 'pairing'].includes(st)) return 'pill warn';
+    if (['blocked', 'failed', 'revoked', 'denied'].includes(st)) return 'pill err';
+    return 'pill';
+  }
+
+  function switchTab(name) {
+    state.tab = name;
+    for (const b of document.querySelectorAll('[data-tab]')) {
+      b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
+    }
+    for (const p of document.querySelectorAll('.panel')) {
+      p.hidden = p.id !== 'panel-' + name;
+    }
+  }
+  for (const b of document.querySelectorAll('[data-tab]')) {
+    b.addEventListener('click', () => switchTab(b.dataset.tab));
+  }
+
+  function setLoggedInView(loggedIn) {
+    $('auth-screen').classList.toggle('hidden', loggedIn);
+    $('app-shell').classList.toggle('hidden', !loggedIn);
+    $('desk-tabs').classList.toggle('hidden', !loggedIn);
+    $('mob-nav').classList.toggle('hidden', !loggedIn);
+    $('logout-btn').classList.toggle('hidden', !loggedIn);
+    $('refresh-btn').classList.toggle('hidden', !loggedIn);
+  }
+
+  function renderAll() {
+    const me = state.me;
+    if (!me) return;
+    $('header-sub').textContent = me.member.displayName + ' · 獨立隔離空間';
+    const badgeN = me.attention?.totalItems || 0;
+    for (const b of document.querySelectorAll('.inbox-badge')) {
+      b.textContent = String(badgeN);
+      b.classList.toggle('hidden', badgeN === 0);
+    }
+    $('kpi-attention').textContent = String(badgeN);
+    $('kpi-workers').textContent = (me.accessibleWorkers?.length || 0) + ' 台';
+    $('kpi-tasks').textContent = String(me.tasks?.length || 0);
+    $('kpi-audit').textContent = me.audit?.chainValid ? '完整' : '異常';
+
+    renderInbox();
+    renderDispatchForm();
+    renderTasks();
+    renderNotes();
+    renderAccess();
+  }
+
+  function renderInbox() {
+    const box = $('inbox-list');
+    box.textContent = '';
+    const attn = state.me.attention || {};
+    const itemsCount = (attn.pendingInspections?.length || 0) + (attn.pendingGrantApprovals?.length || 0) + (attn.questions?.length || 0);
+    if (itemsCount === 0) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = '目前沒有待處理通知、授權請求或任務提問。';
+      box.append(e);
+      return;
+    }
+
+    for (const ins of attn.pendingInspections || []) {
+      const row = document.createElement('div');
+      row.className = 'row-item';
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const t = document.createElement('div');
+      t.className = 'row-title';
+      t.textContent = '擁有者申請例外查閱（事前告知）';
+      const p = document.createElement('span');
+      p.className = 'pill warn';
+      p.textContent = '需你同意';
+      top.append(t, p);
+
+      const meta = document.createElement('div');
+      meta.className = 'row-meta';
+      meta.textContent = '範圍：任務 ' + ins.scope.taskId + ' · 時限 ' + ins.ttlMinutes + ' 分鐘 · 告知時間：' + relTime(ins.notifiedAt);
+      const reason = document.createElement('div');
+      reason.className = 'deliverable';
+      reason.textContent = '申請理由：' + ins.reason;
+
+      const actions = document.createElement('div');
+      actions.className = 'actions-row';
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button'; okBtn.className = 'primary sm'; okBtn.textContent = '同意限時查閱';
+      okBtn.addEventListener('click', async () => {
+        try {
+          await api('/inspections/' + encodeURIComponent(ins.inspectionId) + '/respond', 'POST', { decision: 'consent' });
+          showToast('已同意限時查閱並記入稽核');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      const denyBtn = document.createElement('button');
+      denyBtn.type = 'button'; denyBtn.className = 'danger-ghost sm'; denyBtn.textContent = '拒絕查閱';
+      denyBtn.addEventListener('click', async () => {
+        try {
+          await api('/inspections/' + encodeURIComponent(ins.inspectionId) + '/respond', 'POST', { decision: 'deny' });
+          showToast('已拒絕本次例外查閱');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      actions.append(okBtn, denyBtn);
+      row.append(top, meta, reason, actions);
+      box.append(row);
+    }
+
+    for (const g of attn.pendingGrantApprovals || []) {
+      const row = document.createElement('div');
+      row.className = 'row-item';
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const t = document.createElement('div');
+      t.className = 'row-title';
+      t.textContent = '雙向借用確認：' + g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+      const p = document.createElement('span');
+      p.className = 'pill accent';
+      p.textContent = '待你同意';
+      top.append(t, p);
+
+      const meta = document.createElement('div');
+      meta.className = 'row-meta';
+      meta.textContent = '每日上限 ' + g.dailyTaskCap + ' 次 · 代理間協作：' + (g.capabilities?.agent_to_agent ? '允許' : '關閉') + (g.note ? ' · 備註：' + g.note : '');
+
+      const actions = document.createElement('div');
+      actions.className = 'actions-row';
+      const appBtn = document.createElement('button');
+      appBtn.type = 'button'; appBtn.className = 'primary sm'; appBtn.textContent = '同意雙向授權';
+      appBtn.addEventListener('click', async () => {
+        try {
+          await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
+          showToast('雙向借用已生效');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      const rejBtn = document.createElement('button');
+      rejBtn.type = 'button'; rejBtn.className = 'danger-ghost sm'; rejBtn.textContent = '婉拒提案';
+      rejBtn.addEventListener('click', async () => {
+        try {
+          await api('/grants/' + encodeURIComponent(g.grantId) + '/revoke', 'POST', { reason: 'declined' });
+          showToast('已婉拒借用提案');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      actions.append(appBtn, rejBtn);
+      row.append(top, meta, actions);
+      box.append(row);
+    }
+
+    for (const q of attn.questions || []) {
+      const row = document.createElement('div');
+      row.className = 'row-item';
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const t = document.createElement('div');
+      t.className = 'row-title';
+      t.textContent = q.title + '（' + q.worker + ' 提問）';
+      const p = document.createElement('span');
+      p.className = 'pill warn'; p.textContent = '等你回覆';
+      top.append(t, p);
+      const body = document.createElement('div');
+      body.textContent = q.question;
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.placeholder = '輸入你的回覆讓任務接續…';
+      const actions = document.createElement('div');
+      actions.className = 'actions-row';
+      for (const opt of q.options || []) {
+        const ob = document.createElement('button');
+        ob.type = 'button'; ob.className = 'sm'; ob.textContent = opt;
+        ob.addEventListener('click', () => { inp.value = opt; });
+        actions.append(ob);
+      }
+      const send = document.createElement('button');
+      send.type = 'button'; send.className = 'primary sm'; send.textContent = '送出回覆';
+      send.addEventListener('click', async () => {
+        const ans = inp.value.trim();
+        if (!ans) return pushAlert('請先輸入回覆');
+        try {
+          await api('/tasks/' + encodeURIComponent(q.taskId) + '/answer', 'POST', { requestId: q.requestId, answer: ans });
+          showToast('已回覆，任務將接續');
+          await refresh();
+        } catch (err) { pushAlert(err.message); }
+      });
+      actions.append(send);
+      row.append(top, body, inp, actions);
+      box.append(row);
+    }
+  }
+
+  function renderDispatchForm() {
+    const track = $('dispatch-target-track');
+    const prev = $('dispatch-form').querySelector('input[name="target"]:checked')?.value || 'auto';
+    track.textContent = '';
+    const options = [
+      { value: 'auto', label: '自動選擇（優先自有 Muse）' },
+      ...(state.me.accessibleWorkers || []).map(w => ({
+        value: w.id,
+        label: w.label + '（' + (w.ownership === 'own' ? '自有' : '獲借') + '）',
+      })),
+    ];
+    for (const opt of options) {
+      const lbl = document.createElement('label');
+      lbl.className = 'seg-opt';
+      const r = document.createElement('input');
+      r.type = 'radio'; r.name = 'target'; r.value = opt.value;
+      if (opt.value === prev) r.checked = true;
+      const sp = document.createElement('span');
+      sp.textContent = opt.label;
+      lbl.append(r, sp);
+      track.append(lbl);
+    }
+    if (!track.querySelector('input[name="target"]:checked') && track.firstElementChild) {
+      track.firstElementChild.querySelector('input').checked = true;
+    }
+    $('no-worker-hint').classList.toggle('hidden', (state.me.accessibleWorkers || []).length > 0);
+  }
+
+  function renderTasks() {
+    const box = $('tasks-list');
+    box.textContent = '';
+    const tasks = state.me.tasks || [];
+    if (!tasks.length) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = '尚無任務紀錄。去「派單」建立你的第一筆任務吧。';
+      box.append(e);
+      return;
+    }
+    for (const t of tasks) {
+      const cur = t.attempts.find(a => a.attemptId === t.currentAttemptId) || t.attempts[t.attempts.length - 1];
+      const item = document.createElement('article');
+      item.className = 'row-item';
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const title = document.createElement('div');
+      title.className = 'row-title';
+      title.textContent = t.title;
+      const pill = document.createElement('span');
+      pill.className = pillClass(t.status);
+      pill.textContent = statusLabel(t.status) + ' · ' + (cur?.worker || '-');
+      top.append(title, pill);
+      const meta = document.createElement('div');
+      meta.className = 'row-meta num';
+      meta.textContent = t.taskId + (t.grantId ? ' · 跨成員借用執行' : ' · 自有工作者') + ' · ' + relTime(t.updatedAt);
+      item.append(top, meta);
+      if (cur?.summary) {
+        const d = document.createElement('div');
+        d.className = 'deliverable';
+        d.textContent = cur.summary;
+        item.append(d);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'actions-row';
+      if (cur && ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(cur.status)) {
+        const stopBtn = document.createElement('button');
+        stopBtn.type = 'button'; stopBtn.className = 'danger-ghost sm'; stopBtn.textContent = '要求停止';
+        stopBtn.addEventListener('click', async () => {
+          try {
+            await api('/tasks/' + encodeURIComponent(t.taskId) + '/stop-request', 'POST', { attemptId: cur.attemptId });
+            showToast('已送出停止請求');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        actions.append(stopBtn);
+      }
+      if (cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
+        const revBtn = document.createElement('button');
+        revBtn.type = 'button'; revBtn.className = 'sm';
+        revBtn.textContent = state.revisingTaskId === t.taskId ? '收起修訂' : '退回修訂';
+        revBtn.addEventListener('click', () => {
+          state.revisingTaskId = state.revisingTaskId === t.taskId ? null : t.taskId;
+          renderTasks();
+        });
+        actions.append(revBtn);
+      }
+      if (actions.children.length) item.append(actions);
+
+      if (state.revisingTaskId === t.taskId) {
+        const rWrap = document.createElement('div');
+        rWrap.className = 'form-stack';
+        const ta = document.createElement('textarea');
+        ta.placeholder = '輸入修改意見…';
+        const send = document.createElement('button');
+        send.type = 'button'; send.className = 'primary sm'; send.textContent = '送出退回修訂';
+        send.addEventListener('click', async () => {
+          if (!ta.value.trim()) return pushAlert('請填寫修改意見');
+          try {
+            await api('/tasks/' + encodeURIComponent(t.taskId) + '/revise', 'POST', { feedback: ta.value.trim() });
+            state.revisingTaskId = null;
+            showToast('已送出退回修訂');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        rWrap.append(ta, send);
+        item.append(rWrap);
+      }
+      box.append(item);
+    }
+  }
+
+  function renderNotes() {
+    const box = $('notes-list');
+    box.textContent = '';
+    const notes = state.me.notes || [];
+    if (!notes.length) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = '尚無個人筆記。存成 .md 後，派單時會自動為你的任務提供按需記憶切片（完全與其他人隔離）。';
+      box.append(e);
+      return;
+    }
+    for (const n of notes) {
+      const row = document.createElement('div');
+      row.className = 'row-item';
+      const top = document.createElement('div');
+      top.className = 'row-top';
+      const title = document.createElement('div');
+      title.className = 'row-title';
+      title.textContent = n.name;
+      const meta = document.createElement('span');
+      meta.className = 'row-meta num';
+      meta.textContent = n.bytes + ' B · ' + relTime(n.updatedAt);
+      top.append(title, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'actions-row';
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button'; loadBtn.className = 'sm'; loadBtn.textContent = '載入編輯';
+      loadBtn.addEventListener('click', async () => {
+        try {
+          const res = await api('/notes/' + encodeURIComponent(n.name));
+          $('note-form').elements.name.value = res.note.name;
+          $('note-form').elements.content.value = res.note.content;
+          showToast('已載入 ' + res.note.name);
+        } catch (err) { pushAlert(err.message); }
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button'; delBtn.className = 'danger-ghost sm'; delBtn.textContent = '刪除筆記';
+      delBtn.addEventListener('click', () => { state.confirmDeleteNote = n.name; renderNotes(); });
+      actions.append(loadBtn, delBtn);
+      row.append(top, actions);
+
+      if (state.confirmDeleteNote === n.name) {
+        const pop = document.createElement('div');
+        pop.className = 'confirm-inline';
+        const txt = document.createElement('span');
+        txt.textContent = '確定刪除「' + n.name + '」？此操作無法復原。';
+        const yes = document.createElement('button');
+        yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認刪除筆記';
+        yes.addEventListener('click', async () => {
+          try {
+            await api('/notes/' + encodeURIComponent(n.name) + '/delete', 'POST', {});
+            state.confirmDeleteNote = null;
+            showToast('已刪除筆記');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        const no = document.createElement('button');
+        no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
+        no.addEventListener('click', () => { state.confirmDeleteNote = null; renderNotes(); });
+        pop.append(txt, yes, no);
+        row.append(pop);
+      }
+      box.append(row);
+    }
+  }
+
+  function renderAccess() {
+    // 1. Member's own workers
+    const wBox = $('own-workers-list');
+    wBox.textContent = '';
+    const ownWorkers = (state.me.accessibleWorkers || []).filter(w => w.ownership === 'own');
+    if (!ownWorkers.length) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = '尚未建立自己的 Muse 工作者。你可以在下方新增並接上自己的 Muse。';
+      wBox.append(e);
+    } else {
+      for (const w of ownWorkers) {
+        const row = document.createElement('div');
+        row.className = 'row-item';
+        const top = document.createElement('div');
+        top.className = 'row-top';
+        const title = document.createElement('div');
+        title.className = 'row-title';
+        title.textContent = w.label + '（' + w.id + '）';
+        const pill = document.createElement('span');
+        pill.className = pillClass(w.nativeBindingStatus || 'pairing');
+        pill.textContent = w.nativeBindingStatus ? statusLabel(w.nativeBindingStatus) : '尚未配對';
+        top.append(title, pill);
+
+        const meta = document.createElement('div');
+        meta.className = 'row-meta';
+        meta.textContent = '每日上限 ' + w.dailyTaskCap + ' 次 · 雙向出借：' + (w.lendable ? '開放申請' : '僅自己使用');
+
+        const actions = document.createElement('div');
+        actions.className = 'actions-row';
+        const pairBtn = document.createElement('button');
+        pairBtn.type = 'button'; pairBtn.className = 'primary sm'; pairBtn.textContent = '產生配對指令';
+        pairBtn.addEventListener('click', async () => {
+          try {
+            const res = await api('/workers/' + encodeURIComponent(w.id) + '/pair', 'POST', {});
+            state.activePair = { label: w.label, setupInstruction: res.setupInstruction };
+            $('pair-box').classList.remove('hidden');
+            $('pair-title').textContent = '配對 ' + w.label;
+            $('pair-textarea').value = res.setupInstruction;
+            showToast('已產生配對指令');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        const lendBtn = document.createElement('button');
+        lendBtn.type = 'button'; lendBtn.className = 'sm';
+        lendBtn.textContent = w.lendable ? '關閉對外出借' : '開放對外出借';
+        lendBtn.addEventListener('click', async () => {
+          try {
+            await api('/workers/' + encodeURIComponent(w.id) + '/config', 'POST', { lendable: !w.lendable });
+            showToast(w.lendable ? '已設為僅自己使用' : '已開放雙向出借申請');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        actions.append(pairBtn, lendBtn);
+        if (w.nativeBindingStatus && w.nativeBindingStatus !== 'revoked') {
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button'; revBtn.className = 'danger-ghost sm'; revBtn.textContent = '撤權（410）';
+          revBtn.addEventListener('click', () => { state.confirmRevokeWorkerId = w.id; renderAccess(); });
+          actions.append(revBtn);
+        }
+        row.append(top, meta, actions);
+
+        if (state.confirmRevokeWorkerId === w.id) {
+          const pop = document.createElement('div');
+          pop.className = 'confirm-inline';
+          const txt = document.createElement('span');
+          txt.textContent = '確定撤銷 ' + w.label + ' 的 Muse 授權？撤銷後送出 410 自動拆鉤。';
+          const yes = document.createElement('button');
+          yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認撤銷連線';
+          yes.addEventListener('click', async () => {
+            try {
+              await api('/workers/' + encodeURIComponent(w.id) + '/revoke', 'POST', {});
+              state.confirmRevokeWorkerId = null;
+              showToast('已撤銷連線');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const no = document.createElement('button');
+          no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
+          no.addEventListener('click', () => { state.confirmRevokeWorkerId = null; renderAccess(); });
+          pop.append(txt, yes, no);
+          row.append(pop);
+        }
+        wBox.append(row);
+      }
+    }
+
+    // 2. Borrowable workers selector (segmented radios, zero <select> for strict WebKit CSP)
+    const dirTrack = $('borrow-worker-track');
+    const prevDir = $('borrow-form').querySelector('input[name="workerId"]:checked')?.value || null;
+    dirTrack.textContent = '';
+    (state.me.lendableDirectory || []).forEach((d, idx) => {
+      const lbl = document.createElement('label');
+      lbl.className = 'seg-opt';
+      const r = document.createElement('input');
+      r.type = 'radio'; r.name = 'workerId'; r.value = d.workerId;
+      if (prevDir ? prevDir === d.workerId : idx === 0) r.checked = true;
+      const sp = document.createElement('span');
+      sp.textContent = d.label + '（' + d.ownerName + '）';
+      lbl.append(r, sp);
+      dirTrack.append(lbl);
+    });
+    $('borrow-empty').classList.toggle('hidden', (state.me.lendableDirectory || []).length > 0);
+    $('borrow-form').classList.toggle('hidden', (state.me.lendableDirectory || []).length === 0);
+
+    // 3. Grants list
+    const gBox = $('grants-list');
+    gBox.textContent = '';
+    const grants = state.me.grants || [];
+    if (!grants.length) {
+      const e = document.createElement('div');
+      e.className = 'empty-state';
+      e.textContent = '尚無跨成員雙向借用紀錄。';
+      gBox.append(e);
+    } else {
+      for (const g of grants) {
+        const row = document.createElement('div');
+        row.className = 'row-item';
+        const top = document.createElement('div');
+        top.className = 'row-top';
+        const title = document.createElement('div');
+        title.className = 'row-title';
+        title.textContent = g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+        const pill = document.createElement('span');
+        pill.className = pillClass(g.status);
+        pill.textContent = statusLabel(g.status);
+        top.append(title, pill);
+
+        const meta = document.createElement('div');
+        meta.className = 'row-meta';
+        meta.textContent = '每日上限 ' + g.dailyTaskCap + ' 次 · 代理間協作：' + (g.capabilities?.agent_to_agent ? '開（深度<= ' + g.capabilities.maxAgentDepth + '）' : '關') + ' · 到期：' + (g.expiresAt || '').slice(0, 10);
+
+        const actions = document.createElement('div');
+        actions.className = 'actions-row';
+        const canApprove = (g.status === 'proposed_by_lender' && g.borrowerMemberId === state.me.member.memberId) ||
+          (g.status === 'proposed_by_borrower' && g.lenderMemberId === state.me.member.memberId);
+        if (canApprove) {
+          const ab = document.createElement('button');
+          ab.type = 'button'; ab.className = 'primary sm'; ab.textContent = '同意雙向授權';
+          ab.addEventListener('click', async () => {
+            try {
+              await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
+              showToast('雙向授權已生效');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          actions.append(ab);
+        }
+        if (g.status !== 'revoked') {
+          const rb = document.createElement('button');
+          rb.type = 'button'; rb.className = 'danger-ghost sm'; rb.textContent = '撤銷授權';
+          rb.addEventListener('click', () => { state.confirmRevokeGrantId = g.grantId; renderAccess(); });
+          actions.append(rb);
+        }
+        row.append(top, meta);
+        if (actions.children.length) row.append(actions);
+
+        if (state.confirmRevokeGrantId === g.grantId) {
+          const pop = document.createElement('div');
+          pop.className = 'confirm-inline';
+          const txt = document.createElement('span');
+          txt.textContent = '確定撤銷此雙向借用？進行中的借用任務會立即收到停止訊號。';
+          const yes = document.createElement('button');
+          yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認撤銷借用';
+          yes.addEventListener('click', async () => {
+            try {
+              await api('/grants/' + encodeURIComponent(g.grantId) + '/revoke', 'POST', { reason: 'member-revoked' });
+              state.confirmRevokeGrantId = null;
+              showToast('已撤銷雙向授權');
+              await refresh();
+            } catch (err) { pushAlert(err.message); }
+          });
+          const no = document.createElement('button');
+          no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
+          no.addEventListener('click', () => { state.confirmRevokeGrantId = null; renderAccess(); });
+          pop.append(txt, yes, no);
+          row.append(pop);
+        }
+        gBox.append(row);
+      }
+    }
+
+    // 4. Break-glass inspection & tamper-evident audit trail
+    const aBox = $('audit-list');
+    aBox.textContent = '';
+    const insList = state.me.inspections || [];
+    for (const ins of insList) {
+      if (ins.effectiveActive) {
+        const activeRow = document.createElement('div');
+        activeRow.className = 'banner warn';
+        const txt = document.createElement('span');
+        txt.textContent = '例外查閱進行中（任務 ' + ins.scope.taskId + ' · ' + (ins.mode === 'emergency' ? '緊急單方解鎖' : '你已同意') + ' · 已讀 ' + ins.readCount + ' 次）';
+        const stopBtn = document.createElement('button');
+        stopBtn.type = 'button'; stopBtn.className = 'danger sm'; stopBtn.textContent = '提前中止查閱';
+        stopBtn.addEventListener('click', async () => {
+          try {
+            await api('/inspections/' + encodeURIComponent(ins.inspectionId) + '/respond', 'POST', { decision: 'revoke' });
+            showToast('已立即重新上鎖');
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        });
+        activeRow.append(txt, stopBtn);
+        aBox.append(activeRow);
+      }
+    }
+    const entries = state.me.audit?.entries || [];
+    if (!entries.length) {
+      const e = document.createElement('div');
+      e.className = 'row-meta';
+      e.textContent = '尚無任何擁有者例外查閱紀錄（平時擁有者無法讀取你的任務內容）。';
+      aBox.append(e);
+    } else {
+      for (const e of entries.slice(0, 20)) {
+        const r = document.createElement('div');
+        r.className = 'audit-row num';
+        const left = document.createElement('span');
+        left.textContent = '#' + e.seq + ' · ' + e.type + (e.taskId ? ' · ' + e.taskId : '') + (e.mode ? '（' + e.mode + '）' : '') + (e.reason ? ' · ' + e.reason : '');
+        const right = document.createElement('span');
+        right.className = 'row-meta';
+        right.textContent = relTime(e.at);
+        r.append(left, right);
+        aBox.append(r);
+      }
+    }
+  }
+
+  async function refresh() {
+    try {
+      const sess = await api('/session');
+      if (!sess.authenticated) {
+        state.me = null;
+        setLoggedInView(false);
+        return;
+      }
+      state.me = await api('/me');
+      setLoggedInView(true);
+      renderAll();
+    } catch (err) {
+      if (err.status === 401) {
+        state.me = null;
+        setLoggedInView(false);
+      } else {
+        pushAlert('無法同步資料：' + err.message);
+      }
+    }
+  }
+
+  // Prefill ?invite= query param
+  const urlInvite = new URLSearchParams(location.search).get('invite');
+  if (urlInvite) $('redeem-form').elements.code.value = urlInvite;
+
+  $('redeem-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('redeem-form');
+    const btn = $('redeem-btn');
+    btn.disabled = true;
+    try {
+      await api('/redeem', 'POST', {
+        code: f.elements.code.value.trim(),
+        displayName: f.elements.displayName.value.trim(),
+      });
+      if (history.replaceState) history.replaceState({}, '', '/app');
+      showToast('已啟用你的隔離空間');
+      await refresh();
+    } catch (err) {
+      pushAlert('啟用失敗：' + err.message);
+    } finally { btn.disabled = false; }
+  });
+
+  $('logout-btn').addEventListener('click', async () => {
+    try { await api('/logout', 'POST', {}); } catch {}
+    state.me = null;
+    setLoggedInView(false);
+    showToast('已安全登出');
+  });
+
+  $('refresh-btn').addEventListener('click', () => refresh().then(() => showToast('已更新')));
+
+  $('dispatch-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('dispatch-form');
+    const btn = $('dispatch-btn');
+    const targetVal = f.querySelector('input[name="target"]:checked')?.value || 'auto';
+    const prioVal = f.querySelector('input[name="priority"]:checked')?.value || 'medium';
+    btn.disabled = true;
+    try {
+      const res = await api('/tasks', 'POST', {
+        title: f.elements.title.value.trim(),
+        prompt: f.elements.prompt.value.trim(),
+        requestedTarget: targetVal,
+        priority: prioVal,
+        live: true,
+      });
+      f.reset();
+      showToast('已派送 ' + res.task.taskId);
+      await refresh();
+      switchTab('tasks');
+    } catch (err) {
+      pushAlert('派單失敗：' + err.message);
+    } finally { btn.disabled = false; }
+  });
+
+  $('note-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('note-form');
+    try {
+      await api('/notes', 'POST', { name: f.elements.name.value.trim(), content: f.elements.content.value });
+      f.reset();
+      showToast('已儲存隔離筆記');
+      await refresh();
+    } catch (err) { pushAlert('儲存筆記失敗：' + err.message); }
+  });
+
+  $('worker-create-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('worker-create-form');
+    try {
+      await api('/workers', 'POST', {
+        slug: f.elements.slug.value.trim(),
+        label: f.elements.label.value.trim(),
+        lendable: f.elements.lendable.checked,
+      });
+      f.reset();
+      showToast('已新增 Muse 工作者');
+      await refresh();
+    } catch (err) { pushAlert('新增失敗：' + err.message); }
+  });
+
+  $('copy-pair-btn').addEventListener('click', async () => {
+    if (!state.activePair) return;
+    const ok = await copyText(state.activePair.setupInstruction);
+    if (ok) {
+      $('copy-pair-btn').className = 'copied full';
+      $('copy-pair-btn').textContent = '已複製配對指令到剪貼簿';
+      showToast('已複製！直接貼給你的 Muse 即可');
+    } else {
+      pushAlert('請長按下方文字框全選複製', true);
+    }
+  });
+  $('close-pair-btn').addEventListener('click', () => { $('pair-box').classList.add('hidden'); state.activePair = null; });
+
+  $('borrow-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('borrow-form');
+    const workerId = f.querySelector('input[name="workerId"]:checked')?.value || '';
+    if (!workerId) return pushAlert('請選擇欲借用的工作者');
+    try {
+      await api('/grants/propose', 'POST', {
+        workerId,
+        dailyTaskCap: Number(f.elements.dailyTaskCap.value || 15),
+        capabilities: { submit_task: true, ask_borrower: true, agent_to_agent: f.elements.a2a.checked },
+        note: f.elements.note.value.trim(),
+      });
+      f.reset();
+      showToast('已送出借用申請，待對方同意後生效');
+      await refresh();
+    } catch (err) { pushAlert('送出失敗：' + err.message); }
+  });
+
+  refresh();
+`;
+
+const hash = value => "'sha256-" + createHash('sha256').update(value).digest('base64') + "'";
+
+export const MEMBER_UI_HEADERS = Object.freeze({
+  'content-type': 'text/html; charset=utf-8',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy':
+    "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src data:; style-src " +
+    hash(css) + '; script-src ' + hash(js),
+});
+
+export const MEMBER_UI_HTML = `<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>OmniMuse 朋友協作空間</title>
+<link rel="icon" href="data:,">
+<style>${css}</style>
+</head>
+<body>
+<header class="app-header">
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">OmniMuse</div>
+        <div class="brand-sub"><span class="dot"></span><span id="header-sub">私人邀請制協作空間</span></div>
+      </div>
+    </div>
+    <div class="header-tools">
+      <button id="refresh-btn" type="button" class="sm hidden">刷新</button>
+      <button id="logout-btn" type="button" class="danger-ghost sm hidden">登出</button>
+      <button id="theme-btn" type="button" class="icon-btn sm" aria-label="切換深淺主題" title="切換主題">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+    </div>
+  </div>
+  <nav id="desk-tabs" class="desk-tabs hidden" role="tablist" aria-label="成員分頁">
+    <button class="desk-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">待決 <span class="badge inbox-badge hidden">0</span></button>
+    <button class="desk-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">派單</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">任務</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="notes" aria-selected="false">筆記</button>
+    <button class="desk-tab" type="button" role="tab" data-tab="access" aria-selected="false">授權與 Muse</button>
+  </nav>
+</header>
+
+<main class="main">
+  <div id="alerts" aria-live="polite"></div>
+
+  <!-- INVITE REDEMPTION SCREEN -->
+  <section id="auth-screen" class="auth-wrap">
+    <div class="section">
+      <div class="sec-head">
+        <h1 class="sec-title">輸入私人邀請碼加入 OmniMuse</h1>
+        <span class="sec-sub">一次性邀請 · 獨立資料隔離</span>
+      </div>
+      <div class="sec-body">
+        <div class="banner info"><span>你的任務、檔案與筆記完全隔離存放；擁有者平時不讀內容，任何例外查閱皆須事前告知並留下不可竄改稽核紀錄。</span></div>
+        <form id="redeem-form" class="form-stack">
+          <label class="field">一次性邀請碼（或重登碼）
+            <input type="text" name="code" placeholder="om_inv_..." required autocomplete="off">
+          </label>
+          <label class="field">你的顯示名稱
+            <input type="text" name="displayName" placeholder="例如：小明" required maxlength="40">
+          </label>
+          <button id="redeem-btn" type="submit" class="primary full">啟用並進入我的隔離空間</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- LOGGED-IN APP SHELL -->
+  <div id="app-shell" class="hidden">
+    <section id="panel-inbox" class="panel" role="tabpanel">
+      <div class="stat-strip">
+        <div class="stat-cell"><span class="stat-label">待處理</span><span id="kpi-attention" class="stat-val">0</span></div>
+        <div class="stat-cell"><span class="stat-label">可用工作者</span><span id="kpi-workers" class="stat-val">0 台</span></div>
+        <div class="stat-cell"><span class="stat-label">我的任務</span><span id="kpi-tasks" class="stat-val">0</span></div>
+        <div class="stat-cell"><span class="stat-label">稽核雜湊鏈</span><span id="kpi-audit" class="stat-val">完整</span></div>
+      </div>
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">待決收件匣</h2><span class="sec-sub">例外查閱告知 · 雙向授權 · 任務提問</span></div>
+        <div id="inbox-list" class="row-list"></div>
+      </div>
+    </section>
+
+    <section id="panel-dispatch" class="panel" role="tabpanel" hidden>
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">派發任務</h2><span class="sec-sub">僅限自有與雙向核准借用之工作者</span></div>
+        <div class="sec-body">
+          <div id="no-worker-hint" class="banner warn hidden"><span>目前尚無可用工作者。請先到「授權」頁新增自己的 Muse，或向朋友申請借用工作者。</span></div>
+          <form id="dispatch-form" class="form-stack">
+            <label class="field">任務標題<input type="text" name="title" placeholder="例如：整理這份主題重點" required maxlength="160"></label>
+            <label class="field">任務指示<textarea name="prompt" placeholder="描述你想完成的目標與交付格式" required></textarea></label>
+            <fieldset class="seg">
+              <legend>指派工作者</legend>
+              <div id="dispatch-target-track" class="seg-track"></div>
+            </fieldset>
+            <fieldset class="seg">
+              <legend>優先級</legend>
+              <div class="seg-track">
+                <label class="seg-opt"><input type="radio" name="priority" value="medium" checked><span>medium</span></label>
+                <label class="seg-opt"><input type="radio" name="priority" value="high"><span>high</span></label>
+                <label class="seg-opt"><input type="radio" name="priority" value="low"><span>low</span></label>
+              </div>
+            </fieldset>
+            <button id="dispatch-btn" type="submit" class="primary">送出任務</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-tasks" class="panel" role="tabpanel" hidden>
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">我的任務</h2><span class="sec-sub">僅本人可見 · 支援退回修訂</span></div>
+        <div id="tasks-list" class="row-list"></div>
+      </div>
+    </section>
+
+    <section id="panel-notes" class="panel" role="tabpanel" hidden>
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">我的隔離記憶筆記</h2><span class="sec-sub">派單時自動按需切片 · 絕不與他人混用</span></div>
+        <div class="sec-body">
+          <form id="note-form" class="form-stack">
+            <label class="field">檔名（須以 .md 或 .txt 結尾）<input type="text" name="name" placeholder="例如：project-notes.md" required maxlength="64"></label>
+            <label class="field">內容<textarea name="content" placeholder="# 標題&#10;寫下任務背景與規則…" required></textarea></label>
+            <button type="submit" class="primary">儲存筆記</button>
+          </form>
+        </div>
+        <div id="notes-list" class="row-list"></div>
+      </div>
+    </section>
+
+    <section id="panel-access" class="panel" role="tabpanel" hidden>
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">我的 Muse 工作者</h2><span class="sec-sub">用同套 OAuth2 PKCE 原生協定掛載自己的 Muse</span></div>
+        <div id="pair-box" class="pair-box hidden">
+          <strong id="pair-title">配對引導</strong>
+          <button id="copy-pair-btn" type="button" class="primary full">一鍵複製配對指令</button>
+          <textarea id="pair-textarea" class="copy-area" readonly aria-label="配對指令"></textarea>
+          <button id="close-pair-btn" type="button" class="sm">收起配對面板</button>
+        </div>
+        <div id="own-workers-list" class="row-list"></div>
+        <div class="sec-body">
+          <form id="worker-create-form" class="form-stack">
+            <label class="field">代號（小寫英文／數字）<input type="text" name="slug" placeholder="例如：muse1" required maxlength="20"></label>
+            <label class="field">顯示名稱<input type="text" name="label" placeholder="例如：我的主力小助手" required maxlength="60"></label>
+            <label class="check-row"><input type="checkbox" name="lendable" checked><span>允許其他成員申請雙向借用（仍須我親手點同意）</span></label>
+            <button type="submit" class="primary">新增我的 Muse 工作者</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">跨成員雙向借用</h2><span class="sec-sub">雙方點同意才生效 · 隨時一鍵撤銷停工</span></div>
+        <div id="grants-list" class="row-list"></div>
+        <div class="sec-body">
+          <div id="borrow-empty" class="row-meta">目前沒有其他成員開放申請借用的工作者。</div>
+          <form id="borrow-form" class="form-stack hidden">
+            <fieldset class="seg">
+              <legend>向其他成員申請借用</legend>
+              <div id="borrow-worker-track" class="seg-track"></div>
+            </fieldset>
+            <label class="field">希望每日任務上限<input type="number" name="dailyTaskCap" value="15" min="1" max="100"></label>
+            <label class="check-row"><input type="checkbox" name="a2a"><span>申請允許「代理間協作」（讓我的 Muse 呼叫該工作者）</span></label>
+            <label class="field">申請說明（選填）<input type="text" name="note" placeholder="例如：偶爾協助查詢資料" maxlength="160"></label>
+            <button type="submit" class="primary">送出借用申請</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="sec-head"><h2 class="sec-title">隱私保護與例外查閱稽核</h2><span class="sec-sub">SHA-256 雜湊鏈防竄改紀錄</span></div>
+        <div class="sec-body"><div id="audit-list"></div></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<nav id="mob-nav" class="mob-nav hidden" role="tablist" aria-label="行動導覽">
+  <button class="mob-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+    <span>待決</span><span class="badge inbox-badge hidden">0</span>
+  </button>
+  <button class="mob-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+    <span>派單</span>
+  </button>
+  <button class="mob-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+    <span>任務</span>
+  </button>
+  <button class="mob-tab" type="button" role="tab" data-tab="notes" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+    <span>筆記</span>
+  </button>
+  <button class="mob-tab" type="button" role="tab" data-tab="access" aria-selected="false">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <span>授權</span>
+  </button>
+</nav>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script>${js}</script>
+</body>
+</html>`;
+
+export function renderMemberPortalPage(res) {
+  res.writeHead(200, MEMBER_UI_HEADERS);
+  res.end(MEMBER_UI_HTML);
+}

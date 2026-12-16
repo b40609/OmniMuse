@@ -1,7 +1,8 @@
 // Private HTTP handler for /operator/orchestrator and /operator/api/*
 // Mounted exclusively behind Tailscale owner identity & Origin checks in proxy.mjs.
+// Also instantiates and exposes the isolated public Member Portal handler (/app, /api/member/v1/*).
 
-import { PolicyError, decideRoute } from './policy.mjs';
+import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
@@ -10,6 +11,8 @@ import { NativeProtocolStore } from './native/store.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { RoutineStore } from './routines.mjs';
+import { MemberStore } from './members.mjs';
+import { createMemberHandler } from './member-http.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const JSON_HEADERS = Object.freeze({
@@ -50,8 +53,10 @@ async function readJsonBody(req) {
 function errorStatus(err) {
   if (!(err instanceof PolicyError)) return 500;
   if (err.code === 'payload-too-large') return 413;
-  if (err.code === 'task-not-found' || err.code === 'attempt-not-found' || err.code === 'routine-not-found') return 404;
-  if (err.code === 'handoff-refused' || err.code === 'route-refused' || err.code === 'attempt-already-done' || err.code === 'revision-refused') return 409;
+  if (err.code === 'rate-limited') return 429;
+  if (['task-not-found', 'attempt-not-found', 'routine-not-found', 'member-not-found', 'invite-not-found', 'grant-not-found', 'inspection-not-found', 'unknown-worker', 'unknown-target'].includes(err.code)) return 404;
+  if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner'].includes(err.code)) return 403;
+  if (['handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists'].includes(err.code)) return 409;
   return 400;
 }
 
@@ -64,30 +69,63 @@ export function createOrchestratorHandler({
   syncLive = (ledger, opts) => syncPaperclipTasks(ledger, opts),
   doorbellSender = undefined,
   routineTickMs = 30_000,
+  secureMemberCookie = true,
+  memberAllowedOrigins = null,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
   const nativeStore = new NativeProtocolStore(dataDir);
   const routines = new RoutineStore(dataDir);
+  const memberStore = new MemberStore(dataDir);
   const native = createNativeMuseProtocol({
     store: nativeStore,
     ledger,
+    memberStore,
     publicOrigin,
     doorbellEnvFile,
     ...(doorbellSender ? { doorbellSender } : {}),
   });
+  const member = createMemberHandler({
+    ledger,
+    memberStore,
+    native,
+    nativeStore,
+    publicOrigin,
+    secureCookie: secureMemberCookie,
+    allowedOrigins: memberAllowedOrigins,
+  });
 
   async function submitAndWake(body, nowMs = Date.now()) {
+    const actorMemberId = body.actorMemberId || body.ownerMemberId || OWNER_MEMBER_ID;
+    const isOwner = actorMemberId === OWNER_MEMBER_ID;
     const state = ledger.load();
-    const preview = decideRoute(body, state, nowMs);
-    const sources = loadMemorySources(ledger.memoryConfigPath);
+    const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(actorMemberId, state.workers, nowMs);
+    const preview = decideRoute(
+      { ...body, actorMemberId, allowedWorkerIds, grantsByWorker },
+      state,
+      nowMs,
+    );
+    const targetWorker = preview.target ? state.workers[preview.target] : null;
+    const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== actorMemberId;
+
+    const sources = isOwner
+      ? loadMemorySources(ledger.memoryConfigPath)
+      : memberStore.getMemberMemorySources(actorMemberId);
     const contextSlice = sliceMemory({
-      project: body.project || '',
+      project: isOwner ? (body.project || '') : '*',
       query: `${body.title || ''} ${body.prompt || ''}`,
       maxChars: Number(body.maxChars) || 2400,
-      includePersonal: preview.target === 'omi',
+      // Never inject owner personal memory when task runs on a lent worker or non-omi worker
+      includePersonal: isOwner && !isCrossMember && preview.target === 'omi',
+      memberId: actorMemberId,
       sources,
     });
-    const submitted = ledger.submitTask(body, { contextSlice, nowMs });
+    const submitted = ledger.submitTask(body, {
+      contextSlice,
+      nowMs,
+      actorMemberId,
+      allowedWorkerIds,
+      grantsByWorker,
+    });
     let doorbell = null;
     if (body.live === true && !submitted.deduplicated) {
       const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);
@@ -149,6 +187,23 @@ export function createOrchestratorHandler({
         const rList = routines.list();
         summary.routinesCount = rList.length;
         summary.enabledRoutinesCount = rList.filter(r => r.enabled).length;
+        const allMembers = memberStore.listMembers();
+        const allGrants = memberStore.listGrants();
+        const allInspections = memberStore.listInspections();
+        const pendingOwnerGrantApprovals = allGrants.filter(g =>
+          (g.status === 'proposed_by_lender' && g.borrowerMemberId === OWNER_MEMBER_ID) ||
+          (g.status === 'proposed_by_borrower' && g.lenderMemberId === OWNER_MEMBER_ID),
+        );
+        summary.membersSummary = {
+          activeFriendsCount: allMembers.filter(m => m.role === 'member' && m.status === 'active').length,
+          totalFriendsCount: allMembers.filter(m => m.role === 'member').length,
+          activeGrantsCount: allGrants.filter(g => g.effectiveActive).length,
+          pendingGrantApprovalsCount: pendingOwnerGrantApprovals.length,
+          activeInspectionsCount: allInspections.filter(i => i.effectiveActive).length,
+          pendingInspectionsCount: allInspections.filter(i => i.status === 'pending_consent').length,
+        };
+        summary.attention.pendingGrantApprovals = pendingOwnerGrantApprovals;
+        summary.attention.totalItems += pendingOwnerGrantApprovals.length;
         if (parsedUrl.searchParams.get('probe') === '1') {
           summary.liveProbe = await probeLive();
         }
@@ -156,14 +211,217 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      // --- P2 Owner Member, Invite, Mutual Lending Grant & Break-Glass Inspection APIs ---
+
+      if (req.method === 'GET' && sub === '/members') {
+        const ledgerState = ledger.load();
+        const taskCountsByMember = {};
+        const activeCountsByMember = {};
+        for (const t of ledgerState.tasks) {
+          const m = t.ownerMemberId || OWNER_MEMBER_ID;
+          taskCountsByMember[m] = (taskCountsByMember[m] || 0) + 1;
+          if (['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(t.status)) {
+            activeCountsByMember[m] = (activeCountsByMember[m] || 0) + 1;
+          }
+        }
+        const members = memberStore.listMembers().map(m => ({
+          ...m,
+          taskCount: taskCountsByMember[m.memberId] || 0,
+          activeTaskCount: activeCountsByMember[m.memberId] || 0,
+          workerCount: Object.values(ledgerState.workers).filter(w => (w.ownerMemberId || OWNER_MEMBER_ID) === m.memberId).length,
+        }));
+        sendJson(res, 200, {
+          ok: true,
+          publicOrigin,
+          memberPortalUrl: `${String(publicOrigin).replace(/\/+$/, '')}/app`,
+          members,
+          invites: memberStore.listInvites(),
+          grants: memberStore.listGrants(),
+          inspections: memberStore.listInspections(),
+          audit: memberStore.readAudit({ limit: 80 }),
+        });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/members/invites') {
+        const body = await readJsonBody(req);
+        const created = memberStore.createInvite({
+          label: body.label || '',
+          ttlHours: body.ttlHours !== undefined ? Number(body.ttlHours) : 72,
+          allowCustomWorkers: body.allowCustomWorkers !== false,
+          maxCustomWorkers: body.maxCustomWorkers !== undefined ? Number(body.maxCustomWorkers) : 3,
+          reloginMemberId: body.reloginMemberId || null,
+        });
+        const inviteUrl = `${String(publicOrigin).replace(/\/+$/, '')}/app?invite=${encodeURIComponent(created.code)}`;
+        ledger.appendEvent('member-invite-created', {
+          inviteId: created.invite.inviteId,
+          kind: created.invite.kind,
+          reloginMemberId: created.invite.reloginMemberId,
+        });
+        sendJson(res, 201, { ok: true, ...created, inviteUrl });
+        return true;
+      }
+
+      const revokeInviteMatch = /^\/members\/invites\/([a-zA-Z0-9_-]+)\/revoke$/.exec(sub);
+      if (req.method === 'POST' && revokeInviteMatch) {
+        const invite = memberStore.revokeInvite(revokeInviteMatch[1]);
+        ledger.appendEvent('member-invite-revoked', { inviteId: invite.inviteId });
+        sendJson(res, 200, { ok: true, invite });
+        return true;
+      }
+
+      const memberStatusMatch = /^\/members\/([a-zA-Z0-9_-]+)\/status$/.exec(sub);
+      if (req.method === 'POST' && memberStatusMatch) {
+        const memberId = memberStatusMatch[1];
+        const body = await readJsonBody(req);
+        const resUpdate = memberStore.setMemberStatus(memberId, body.status, {
+          reason: body.reason || null,
+          t3Allowed: typeof body.t3Allowed === 'boolean' ? body.t3Allowed : undefined,
+        });
+        const haltedTasks = [];
+        for (const gid of resUpdate.revokedGrantIds || []) {
+          const h = ledger.requestStopForGrant(gid, 'member-revoked');
+          haltedTasks.push(...h.affected);
+        }
+        const revokedBindings = [];
+        if (resUpdate.member.status === 'revoked') {
+          for (const b of nativeStore.listBindings({ ownerMemberId: memberId })) {
+            if (b.status !== 'revoked') {
+              const rb = nativeStore.revokeBinding(b.bindingId, { reason: 'member-revoked' });
+              revokedBindings.push(rb.bindingId);
+            }
+          }
+        }
+        ledger.appendEvent('member-status-updated', {
+          memberId,
+          status: resUpdate.member.status,
+          revokedGrants: resUpdate.revokedGrantIds.length,
+          haltedTasks: haltedTasks.length,
+          revokedBindings: revokedBindings.length,
+        });
+        sendJson(res, 200, { ok: true, ...resUpdate, haltedTasks, revokedBindings });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/grants/propose') {
+        const body = await readJsonBody(req);
+        const ledgerState = ledger.load();
+        const worker = ledgerState.workers[String(body.workerId || '').trim()];
+        if (!worker) throw new PolicyError('unknown-worker', 'Target worker not found');
+        const workerOwner = worker.ownerMemberId || OWNER_MEMBER_ID;
+        const lenderMemberId = workerOwner;
+        const borrowerMemberId = workerOwner === OWNER_MEMBER_ID
+          ? String(body.borrowerMemberId || '').trim()
+          : OWNER_MEMBER_ID;
+        const grant = memberStore.proposeGrant({
+          actorMemberId: OWNER_MEMBER_ID,
+          lenderMemberId,
+          borrowerMemberId,
+          worker,
+          dailyTaskCap: Number(body.dailyTaskCap) || 15,
+          expiresInDays: Number(body.expiresInDays) || 30,
+          capabilities: body.capabilities || {},
+          note: body.note || '',
+        });
+        ledger.appendEvent('lending-grant-proposed', {
+          grantId: grant.grantId,
+          lenderMemberId: grant.lenderMemberId,
+          borrowerMemberId: grant.borrowerMemberId,
+          workerId: grant.workerId,
+          actorMemberId: OWNER_MEMBER_ID,
+        });
+        sendJson(res, 201, { ok: true, grant });
+        return true;
+      }
+
+      const grantActionMatch = /^\/grants\/([a-zA-Z0-9_-]+)\/(approve|revoke)$/.exec(sub);
+      if (req.method === 'POST' && grantActionMatch) {
+        const [, grantId, action] = grantActionMatch;
+        const body = await readJsonBody(req);
+        if (action === 'approve') {
+          const grant = memberStore.approveGrant(grantId, OWNER_MEMBER_ID);
+          ledger.appendEvent('lending-grant-approved', {
+            grantId: grant.grantId,
+            actorMemberId: OWNER_MEMBER_ID,
+            status: grant.status,
+          });
+          sendJson(res, 200, { ok: true, grant });
+          return true;
+        }
+        if (action === 'revoke') {
+          const grant = memberStore.revokeGrant(grantId, OWNER_MEMBER_ID, body.reason || 'owner-revoked-grant');
+          const halted = ledger.requestStopForGrant(grantId, 'lending-grant-revoked');
+          ledger.appendEvent('lending-grant-revoked', {
+            grantId: grant.grantId,
+            actorMemberId: OWNER_MEMBER_ID,
+            haltedTasks: halted.affected.length,
+          });
+          sendJson(res, 200, { ok: true, grant, haltedTasks: halted.affected });
+          return true;
+        }
+      }
+
+      if (req.method === 'POST' && sub === '/inspections/request') {
+        const body = await readJsonBody(req);
+        const taskId = String(body.taskId || '').trim();
+        const task = ledger.getTask(taskId);
+        if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+        const targetMemberId = task.ownerMemberId || OWNER_MEMBER_ID;
+        const inspection = memberStore.requestInspection({
+          targetMemberId,
+          taskId,
+          reason: body.reason,
+          mode: body.mode || 'consented',
+          ttlMinutes: body.ttlMinutes !== undefined ? Number(body.ttlMinutes) : 30,
+        });
+        ledger.appendEvent('breakglass-inspection-requested', {
+          inspectionId: inspection.inspectionId,
+          targetMemberId,
+          taskId,
+          mode: inspection.mode,
+          status: inspection.status,
+        });
+        sendJson(res, 201, { ok: true, inspection });
+        return true;
+      }
+
+      const inspActionMatch = /^\/inspections\/([a-zA-Z0-9_-]+)\/(read|revoke)$/.exec(sub);
+      if (req.method === 'POST' && inspActionMatch) {
+        const [, inspectionId, action] = inspActionMatch;
+        if (action === 'revoke') {
+          const inspection = memberStore.respondInspection(inspectionId, OWNER_MEMBER_ID, { decision: 'revoke' });
+          sendJson(res, 200, { ok: true, inspection });
+          return true;
+        }
+        if (action === 'read') {
+          const inspection = memberStore.recordInspectionRead(inspectionId);
+          const task = ledger.getTaskForViewer(inspection.scope.taskId, {
+            viewerMemberId: OWNER_MEMBER_ID,
+            inspection,
+          });
+          if (!task) throw new PolicyError('task-not-found', `Task not found: ${inspection.scope.taskId}`);
+          sendJson(res, 200, { ok: true, inspection, task });
+          return true;
+        }
+      }
+
+      if (req.method === 'GET' && sub === '/audit/breakglass') {
+        const limit = Number(parsedUrl.searchParams.get('limit')) || 100;
+        const targetMemberId = parsedUrl.searchParams.get('memberId') || null;
+        sendJson(res, 200, { ok: true, ...memberStore.readAudit({ targetMemberId, limit }) });
+        return true;
+      }
+
+      // --- Routines ---
+
       if (req.method === 'GET' && sub === '/routines') {
-        sendJson(res, 200, { routines: routines.list() });
+        sendJson(res, 200, { routines: routines.list({ ownerMemberId: OWNER_MEMBER_ID }) });
         return true;
       }
 
       if (req.method === 'POST' && sub === '/routines') {
         const body = await readJsonBody(req);
-        const created = routines.create(body);
+        const created = routines.create({ ...body, ownerMemberId: OWNER_MEMBER_ID });
         ledger.appendEvent('routine-created', {
           routineId: created.routineId,
           name: created.name,
@@ -201,7 +459,7 @@ export function createOrchestratorHandler({
       }
 
       if (req.method === 'GET' && sub === '/attention') {
-        sendJson(res, 200, ledger.getAttentionInbox());
+        sendJson(res, 200, ledger.getAttentionInbox(null, OWNER_MEMBER_ID));
         return true;
       }
 
@@ -218,6 +476,7 @@ export function createOrchestratorHandler({
         const { binding, ticket } = nativeStore.createPairing({
           workerId,
           workerLabel,
+          ownerMemberId: OWNER_MEMBER_ID,
           doorbellEmail,
           replaceBindingId: body.replaceBindingId || null,
         });
@@ -256,17 +515,30 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      // Privacy-by-default: owner task list redacts all friend task contents unless unlocked via break-glass.
       if (req.method === 'GET' && sub === '/tasks') {
         const status = parsedUrl.searchParams.get('status') || null;
         const worker = parsedUrl.searchParams.get('worker') || null;
-        sendJson(res, 200, { tasks: ledger.listTasks({ status, worker }) });
+        const ownerMemberId = parsedUrl.searchParams.get('memberId') || null;
+        sendJson(res, 200, {
+          tasks: ledger.listTasks({ status, worker, ownerMemberId, viewerMemberId: OWNER_MEMBER_ID }),
+        });
         return true;
       }
 
       const taskMatch = /^\/tasks\/([a-zA-Z0-9_-]+)$/.exec(sub);
       if (req.method === 'GET' && taskMatch) {
-        const task = ledger.getTask(taskMatch[1]);
-        if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskMatch[1]}`);
+        const taskId = taskMatch[1];
+        const wantInspect = parsedUrl.searchParams.get('inspect') === '1';
+        let inspection = null;
+        if (wantInspect) {
+          const active = memberStore.getActiveInspectionForTask(taskId);
+          if (active) {
+            inspection = memberStore.recordInspectionRead(active.inspectionId);
+          }
+        }
+        const task = ledger.getTaskForViewer(taskId, { viewerMemberId: OWNER_MEMBER_ID, inspection });
+        if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
         sendJson(res, 200, { task });
         return true;
       }
@@ -293,13 +565,17 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && sub === '/route') {
         const body = await readJsonBody(req);
         const state = ledger.load();
-        const decision = decideRoute(body, state);
+        const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
+        const decision = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
+        const targetWorker = decision.target ? state.workers[decision.target] : null;
+        const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
         const sources = loadMemorySources(ledger.memoryConfigPath);
         const contextSlice = sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
-          includePersonal: decision.target === 'omi',
+          includePersonal: !isCrossMember && decision.target === 'omi',
+          memberId: OWNER_MEMBER_ID,
           sources,
         });
         sendJson(res, 200, { decision, contextSlice });
@@ -309,21 +585,29 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && sub === '/tasks') {
         const body = await readJsonBody(req);
         const state = ledger.load();
-        const preview = decideRoute(body, state);
+        const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
+        const preview = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
+        const targetWorker = preview.target ? state.workers[preview.target] : null;
+        const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
         const sources = loadMemorySources(ledger.memoryConfigPath);
         const contextSlice = sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
-          includePersonal: preview.target === 'omi',
+          includePersonal: !isCrossMember && preview.target === 'omi',
+          memberId: OWNER_MEMBER_ID,
           sources,
         });
-        const submitted = ledger.submitTask(body, { contextSlice });
+        const submitted = ledger.submitTask(body, {
+          contextSlice,
+          actorMemberId: OWNER_MEMBER_ID,
+          allowedWorkerIds,
+          grantsByWorker,
+        });
         let doorbell = null;
         if (body.live === true && !submitted.deduplicated) {
           const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);
           if (activeNative && activeNative.status === 'ready') {
-            // Native worker handles queued task directly via /api/omnimuse/v1/poll + built-in doorbell
             try {
               doorbell = await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
             } catch (err) {
@@ -371,10 +655,15 @@ export function createOrchestratorHandler({
         const [, taskId, action] = actionMatch;
         const body = await readJsonBody(req);
         if (action === 'revise') {
+          const state = ledger.load();
+          const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
           const revised = ledger.requestRevision(taskId, {
             feedback: body.feedback,
             target: body.target || null,
             t3Allowed: body.t3Allowed !== false,
+            actorMemberId: OWNER_MEMBER_ID,
+            allowedWorkerIds,
+            grantsByWorker,
           });
           let doorbell = null;
           if (body.live !== false) {
@@ -391,7 +680,7 @@ export function createOrchestratorHandler({
           return true;
         }
         if (action === 'answer') {
-          const result = ledger.answerQuestion(taskId, body.requestId, body.answer);
+          const result = ledger.answerQuestion(taskId, body.requestId, body.answer, Date.now(), { actorMemberId: OWNER_MEMBER_ID });
           let doorbell = null;
           if (result.attempt?.worker) {
             try {
@@ -436,9 +725,14 @@ export function createOrchestratorHandler({
           return true;
         }
         if (action === 'handoff') {
+          const state = ledger.load();
+          const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
           const handed = ledger.handoffTask(taskId, body.to, {
             reason: body.reason,
             t3Allowed: body.t3Allowed !== false,
+            actorMemberId: OWNER_MEMBER_ID,
+            allowedWorkerIds,
+            grant: grantsByWorker[body.to] || null,
           });
           if (body.live === true) {
             const live = await dispatchLive(handed.task, handed.attempt);
@@ -451,7 +745,7 @@ export function createOrchestratorHandler({
         }
       }
 
-      const workerQuotaMatch = /^\/workers\/([a-z0-9-]+)\/quota$/.exec(sub);
+      const workerQuotaMatch = /^\/workers\/([a-z0-9_-]+)\/quota$/.exec(sub);
       if (req.method === 'POST' && workerQuotaMatch) {
         const body = await readJsonBody(req);
         const worker = ledger.setWorkerQuota(workerQuotaMatch[1], body.status, {
@@ -460,6 +754,8 @@ export function createOrchestratorHandler({
           grantActive: body.grantActive,
           revoked: body.revoked,
           dailyTaskCap: body.dailyTaskCap,
+          lendable: body.lendable,
+          label: body.label,
         });
         sendJson(res, 200, { ok: true, worker });
         return true;
@@ -481,6 +777,8 @@ export function createOrchestratorHandler({
 
   handleOrchestrator.native = native;
   handleOrchestrator.nativeStore = nativeStore;
+  handleOrchestrator.member = member;
+  handleOrchestrator.memberStore = memberStore;
   handleOrchestrator.ledger = ledger;
   handleOrchestrator.routines = routines;
   handleOrchestrator.tickRoutines = tickRoutines;

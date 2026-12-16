@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PRIORITIES, PolicyError, WORKERS } from './policy.mjs';
+import { OWNER_MEMBER_ID, PRIORITIES, PolicyError, WORKERS, WORKER_ID_RE } from './policy.mjs';
 
 const ROUTINE_SCHEMA_VERSION = 1;
 const SCHEDULE_TYPES = Object.freeze(['daily', 'weekdays', 'weekly', 'interval']);
@@ -150,16 +150,19 @@ export class RoutineStore {
     atomicWriteJson(this.filePath, state);
   }
 
-  list() {
-    return this.load().routines.map(r => ({
-      ...r,
-      scheduleLabel: formatScheduleLabel(r.schedule),
-    }));
+  list({ ownerMemberId = null } = {}) {
+    return this.load().routines
+      .filter(r => !ownerMemberId || (r.ownerMemberId || OWNER_MEMBER_ID) === ownerMemberId)
+      .map(r => ({
+        ...r,
+        ownerMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
+        scheduleLabel: formatScheduleLabel(r.schedule),
+      }));
   }
 
   get(routineId) {
     const found = this.load().routines.find(r => r.routineId === routineId);
-    return found ? { ...found, scheduleLabel: formatScheduleLabel(found.schedule) } : null;
+    return found ? { ...found, ownerMemberId: found.ownerMemberId || OWNER_MEMBER_ID, scheduleLabel: formatScheduleLabel(found.schedule) } : null;
   }
 
   create(input = {}, nowMs = Date.now()) {
@@ -168,9 +171,13 @@ export class RoutineStore {
     if (!name) throw new PolicyError('routine-name-required', 'Routine name is required');
     if (!prompt) throw new PolicyError('routine-prompt-required', 'Routine prompt is required');
 
+    const ownerMemberId = String(input.ownerMemberId || OWNER_MEMBER_ID).trim() || OWNER_MEMBER_ID;
     const requestedTarget = String(input.requestedTarget || 'auto').trim();
-    if (requestedTarget !== 'auto' && !WORKERS.includes(requestedTarget)) {
+    if (requestedTarget !== 'auto' && !WORKERS.includes(requestedTarget) && !WORKER_ID_RE.test(requestedTarget)) {
       throw new PolicyError('unknown-worker', `Unknown target worker: ${requestedTarget}`);
+    }
+    if (ownerMemberId !== OWNER_MEMBER_ID && requestedTarget === 't3') {
+      throw new PolicyError('t3-permission-denied', 'Friends cannot schedule routines on owner T3');
     }
     const priority = String(input.priority || 'medium').trim();
     if (!PRIORITIES.includes(priority)) {
@@ -195,6 +202,7 @@ export class RoutineStore {
     const ts = nowIso(nowMs);
     const routine = {
       routineId: `rt-${nowMs.toString(36)}-${randomUUID().slice(0, 8)}`,
+      ownerMemberId,
       name: name.slice(0, 120),
       prompt: prompt.slice(0, 4000),
       kind,
@@ -254,7 +262,7 @@ export class RoutineStore {
       r.concurrencyPolicy = patch.concurrencyPolicy;
     }
     if (patch.requestedTarget !== undefined) {
-      if (patch.requestedTarget !== 'auto' && !WORKERS.includes(patch.requestedTarget)) {
+      if (patch.requestedTarget !== 'auto' && !WORKERS.includes(patch.requestedTarget) && !WORKER_ID_RE.test(patch.requestedTarget)) {
         throw new PolicyError('unknown-worker', `Unknown target worker: ${patch.requestedTarget}`);
       }
       r.requestedTarget = patch.requestedTarget;
@@ -318,7 +326,9 @@ export class RoutineStore {
       requestedTarget: r.requestedTarget,
       priority: r.priority,
       project: r.project,
-      projectPath: r.projectPath,
+      projectPath: (r.ownerMemberId || OWNER_MEMBER_ID) === OWNER_MEMBER_ID ? r.projectPath : null,
+      ownerMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
+      actorMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
       routineId: r.routineId,
       idempotencyKey: `routine:${r.routineId}:${effectiveSlot}`,
       live: true,

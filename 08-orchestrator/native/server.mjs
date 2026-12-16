@@ -18,6 +18,8 @@ export async function startStandaloneServer({
   doorbellEnvFile = process.env.OMNIMUSE_DOORBELL_ENV || null,
   doorbellSender = undefined,
   routineTickMs = 30_000,
+  secureMemberCookie = true,
+  memberAllowedOrigins = null,
 } = {}) {
   const orch = createOrchestratorHandler({
     dataDir,
@@ -25,6 +27,8 @@ export async function startStandaloneServer({
     doorbellEnvFile,
     ...(doorbellSender ? { doorbellSender } : {}),
     routineTickMs,
+    secureMemberCookie,
+    memberAllowedOrigins,
   });
 
   const privateServer = http.createServer((req, res) => {
@@ -45,7 +49,11 @@ export async function startStandaloneServer({
       res.end();
       return;
     }
-    Promise.resolve(orch.native.handlePublicRequest(req, res)).then(handled => {
+    const reqPath = req.url.split('?')[0];
+    const handlerPromise = (reqPath === '/app' || reqPath.startsWith('/api/member/v1/'))
+      ? Promise.resolve(orch.member.handlePublicMemberRequest(req, res))
+      : Promise.resolve(orch.native.handlePublicRequest(req, res));
+    handlerPromise.then(handled => {
       if (!handled && !res.headersSent) {
         res.writeHead(404, { 'cache-control': 'no-store' });
         res.end();

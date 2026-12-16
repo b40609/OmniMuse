@@ -1,25 +1,32 @@
-// Core deterministic routing, quota evidence, stop-state, and handoff guardrails.
+// Core deterministic routing, quota evidence, stop-state, handoff, and multi-member isolation guardrails.
 // Zero I/O, zero LLM dependency: code owns permissions, budgets, state, and anti-dup.
 
+export const OWNER_MEMBER_ID = 'owner';
 export const WORKERS = Object.freeze(['omi', 'muse-trial', 't3']);
 export const KINDS = Object.freeze(['auto', 'code', 'background', 'personal']);
 export const PRIORITIES = Object.freeze(['critical', 'high', 'medium', 'low']);
-export const SOURCE_TRUST_LEVELS = Object.freeze(['owner', 'worker', 'external_untrusted']);
+export const SOURCE_TRUST_LEVELS = Object.freeze([
+  'owner', 'member', 'delegated_member', 'worker', 'external_untrusted',
+]);
 export const QUOTA_STATES = Object.freeze(['unknown', 'available', 'exhausted']);
 export const STOP_STATES = Object.freeze(['none', 'stop_requested', 'stop_confirmed', 'stop_unknown']);
 export const ATTEMPT_STATUSES = Object.freeze([
   'queued', 'dispatched', 'in_progress', 'waiting_input', 'done', 'failed', 'timed_out', 'stopped', 'cancelled',
 ]);
 export const TERMINAL_ATTEMPT_STATUSES = new Set(['done', 'failed', 'timed_out', 'stopped', 'cancelled']);
+export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
 export const DEFAULT_WORKER_PROFILES = Object.freeze({
   omi: Object.freeze({
     id: 'omi',
     label: '主力 Omi',
     channel: 'paperclip',
+    ownerMemberId: OWNER_MEMBER_ID,
+    builtin: true,
     primary: true,
     personalContextAllowed: true,
     t3Authority: true,
+    lendable: false, // Primary Muse locked by default; owner may explicitly unlock (still zero personal memory when lent)
     enabled: true,
     grantActive: true,
     revoked: false,
@@ -30,9 +37,12 @@ export const DEFAULT_WORKER_PROFILES = Object.freeze({
     id: 'muse-trial',
     label: '非主力麻糬',
     channel: 'paperclip',
+    ownerMemberId: OWNER_MEMBER_ID,
+    builtin: true,
     primary: false,
     personalContextAllowed: false,
     t3Authority: false,
+    lendable: true, // Non-primary Muse open for mutual lending by default
     enabled: true,
     grantActive: true,
     revoked: false,
@@ -43,9 +53,12 @@ export const DEFAULT_WORKER_PROFILES = Object.freeze({
     id: 't3',
     label: 'PC T3 執行層',
     channel: 't3',
+    ownerMemberId: OWNER_MEMBER_ID,
+    builtin: true,
     primary: false,
     personalContextAllowed: false,
     t3Authority: true,
+    lendable: false, // Owner's local T3 can never be lent
     enabled: true,
     grantActive: true,
     revoked: false,
@@ -75,31 +88,78 @@ export class PolicyError extends Error {
 
 export function normalizeWorkerProfile(id, raw = {}) {
   const base = DEFAULT_WORKER_PROFILES[id];
-  if (!base) throw new PolicyError('unknown-worker', `Unknown worker: ${id}`);
+  if (base) {
+    const quotaStatus = QUOTA_STATES.includes(raw?.providerQuota?.status)
+      ? raw.providerQuota.status
+      : base.providerQuota.status;
+    // Hard security rule: local T3 is NEVER lendable regardless of raw input.
+    const lendable = base.id === 't3'
+      ? false
+      : (raw.lendable === undefined ? base.lendable : Boolean(raw.lendable));
+    return {
+      id: base.id,
+      label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 60) : base.label,
+      channel: base.channel,
+      ownerMemberId: OWNER_MEMBER_ID,
+      builtin: true,
+      primary: base.primary,
+      personalContextAllowed: base.personalContextAllowed,
+      t3Authority: base.t3Authority,
+      lendable,
+      enabled: raw.enabled === undefined ? base.enabled : Boolean(raw.enabled),
+      grantActive: raw.grantActive === undefined ? base.grantActive : Boolean(raw.grantActive),
+      revoked: raw.revoked === undefined ? base.revoked : Boolean(raw.revoked),
+      providerQuota: {
+        status: quotaStatus,
+        updatedAt: raw?.providerQuota?.updatedAt ?? null,
+        reason: raw?.providerQuota?.reason ?? null,
+        // Explicitly never infer remaining percentage from unknown provider quota.
+        estimatedRemainingPct: null,
+      },
+      selfBudget: {
+        dailyTaskCap: Number.isInteger(raw?.selfBudget?.dailyTaskCap) && raw.selfBudget.dailyTaskCap >= 0
+          ? raw.selfBudget.dailyTaskCap
+          : base.selfBudget.dailyTaskCap,
+      },
+    };
+  }
+
+  // Dynamic member-owned native Muse worker
+  if (!id || !WORKER_ID_RE.test(id)) {
+    throw new PolicyError('unknown-worker', `Unknown or invalid worker: ${id}`);
+  }
+  const ownerMemberId = typeof raw.ownerMemberId === 'string' && raw.ownerMemberId.trim()
+    ? raw.ownerMemberId.trim()
+    : null;
+  if (!ownerMemberId) {
+    throw new PolicyError('unknown-worker', `Unknown worker: ${id}`);
+  }
   const quotaStatus = QUOTA_STATES.includes(raw?.providerQuota?.status)
     ? raw.providerQuota.status
-    : base.providerQuota.status;
+    : 'unknown';
   return {
-    id: base.id,
-    label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : base.label,
-    channel: base.channel,
-    primary: base.primary,
-    personalContextAllowed: base.personalContextAllowed,
-    t3Authority: base.t3Authority,
-    enabled: raw.enabled === undefined ? base.enabled : Boolean(raw.enabled),
-    grantActive: raw.grantActive === undefined ? base.grantActive : Boolean(raw.grantActive),
-    revoked: raw.revoked === undefined ? base.revoked : Boolean(raw.revoked),
+    id,
+    label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 60) : id,
+    channel: 'native',
+    ownerMemberId,
+    builtin: false,
+    primary: false,
+    personalContextAllowed: false, // Never receives owner's personal memory
+    t3Authority: false,            // Never commands owner's local T3
+    lendable: raw.lendable === undefined ? true : Boolean(raw.lendable),
+    enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
+    grantActive: raw.grantActive === undefined ? true : Boolean(raw.grantActive),
+    revoked: raw.revoked === undefined ? false : Boolean(raw.revoked),
     providerQuota: {
       status: quotaStatus,
       updatedAt: raw?.providerQuota?.updatedAt ?? null,
       reason: raw?.providerQuota?.reason ?? null,
-      // Explicitly never infer remaining percentage from unknown provider quota.
       estimatedRemainingPct: null,
     },
     selfBudget: {
       dailyTaskCap: Number.isInteger(raw?.selfBudget?.dailyTaskCap) && raw.selfBudget.dailyTaskCap >= 0
         ? raw.selfBudget.dailyTaskCap
-        : base.selfBudget.dailyTaskCap,
+        : 40,
     },
   };
 }
@@ -140,6 +200,21 @@ export function countWorkerTasksToday(tasks = [], workerId, nowMs = Date.now()) 
   return count;
 }
 
+export function countGrantTasksToday(tasks = [], grantId, nowMs = Date.now()) {
+  if (!grantId) return 0;
+  const dayPrefix = new Date(nowMs).toISOString().slice(0, 10);
+  let count = 0;
+  for (const task of tasks) {
+    if (task.grantId !== grantId) continue;
+    for (const attempt of task.attempts || []) {
+      if (typeof attempt.createdAt === 'string' && attempt.createdAt.startsWith(dayPrefix)) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
 export function checkWorkerEligibility(worker, {
   globalPaused = false,
   dailyUsed = 0,
@@ -147,24 +222,48 @@ export function checkWorkerEligibility(worker, {
   t3Allowed = true,
   activeT3Attempts = 0,
   sourceTrust = 'owner',
+  actorMemberId = OWNER_MEMBER_ID,
+  allowedWorkerIds = null,
+  grant = null,
+  grantDailyUsed = 0,
 } = {}) {
   const reasons = [];
   if (globalPaused) reasons.push('global-paused');
   if (!worker) return { eligible: false, reasons: ['unknown-worker'] };
+
+  const workerOwner = worker.ownerMemberId || OWNER_MEMBER_ID;
+  const isCrossMember = actorMemberId !== workerOwner;
+
+  if (Array.isArray(allowedWorkerIds) && !allowedWorkerIds.includes(worker.id)) {
+    reasons.push('worker-access-denied');
+  }
+  if (isCrossMember) {
+    if (!grant) {
+      reasons.push('mutual-lending-grant-required');
+    } else if (grantDailyUsed >= (grant.dailyTaskCap ?? 0)) {
+      reasons.push('lending-grant-budget-exceeded');
+    }
+    if (requiresPersonalContext) {
+      reasons.push('cross-member-personal-context-forbidden');
+    }
+  }
+
   if (!worker.enabled) reasons.push('worker-disabled');
   if (!worker.grantActive || worker.revoked) reasons.push('worker-grant-revoked');
   if (worker.providerQuota?.status === 'exhausted') reasons.push('provider-quota-exhausted');
   if (dailyUsed >= (worker.selfBudget?.dailyTaskCap ?? 0)) reasons.push('self-budget-exceeded');
-  if (requiresPersonalContext && !worker.personalContextAllowed) reasons.push('personal-context-not-permitted');
-  if (sourceTrust === 'external_untrusted') {
-    if (worker.id === 't3') reasons.push('untrusted-source-cannot-trigger-t3');
+  if (requiresPersonalContext && !worker.personalContextAllowed && actorMemberId === OWNER_MEMBER_ID) {
+    reasons.push('personal-context-not-permitted');
+  }
+  if (sourceTrust === 'external_untrusted' || sourceTrust === 'delegated_member') {
+    if (worker.id === 't3' || worker.channel === 't3') reasons.push('untrusted-source-cannot-trigger-t3');
     if (requiresPersonalContext) reasons.push('untrusted-source-cannot-access-personal');
   }
-  if (worker.id === 't3') {
-    if (!t3Allowed) reasons.push('t3-permission-denied');
+  if (worker.id === 't3' || worker.channel === 't3') {
+    if (actorMemberId !== OWNER_MEMBER_ID || !t3Allowed) reasons.push('t3-permission-denied');
     if (activeT3Attempts > 0) reasons.push('t3-single-gate-busy');
   }
-  return { eligible: reasons.length === 0, reasons };
+  return { eligible: reasons.length === 0, reasons: [...new Set(reasons)] };
 }
 
 export function countActiveAttempts(tasks = [], workerId) {
@@ -182,22 +281,131 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
   const workers = state.workers || {};
   const tasks = state.tasks || [];
   const globalPaused = Boolean(state.paused?.active);
-  const t3Allowed = input.t3Allowed !== false;
-  const sourceTrust = input.sourceTrust || 'owner';
+  const actorMemberId = input.actorMemberId || OWNER_MEMBER_ID;
+  const isOwner = actorMemberId === OWNER_MEMBER_ID;
+  const t3Allowed = isOwner ? input.t3Allowed !== false : false;
+  const sourceTrust = input.sourceTrust || (isOwner ? 'owner' : 'member');
   if (!SOURCE_TRUST_LEVELS.includes(sourceTrust)) {
     throw new PolicyError('invalid-source-trust', `Invalid sourceTrust: ${sourceTrust}`);
   }
-  const requiresPersonalContext = Boolean(input.requiresPersonalContext);
+
+  const allowedWorkerIds = Array.isArray(input.allowedWorkerIds) ? input.allowedWorkerIds : null;
+  const grantsByWorker = input.grantsByWorker || {};
+
+  const requiresPersonalContext = isOwner ? Boolean(input.requiresPersonalContext) : false;
   const { kind, reason: kindReason } = classifyTaskKind(input);
-  const effectivePersonal = requiresPersonalContext || kind === 'personal';
+  const effectivePersonal = isOwner && (requiresPersonalContext || kind === 'personal');
 
   const requestedTarget = input.requestedTarget && input.requestedTarget !== 'auto'
     ? input.requestedTarget
     : null;
-  if (requestedTarget && !WORKERS.includes(requestedTarget)) {
+
+  const lookupWorker = id => {
+    if (workers[id]) return workers[id];
+    if (DEFAULT_WORKER_PROFILES[id]) return normalizeWorkerProfile(id);
+    return null;
+  };
+
+  if (requestedTarget && !lookupWorker(requestedTarget)) {
     throw new PolicyError('unknown-target', `Unknown target worker: ${requestedTarget}`);
   }
 
+  const evalWorker = id => {
+    const w = lookupWorker(id);
+    if (!w) return { worker: null, dailyUsed: 0, eligible: false, reasons: ['unknown-worker'] };
+    const dailyUsed = countWorkerTasksToday(tasks, id, nowMs);
+    const activeT3 = (id === 't3' || w.channel === 't3') ? countActiveAttempts(tasks, 't3') : 0;
+    const grant = grantsByWorker[id] || null;
+    const grantDailyUsed = grant ? countGrantTasksToday(tasks, grant.grantId, nowMs) : 0;
+    return {
+      worker: w,
+      dailyUsed,
+      grant,
+      ...checkWorkerEligibility(w, {
+        globalPaused,
+        dailyUsed,
+        requiresPersonalContext: effectivePersonal,
+        t3Allowed,
+        activeT3Attempts: activeT3,
+        sourceTrust,
+        actorMemberId,
+        allowedWorkerIds,
+        grant,
+        grantDailyUsed,
+      }),
+    };
+  };
+
+  // Friend member routing: strictly bounded to member's own workers + mutually lent workers (never owner's T3 or unlent workers).
+  if (!isOwner) {
+    if (requestedTarget) {
+      const ev = evalWorker(requestedTarget);
+      return {
+        allowed: ev.eligible,
+        target: requestedTarget,
+        channel: ev.worker?.channel || 'native',
+        kind: kind === 'personal' ? 'background' : kind,
+        kindReason,
+        routeReason: 'member-explicit-target',
+        fallbackFrom: null,
+        quotaEvidence: ev.worker?.providerQuota?.status || 'unknown',
+        singleT3Gate: false,
+        grantId: ev.grant?.grantId || null,
+        executorMemberId: ev.worker?.ownerMemberId || OWNER_MEMBER_ID,
+        blockedReasons: ev.eligible ? [] : ev.reasons,
+      };
+    }
+
+    const candidates = (allowedWorkerIds || []).filter(id => id !== 't3' && Boolean(lookupWorker(id)));
+    // Prefer member's own workers first, then lent workers
+    candidates.sort((a, b) => {
+      const wa = lookupWorker(a);
+      const wb = lookupWorker(b);
+      const ownA = (wa?.ownerMemberId || OWNER_MEMBER_ID) === actorMemberId ? 0 : 1;
+      const ownB = (wb?.ownerMemberId || OWNER_MEMBER_ID) === actorMemberId ? 0 : 1;
+      return ownA - ownB;
+    });
+
+    let lastBlocked = ['no-accessible-worker'];
+    for (const candidate of candidates) {
+      const ev = evalWorker(candidate);
+      if (ev.eligible) {
+        const isOwn = (ev.worker.ownerMemberId || OWNER_MEMBER_ID) === actorMemberId;
+        return {
+          allowed: true,
+          target: candidate,
+          channel: ev.worker.channel,
+          kind: kind === 'personal' ? 'background' : kind,
+          kindReason,
+          routeReason: isOwn ? 'member-own-worker' : 'member-lent-worker',
+          fallbackFrom: null,
+          quotaEvidence: ev.worker.providerQuota.status,
+          singleT3Gate: false,
+          grantId: ev.grant?.grantId || null,
+          executorMemberId: ev.worker.ownerMemberId || OWNER_MEMBER_ID,
+          blockedReasons: [],
+        };
+      }
+      lastBlocked = ev.reasons;
+    }
+
+    return {
+      allowed: false,
+      target: candidates[0] || null,
+      channel: null,
+      kind: kind === 'personal' ? 'background' : kind,
+      kindReason,
+      routeReason: 'member-auto-route',
+      fallbackFrom: null,
+      quotaEvidence: 'unknown',
+      singleT3Gate: false,
+      grantId: null,
+      executorMemberId: null,
+      blockedReasons: lastBlocked,
+    };
+  }
+
+  // Owner routing (preserves 100% backward compatibility with P1/N1/N2)
   let preferred;
   let routeReason;
   if (requestedTarget) {
@@ -214,24 +422,6 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
     routeReason = 'background-offload-to-secondary';
   }
 
-  const evalWorker = id => {
-    const w = workers[id] || normalizeWorkerProfile(id);
-    const dailyUsed = countWorkerTasksToday(tasks, id, nowMs);
-    const activeT3 = id === 't3' ? countActiveAttempts(tasks, 't3') : 0;
-    return {
-      worker: w,
-      dailyUsed,
-      ...checkWorkerEligibility(w, {
-        globalPaused,
-        dailyUsed,
-        requiresPersonalContext: effectivePersonal,
-        t3Allowed,
-        activeT3Attempts: activeT3,
-        sourceTrust,
-      }),
-    };
-  };
-
   const primaryEval = evalWorker(preferred);
   if (primaryEval.eligible) {
     return {
@@ -244,6 +434,8 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
       fallbackFrom: null,
       quotaEvidence: primaryEval.worker.providerQuota.status,
       singleT3Gate: preferred === 't3',
+      grantId: primaryEval.grant?.grantId || null,
+      executorMemberId: primaryEval.worker.ownerMemberId || OWNER_MEMBER_ID,
       blockedReasons: [],
     };
   }
@@ -271,6 +463,8 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
           fallbackWhy: primaryEval.reasons,
           quotaEvidence: check.worker.providerQuota.status,
           singleT3Gate: candidate === 't3',
+          grantId: check.grant?.grantId || null,
+          executorMemberId: check.worker.ownerMemberId || OWNER_MEMBER_ID,
           blockedReasons: [],
         };
       }
@@ -280,13 +474,15 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
   return {
     allowed: false,
     target: preferred,
-    channel: primaryEval.worker.channel,
+    channel: primaryEval.worker?.channel || null,
     kind,
     kindReason,
     routeReason,
     fallbackFrom: null,
-    quotaEvidence: primaryEval.worker.providerQuota.status,
+    quotaEvidence: primaryEval.worker?.providerQuota?.status || 'unknown',
     singleT3Gate: preferred === 't3',
+    grantId: primaryEval.grant?.grantId || null,
+    executorMemberId: primaryEval.worker?.ownerMemberId || OWNER_MEMBER_ID,
     blockedReasons: primaryEval.reasons,
   };
 }
@@ -303,6 +499,10 @@ export function evaluateHandoff({
   maxAttemptsPerTask = 4,
   t3Allowed = true,
   activeT3Attempts = 0,
+  actorMemberId = OWNER_MEMBER_ID,
+  allowedWorkerIds = null,
+  grant = null,
+  grantDailyUsed = 0,
 } = {}) {
   const reasons = [];
   if (!task) return { allowed: false, reasons: ['task-not-found'] };
@@ -353,6 +553,10 @@ export function evaluateHandoff({
     t3Allowed,
     activeT3Attempts,
     sourceTrust: task.sourceTrust || 'owner',
+    actorMemberId: task.ownerMemberId || actorMemberId,
+    allowedWorkerIds,
+    grant,
+    grantDailyUsed,
   });
   for (const r of elig.reasons) reasons.push(r);
 

@@ -26,7 +26,10 @@ export function validateMemorySources(raw) {
     const path = typeof item.path === 'string' ? resolve(item.path) : '';
     const tags = Array.isArray(item.tags) ? item.tags.map(t => String(t).toLowerCase()) : [];
     if (!id || !project || !isAllowedMemoryPath(path)) continue;
-    valid.push({ id, project, path, tags, personalOnly: Boolean(item.personalOnly) });
+    const ownerMemberId = typeof item.ownerMemberId === 'string' && item.ownerMemberId.trim()
+      ? item.ownerMemberId.trim()
+      : 'owner';
+    valid.push({ id, project, path, tags, personalOnly: Boolean(item.personalOnly), ownerMemberId });
   }
   return valid;
 }
@@ -99,16 +102,22 @@ export function sliceMemory({
   tags = [],
   maxChars = 2400,
   includePersonal = false,
+  memberId = 'owner',
   sources = [],
 } = {}) {
   const budget = Math.max(200, Math.min(Number(maxChars) || 2400, 12000));
   const targetProject = String(project || '').trim().toLowerCase();
+  const effectiveMemberId = String(memberId || 'owner').trim() || 'owner';
+  // Hard isolation: non-owner requests can NEVER read owner personal sources.
+  const effectivePersonal = effectiveMemberId === 'owner' ? Boolean(includePersonal) : false;
   const tokens = tokenizeQuery(query, tags);
   const candidates = [];
 
   for (const src of sources) {
+    const srcOwner = src.ownerMemberId || 'owner';
+    if (srcOwner !== effectiveMemberId) continue;
     if (!isAllowedMemoryPath(src.path)) continue;
-    if (src.personalOnly && !includePersonal) continue;
+    if (src.personalOnly && !effectivePersonal) continue;
     if (targetProject && src.project.toLowerCase() !== targetProject && src.project !== '*') continue;
     if (!existsSync(src.path)) continue;
     let stat;

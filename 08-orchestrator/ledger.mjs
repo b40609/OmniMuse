@@ -1,5 +1,6 @@
 // Unified durable task ledger & append-only audit trail.
-// Preserves strict taskId / attemptId isolation: stale attempt updates never overwrite current attempt.
+// Preserves strict taskId / attemptId isolation, dynamic multi-member worker registry,
+// privacy-by-default redaction for owner views, and mutual-lending guardrails.
 
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -7,12 +8,15 @@ import { join } from 'node:path';
 import {
   ATTEMPT_STATUSES,
   DEFAULT_WORKER_PROFILES,
+  OWNER_MEMBER_ID,
   PRIORITIES,
   PolicyError,
   QUOTA_STATES,
   SOURCE_TRUST_LEVELS,
   WORKERS,
+  WORKER_ID_RE,
   countActiveAttempts,
+  countGrantTasksToday,
   countWorkerTasksToday,
   decideRoute,
   evaluateHandoff,
@@ -20,6 +24,7 @@ import {
 } from './policy.mjs';
 
 const SCHEMA_VERSION = 1;
+const REDACTED_TEXT = '[受隱私隔離保護]';
 
 function nowIso(nowMs = Date.now()) {
   return new Date(nowMs).toISOString();
@@ -40,6 +45,74 @@ function atomicWriteJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, filePath);
+}
+
+// Privacy-by-default redaction: owner sees friend task metadata & resource usage,
+// never content, unless an active auditable break-glass inspection unlocks that exact taskId.
+export function redactTaskForOwner(task, { unlocked = false, inspection = null } = {}) {
+  if (!task) return null;
+  const ownerId = task.ownerMemberId || OWNER_MEMBER_ID;
+  if (ownerId === OWNER_MEMBER_ID || unlocked) {
+    return {
+      ...task,
+      ownerMemberId: ownerId,
+      redacted: false,
+      ...(unlocked && inspection ? {
+        breakGlassUnlocked: true,
+        breakGlassInspectionId: inspection.inspectionId,
+        breakGlassMode: inspection.mode,
+        breakGlassExpiresAt: inspection.expiresAt,
+      } : {}),
+    };
+  }
+  return {
+    taskId: task.taskId,
+    parentTaskId: task.parentTaskId || null,
+    routineId: task.routineId || null,
+    ownerMemberId: ownerId,
+    executorMemberId: task.executorMemberId || OWNER_MEMBER_ID,
+    grantId: task.grantId || null,
+    delegationDepth: task.delegationDepth || 0,
+    initiatedByWorkerId: task.initiatedByWorkerId || null,
+    title: REDACTED_TEXT,
+    prompt: REDACTED_TEXT,
+    project: null,
+    projectPath: null,
+    kind: task.kind,
+    priority: task.priority,
+    sourceTrust: task.sourceTrust || 'member',
+    requiresPersonalContext: false,
+    status: task.status,
+    currentAttemptId: task.currentAttemptId,
+    pendingQuestion: task.pendingQuestion ? {
+      requestId: task.pendingQuestion.requestId,
+      attemptId: task.pendingQuestion.attemptId,
+      question: REDACTED_TEXT,
+      options: [],
+      askedAt: task.pendingQuestion.askedAt,
+    } : null,
+    answeredQuestions: [],
+    revisions: (task.revisions || []).map(r => ({
+      revisionNo: r.revisionNo,
+      fromAttemptId: r.fromAttemptId,
+      toAttemptId: r.toAttemptId,
+      feedback: REDACTED_TEXT,
+      previousSummary: null,
+      requestedAt: r.requestedAt,
+    })),
+    contextSlice: null,
+    attempts: (task.attempts || []).map(a => ({
+      ...a,
+      summary: a.summary ? REDACTED_TEXT : null,
+      error: a.error ? '[已遮罩]' : null,
+      revisionFeedback: a.revisionFeedback ? REDACTED_TEXT : null,
+      stopReason: a.stopReason || null,
+    })),
+    redacted: true,
+    privacyNotice: '受隱私隔離保護（需經可稽核例外查閱流程才可檢視內容）',
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
 }
 
 export class OrchestratorLedger {
@@ -65,6 +138,22 @@ export class OrchestratorLedger {
     for (const id of WORKERS) {
       workers[id] = normalizeWorkerProfile(id, raw.workers?.[id] || DEFAULT_WORKER_PROFILES[id]);
     }
+    // Load any dynamic member-owned workers persisted in ledger
+    for (const [id, rawWorker] of Object.entries(raw.workers || {})) {
+      if (workers[id]) continue;
+      if (!rawWorker || typeof rawWorker !== 'object' || !rawWorker.ownerMemberId) continue;
+      try {
+        workers[id] = normalizeWorkerProfile(id, rawWorker);
+      } catch {
+        // Skip malformed worker record safely
+      }
+    }
+    const tasks = Array.isArray(raw.tasks)
+      ? raw.tasks.map(t => ({
+        ...t,
+        ownerMemberId: t.ownerMemberId || OWNER_MEMBER_ID,
+      }))
+      : [];
     return {
       schemaVersion: SCHEMA_VERSION,
       paused: {
@@ -73,7 +162,7 @@ export class OrchestratorLedger {
         updatedAt: raw.paused?.updatedAt ?? null,
       },
       workers,
-      tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
+      tasks,
     };
   }
 
@@ -96,11 +185,45 @@ export class OrchestratorLedger {
     });
   }
 
+  registerWorker({
+    id,
+    label,
+    ownerMemberId = OWNER_MEMBER_ID,
+    lendable = true,
+    dailyTaskCap = 40,
+  } = {}, nowMs = Date.now()) {
+    const cleanId = String(id || '').trim().toLowerCase();
+    if (!WORKER_ID_RE.test(cleanId)) {
+      throw new PolicyError('invalid-worker-id', 'Worker ID must be 2..48 chars of lowercase letters, digits, _ or -');
+    }
+    if (DEFAULT_WORKER_PROFILES[cleanId]) {
+      throw new PolicyError('worker-already-exists', `Reserved worker ID: ${cleanId}`);
+    }
+    const state = this.load();
+    if (state.workers[cleanId]) {
+      throw new PolicyError('worker-already-exists', `Worker already exists: ${cleanId}`);
+    }
+    const profile = normalizeWorkerProfile(cleanId, {
+      label: String(label || cleanId).trim().slice(0, 60),
+      ownerMemberId,
+      lendable: Boolean(lendable),
+      selfBudget: { dailyTaskCap: Number.isInteger(dailyTaskCap) ? dailyTaskCap : 40 },
+    });
+    state.workers[cleanId] = profile;
+    this.save(state);
+    this.appendEvent('worker-registered', {
+      worker: cleanId,
+      ownerMemberId,
+      lendable: profile.lendable,
+      dailyTaskCap: profile.selfBudget.dailyTaskCap,
+    }, nowMs);
+    return profile;
+  }
+
   getSummary(nowMs = Date.now()) {
     const state = this.load();
     const workers = {};
-    for (const id of WORKERS) {
-      const w = state.workers[id];
+    for (const [id, w] of Object.entries(state.workers)) {
       workers[id] = {
         ...w,
         dailyUsed: countWorkerTasksToday(state.tasks, id, nowMs),
@@ -111,30 +234,37 @@ export class OrchestratorLedger {
       total: state.tasks.length, queued: 0, dispatched: 0, in_progress: 0,
       waiting_input: 0, blocked: 0, done: 0, failed: 0, cancelled: 0,
     };
+    const memberTaskCounts = {};
     let pendingStopConfirm = 0;
     for (const t of state.tasks) {
+      const mId = t.ownerMemberId || OWNER_MEMBER_ID;
+      memberTaskCounts[mId] = (memberTaskCounts[mId] || 0) + 1;
       if (counts[t.status] !== undefined) counts[t.status]++;
       const cur = t.attempts.find(a => a.attemptId === t.currentAttemptId);
-      if (cur && cur.stopState === 'stop_requested') pendingStopConfirm++;
+      if (cur && cur.stopState === 'stop_requested' && mId === OWNER_MEMBER_ID) pendingStopConfirm++;
     }
     return {
       schemaVersion: state.schemaVersion,
       paused: state.paused,
       workers,
       counts,
+      memberTaskCounts,
       pendingStopConfirm,
-      attention: this.getAttentionInbox(state),
+      attention: this.getAttentionInbox(state, OWNER_MEMBER_ID),
     };
   }
 
-  // Unified Attention / Decision Inbox + Grouped Provider Limits (inspired by Paperclip attention.ts)
-  getAttentionInbox(preloadedState = null) {
+  // Unified Attention / Decision Inbox + Grouped Provider Limits
+  // Strictly scoped by memberId so friend questions never leak into owner's inbox and vice versa.
+  getAttentionInbox(preloadedState = null, memberId = OWNER_MEMBER_ID) {
     const state = preloadedState || this.load();
     const questions = [];
     const stopConfirmations = [];
     const limitGroups = new Map();
 
     for (const task of state.tasks) {
+      const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
+      if (taskOwner !== memberId) continue;
       if (task.status === 'done' || task.status === 'cancelled') continue;
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
       if (!cur) continue;
@@ -179,8 +309,9 @@ export class OrchestratorLedger {
       }
     }
 
-    // Also include exhausted workers even when 0 active tasks so operator knows before submitting
+    // Include exhausted workers owned by this member even when 0 active tasks
     for (const [id, w] of Object.entries(state.workers)) {
+      if ((w.ownerMemberId || OWNER_MEMBER_ID) !== memberId) continue;
       if (w.providerQuota?.status === 'exhausted' && !limitGroups.has(id)) {
         limitGroups.set(id, {
           kind: 'provider_limit',
@@ -223,13 +354,18 @@ export class OrchestratorLedger {
     return state.paused;
   }
 
-  setWorkerQuota(workerId, quotaStatus, { reason = null, enabled, grantActive, revoked, dailyTaskCap } = {}, nowMs = Date.now()) {
-    if (!WORKERS.includes(workerId)) throw new PolicyError('unknown-worker', `Unknown worker: ${workerId}`);
+  setWorkerQuota(
+    workerId,
+    quotaStatus,
+    { reason = null, enabled, grantActive, revoked, dailyTaskCap, lendable, label } = {},
+    nowMs = Date.now(),
+  ) {
+    const state = this.load();
+    const w = state.workers[workerId];
+    if (!w) throw new PolicyError('unknown-worker', `Unknown worker: ${workerId}`);
     if (quotaStatus !== undefined && !QUOTA_STATES.includes(quotaStatus)) {
       throw new PolicyError('invalid-quota-state', `Invalid quota status: ${quotaStatus}`);
     }
-    const state = this.load();
-    const w = state.workers[workerId];
     if (quotaStatus !== undefined) {
       w.providerQuota = {
         status: quotaStatus,
@@ -241,21 +377,41 @@ export class OrchestratorLedger {
     if (typeof enabled === 'boolean') w.enabled = enabled;
     if (typeof grantActive === 'boolean') w.grantActive = grantActive;
     if (typeof revoked === 'boolean') w.revoked = revoked;
+    if (typeof lendable === 'boolean') {
+      if ((w.id === 't3' || w.channel === 't3') && lendable === true) {
+        throw new PolicyError('t3-cannot-be-lent', 'Owner local T3 worker can never be marked lendable');
+      }
+      w.lendable = lendable;
+    }
+    if (typeof label === 'string' && label.trim()) {
+      w.label = label.trim().slice(0, 60);
+    }
     if (Number.isInteger(dailyTaskCap) && dailyTaskCap >= 0) w.selfBudget.dailyTaskCap = dailyTaskCap;
     this.save(state);
     this.appendEvent('worker-updated', {
       worker: workerId,
+      ownerMemberId: w.ownerMemberId || OWNER_MEMBER_ID,
       quotaStatus: w.providerQuota.status,
       enabled: w.enabled,
       grantActive: w.grantActive,
       revoked: w.revoked,
+      lendable: w.lendable,
       dailyTaskCap: w.selfBudget.dailyTaskCap,
       reason: w.providerQuota.reason,
     }, nowMs);
     return w;
   }
 
-  submitTask(input = {}, { contextSlice = null, nowMs = Date.now() } = {}) {
+  submitTask(
+    input = {},
+    {
+      contextSlice = null,
+      nowMs = Date.now(),
+      actorMemberId = null,
+      allowedWorkerIds = null,
+      grantsByWorker = null,
+    } = {},
+  ) {
     const title = String(input.title || '').trim();
     const prompt = String(input.prompt || '').trim();
     if (!title) throw new PolicyError('title-required', 'Task title is required');
@@ -264,34 +420,53 @@ export class OrchestratorLedger {
     if (!PRIORITIES.includes(priority)) {
       throw new PolicyError('invalid-priority', `Invalid priority: ${priority}`);
     }
-    const sourceTrust = input.sourceTrust || 'owner';
+    const effectiveOwner = actorMemberId || input.actorMemberId || input.ownerMemberId || OWNER_MEMBER_ID;
+    const isOwner = effectiveOwner === OWNER_MEMBER_ID;
+    const sourceTrust = input.sourceTrust || (isOwner ? 'owner' : 'member');
     if (!SOURCE_TRUST_LEVELS.includes(sourceTrust)) {
       throw new PolicyError('invalid-source-trust', `Invalid sourceTrust: ${sourceTrust}`);
     }
 
     const state = this.load();
     const parentTaskId = input.parentTaskId ? String(input.parentTaskId).trim() : null;
-    if (parentTaskId && !state.tasks.some(t => t.taskId === parentTaskId)) {
-      throw new PolicyError('parent-task-not-found', `Parent task not found: ${parentTaskId}`);
+    if (parentTaskId) {
+      const parent = state.tasks.find(t => t.taskId === parentTaskId);
+      if (!parent) throw new PolicyError('parent-task-not-found', `Parent task not found: ${parentTaskId}`);
+      if ((parent.ownerMemberId || OWNER_MEMBER_ID) !== effectiveOwner) {
+        throw new PolicyError('parent-task-forbidden', 'Cannot attach child task to another member task');
+      }
     }
     const idempotencyKey = input.idempotencyKey ? String(input.idempotencyKey).trim().slice(0, 120) : null;
     if (idempotencyKey) {
-      const existing = state.tasks.find(t => t.idempotencyKey === idempotencyKey);
+      const existing = state.tasks.find(
+        t => t.idempotencyKey === idempotencyKey && (t.ownerMemberId || OWNER_MEMBER_ID) === effectiveOwner,
+      );
       if (existing) {
         return { task: existing, attempt: existing.attempts.find(a => a.attemptId === existing.currentAttemptId) || null, deduplicated: true };
       }
     }
 
-    const decision = decideRoute(input, state, nowMs);
+    const routeInput = {
+      ...input,
+      actorMemberId: effectiveOwner,
+      sourceTrust,
+      ...(allowedWorkerIds ? { allowedWorkerIds } : {}),
+      ...(grantsByWorker ? { grantsByWorker } : {}),
+    };
+    const decision = decideRoute(routeInput, state, nowMs);
     if (!decision.allowed) {
       this.appendEvent('submit-refused', {
-        title: title.slice(0, 80),
+        ownerMemberId: effectiveOwner,
+        ...(isOwner ? { title: title.slice(0, 80) } : {}),
         target: decision.target,
         reasons: decision.blockedReasons,
       }, nowMs);
       throw new PolicyError('route-refused', `Route refused: ${decision.blockedReasons.join(', ')}`, decision);
     }
 
+    const targetWorker = state.workers[decision.target];
+    const executorMemberId = targetWorker?.ownerMemberId || OWNER_MEMBER_ID;
+    const isCrossMember = effectiveOwner !== executorMemberId;
     const taskId = `om-${nowMs.toString(36)}-${randomUUID().slice(0, 8)}`;
     const attemptId = `${taskId}#a1`;
     const createdAt = nowIso(nowMs);
@@ -316,15 +491,20 @@ export class OrchestratorLedger {
       taskId,
       parentTaskId,
       routineId: input.routineId ? String(input.routineId).trim().slice(0, 80) : null,
+      ownerMemberId: effectiveOwner,
+      executorMemberId,
+      grantId: decision.grantId || null,
+      delegationDepth: Number.isInteger(input.delegationDepth) ? input.delegationDepth : 0,
+      initiatedByWorkerId: input.initiatedByWorkerId ? String(input.initiatedByWorkerId).trim().slice(0, 60) : null,
       idempotencyKey,
       title: title.slice(0, 160),
       prompt,
       project: input.project ? String(input.project).trim().slice(0, 80) : null,
-      projectPath: input.projectPath ? String(input.projectPath).trim().slice(0, 260) : null,
+      projectPath: isOwner && input.projectPath ? String(input.projectPath).trim().slice(0, 260) : null,
       kind: decision.kind,
       priority,
       sourceTrust,
-      requiresPersonalContext: Boolean(input.requiresPersonalContext || decision.kind === 'personal'),
+      requiresPersonalContext: isOwner && !isCrossMember && Boolean(input.requiresPersonalContext || decision.kind === 'personal'),
       status: 'queued',
       currentAttemptId: attemptId,
       pendingQuestion: null,
@@ -340,10 +520,14 @@ export class OrchestratorLedger {
     this.appendEvent('task-submitted', {
       taskId,
       attemptId,
+      ownerMemberId: effectiveOwner,
+      executorMemberId,
+      grantId: task.grantId,
       worker: decision.target,
       kind: decision.kind,
       routeReason: decision.routeReason,
       fallbackFrom: decision.fallbackFrom,
+      delegationDepth: task.delegationDepth,
       sliceCount: contextSlice?.sliceCount ?? 0,
     }, nowMs);
     return { task, attempt, decision, deduplicated: false };
@@ -354,9 +538,31 @@ export class OrchestratorLedger {
     return state.tasks.find(t => t.taskId === taskId) || null;
   }
 
-  listTasks({ status = null, worker = null } = {}) {
+  // Scoped task read with privacy-by-default redaction for owner and strict ownership check for friends.
+  getTaskForViewer(taskId, { viewerMemberId = OWNER_MEMBER_ID, inspection = null } = {}) {
+    const task = this.getTask(taskId);
+    if (!task) return null;
+    const ownerId = task.ownerMemberId || OWNER_MEMBER_ID;
+    if (viewerMemberId === OWNER_MEMBER_ID) {
+      const unlocked = ownerId === OWNER_MEMBER_ID || Boolean(inspection && inspection.scope?.taskId === taskId);
+      return redactTaskForOwner(task, { unlocked, inspection });
+    }
+    if (ownerId !== viewerMemberId) return null; // Never leak existence of another member's task
+    return { ...task, ownerMemberId: ownerId, redacted: false };
+  }
+
+  listTasks({
+    status = null,
+    worker = null,
+    ownerMemberId = null,
+    viewerMemberId = null,
+    unlockedTaskIds = null,
+  } = {}) {
     const state = this.load();
-    return state.tasks.filter(t => {
+    const filtered = state.tasks.filter(t => {
+      const tOwner = t.ownerMemberId || OWNER_MEMBER_ID;
+      if (ownerMemberId && tOwner !== ownerMemberId) return false;
+      if (viewerMemberId && viewerMemberId !== OWNER_MEMBER_ID && tOwner !== viewerMemberId) return false;
       if (status && t.status !== status) return false;
       if (worker) {
         const cur = t.attempts.find(a => a.attemptId === t.currentAttemptId);
@@ -364,6 +570,12 @@ export class OrchestratorLedger {
       }
       return true;
     }).slice().reverse();
+
+    if (viewerMemberId === OWNER_MEMBER_ID) {
+      const unlockedSet = unlockedTaskIds instanceof Set ? unlockedTaskIds : new Set();
+      return filtered.map(t => redactTaskForOwner(t, { unlocked: unlockedSet.has(t.taskId) }));
+    }
+    return filtered;
   }
 
   // Strict attempt isolation: stale reports update only their original attempt record, never current task state.
@@ -407,6 +619,7 @@ export class OrchestratorLedger {
     this.appendEvent(isCurrent ? 'attempt-updated' : 'stale-attempt-updated', {
       taskId,
       attemptId,
+      ownerMemberId: task.ownerMemberId || OWNER_MEMBER_ID,
       isCurrent,
       status: attempt.status,
       taskStatus: task.status,
@@ -429,11 +642,53 @@ export class OrchestratorLedger {
     attempt.updatedAt = nowIso(nowMs);
     if (task.currentAttemptId === attemptId) task.updatedAt = nowIso(nowMs);
     this.save(state);
-    this.appendEvent('stop-requested', { taskId, attemptId, stopNonce: attempt.stopNonce, reason: attempt.stopReason }, nowMs);
+    this.appendEvent('stop-requested', {
+      taskId,
+      attemptId,
+      ownerMemberId: task.ownerMemberId || OWNER_MEMBER_ID,
+      stopNonce: attempt.stopNonce,
+      reason: attempt.stopReason,
+    }, nowMs);
     return { task, attempt };
   }
 
-  // Structured ask/resume on the same task & attempt (Paperclip structured question heritage)
+  // Automatically halt or cancel tasks executing under a revoked mutual lending grant.
+  requestStopForGrant(grantId, reason = 'lending-grant-revoked', nowMs = Date.now()) {
+    if (!grantId) return { affected: [] };
+    const state = this.load();
+    const ts = nowIso(nowMs);
+    const affected = [];
+    for (const task of state.tasks) {
+      if (task.grantId !== grantId) continue;
+      if (task.status === 'done' || task.status === 'cancelled') continue;
+      const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+      if (!cur || cur.status === 'done' || cur.status === 'cancelled') continue;
+      if (cur.status === 'queued') {
+        cur.status = 'cancelled';
+        cur.stopState = 'stop_confirmed';
+        cur.stopReason = reason;
+        cur.updatedAt = ts;
+        task.status = 'cancelled';
+        task.pendingQuestion = null;
+        task.updatedAt = ts;
+        affected.push({ taskId: task.taskId, attemptId: cur.attemptId, worker: cur.worker, action: 'cancelled-queued' });
+      } else {
+        cur.stopState = 'stop_requested';
+        cur.stopReason = reason;
+        cur.stopNonce = cur.stopNonce || randomUUID();
+        cur.updatedAt = ts;
+        task.updatedAt = ts;
+        affected.push({ taskId: task.taskId, attemptId: cur.attemptId, worker: cur.worker, action: 'stop-requested', stopNonce: cur.stopNonce });
+      }
+    }
+    if (affected.length > 0) {
+      this.save(state);
+      this.appendEvent('grant-revoked-tasks-halted', { grantId, reason, count: affected.length }, nowMs);
+    }
+    return { affected };
+  }
+
+  // Structured ask/resume on the same task & attempt
   askQuestion(taskId, attemptId, { requestId, question, options = [] } = {}, nowMs = Date.now()) {
     const cleanReqId = String(requestId || '').trim();
     const cleanQuestion = String(question || '').trim();
@@ -466,16 +721,24 @@ export class OrchestratorLedger {
     attempt.updatedAt = ts;
     task.updatedAt = ts;
     this.save(state);
-    this.appendEvent('question-asked', { taskId, attemptId, requestId: cleanReqId }, nowMs);
+    this.appendEvent('question-asked', {
+      taskId,
+      attemptId,
+      ownerMemberId: task.ownerMemberId || OWNER_MEMBER_ID,
+      requestId: cleanReqId,
+    }, nowMs);
     return { task, attempt, question: task.pendingQuestion };
   }
 
-  answerQuestion(taskId, requestId, answer, nowMs = Date.now()) {
+  answerQuestion(taskId, requestId, answer, nowMs = Date.now(), { actorMemberId = null } = {}) {
     const cleanAnswer = String(answer || '').trim();
     if (!cleanAnswer) throw new PolicyError('answer-required', 'Answer text is required');
     const state = this.load();
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    if (actorMemberId && (task.ownerMemberId || OWNER_MEMBER_ID) !== actorMemberId) {
+      throw new PolicyError('task-forbidden', 'Only the task owner can answer this question');
+    }
     if (!task.pendingQuestion || task.pendingQuestion.requestId !== requestId) {
       throw new PolicyError('question-not-found', `Pending question not found: ${requestId}`);
     }
@@ -497,11 +760,16 @@ export class OrchestratorLedger {
     }
     task.updatedAt = ts;
     this.save(state);
-    this.appendEvent('question-answered', { taskId, attemptId: task.currentAttemptId, requestId }, nowMs);
+    this.appendEvent('question-answered', {
+      taskId,
+      attemptId: task.currentAttemptId,
+      ownerMemberId: task.ownerMemberId || OWNER_MEMBER_ID,
+      requestId,
+    }, nowMs);
     return { task, attempt, answered };
   }
 
-  // Freeze entire parent + descendant task tree (inspired by Paperclip issueTreeHolds)
+  // Freeze entire parent + descendant task tree
   freezeTaskTree(rootTaskId, reason = 'operator-tree-freeze', nowMs = Date.now()) {
     const cleanReason = String(reason || 'operator-tree-freeze').slice(0, 200);
     const state = this.load();
@@ -574,6 +842,7 @@ export class OrchestratorLedger {
     this.appendEvent('stop-resolved', {
       taskId,
       attemptId,
+      ownerMemberId: task.ownerMemberId || OWNER_MEMBER_ID,
       stopState: attempt.stopState,
       uncertainExternalAction: attempt.uncertainExternalAction,
       progressShareable: attempt.progressShareable,
@@ -581,15 +850,31 @@ export class OrchestratorLedger {
     return { task, attempt };
   }
 
-  handoffTask(taskId, targetWorkerId, { reason = 'operator-handoff', t3Allowed = true, nowMs = Date.now() } = {}) {
-    if (!WORKERS.includes(targetWorkerId)) {
+  handoffTask(
+    taskId,
+    targetWorkerId,
+    {
+      reason = 'operator-handoff',
+      t3Allowed = true,
+      nowMs = Date.now(),
+      actorMemberId = null,
+      allowedWorkerIds = null,
+      grant = null,
+    } = {},
+  ) {
+    const state = this.load();
+    const targetWorker = state.workers[targetWorkerId];
+    if (!targetWorker) {
       throw new PolicyError('unknown-worker', `Unknown target worker: ${targetWorkerId}`);
     }
-    const state = this.load();
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
+    if (actorMemberId && actorMemberId !== taskOwner) {
+      throw new PolicyError('task-forbidden', 'Only the task owner can hand off this task');
+    }
     const currentAttempt = task.attempts.find(a => a.attemptId === task.currentAttemptId) || null;
-    const targetWorker = state.workers[targetWorkerId];
+    const grantDailyUsed = grant ? countGrantTasksToday(state.tasks, grant.grantId, nowMs) : 0;
 
     const check = evaluateHandoff({
       task,
@@ -597,8 +882,12 @@ export class OrchestratorLedger {
       targetWorker,
       globalPaused: state.paused.active,
       dailyUsed: countWorkerTasksToday(state.tasks, targetWorkerId, nowMs),
-      t3Allowed,
+      t3Allowed: taskOwner === OWNER_MEMBER_ID ? t3Allowed : false,
       activeT3Attempts: targetWorkerId === 't3' ? countActiveAttempts(state.tasks, 't3') : 0,
+      actorMemberId: taskOwner,
+      allowedWorkerIds,
+      grant,
+      grantDailyUsed,
     });
 
     if (!check.allowed) {
@@ -611,7 +900,6 @@ export class OrchestratorLedger {
       throw new PolicyError('handoff-refused', `Handoff refused: ${check.reasons.join(', ')}`, check);
     }
 
-    // If previous attempt was still queued (never started), mark it cancelled so it cannot race
     if (currentAttempt && currentAttempt.status === 'queued') {
       currentAttempt.status = 'cancelled';
       currentAttempt.stopState = 'stop_confirmed';
@@ -639,6 +927,8 @@ export class OrchestratorLedger {
       createdAt: ts,
       updatedAt: ts,
     };
+    task.executorMemberId = targetWorker.ownerMemberId || OWNER_MEMBER_ID;
+    task.grantId = grant?.grantId || null;
     task.attempts.push(nextAttempt);
     task.currentAttemptId = nextAttemptId;
     task.status = 'queued';
@@ -655,7 +945,18 @@ export class OrchestratorLedger {
   }
 
   // Request Revision on a completed / blocked / failed deliverable without overwriting previous attempt history.
-  requestRevision(taskId, { feedback, target = null, t3Allowed = true, nowMs = Date.now() } = {}) {
+  requestRevision(
+    taskId,
+    {
+      feedback,
+      target = null,
+      t3Allowed = true,
+      nowMs = Date.now(),
+      actorMemberId = null,
+      allowedWorkerIds = null,
+      grantsByWorker = null,
+    } = {},
+  ) {
     const cleanFeedback = String(feedback || '').trim();
     if (!cleanFeedback) {
       throw new PolicyError('revision-feedback-required', 'Revision feedback is required');
@@ -666,6 +967,10 @@ export class OrchestratorLedger {
     }
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
+    if (actorMemberId && actorMemberId !== taskOwner) {
+      throw new PolicyError('task-forbidden', 'Only the task owner can request a revision');
+    }
     const currentAttempt = task.attempts.find(a => a.attemptId === task.currentAttemptId) || null;
     if (!currentAttempt) {
       throw new PolicyError('attempt-not-found', `Current attempt not found for task: ${taskId}`);
@@ -680,15 +985,28 @@ export class OrchestratorLedger {
     }
 
     const targetWorkerId = target ? String(target).trim() : currentAttempt.worker;
-    if (!WORKERS.includes(targetWorkerId)) {
+    const targetWorker = state.workers[targetWorkerId];
+    if (!targetWorker) {
       throw new PolicyError('unknown-worker', `Unknown target worker: ${targetWorkerId}`);
     }
-    const targetWorker = state.workers[targetWorkerId];
+    const workerOwner = targetWorker.ownerMemberId || OWNER_MEMBER_ID;
+    const isCrossMember = taskOwner !== workerOwner;
+    const grant = grantsByWorker ? (grantsByWorker[targetWorkerId] || null) : null;
     const reasons = [];
+    if (Array.isArray(allowedWorkerIds) && !allowedWorkerIds.includes(targetWorkerId)) {
+      reasons.push('worker-access-denied');
+    }
+    if (isCrossMember) {
+      if (!grant) reasons.push('mutual-lending-grant-required');
+      else if (countGrantTasksToday(state.tasks, grant.grantId, nowMs) >= (grant.dailyTaskCap ?? 0)) {
+        reasons.push('lending-grant-budget-exceeded');
+      }
+    }
     if (!targetWorker?.enabled) reasons.push('target-disabled');
     if (targetWorker?.revoked) reasons.push('target-revoked');
     if (!targetWorker?.grantActive) reasons.push('target-grant-inactive');
-    if (task.requiresPersonalContext && !targetWorker?.allowsPersonalContext) {
+    // Fixed typo: personalContextAllowed (was allowsPersonalContext)
+    if (task.requiresPersonalContext && !targetWorker?.personalContextAllowed) {
       reasons.push('personal-context-isolation-violation');
     }
     if (targetWorker?.providerQuota?.status === 'exhausted') reasons.push('target-provider-quota-exhausted');
@@ -696,8 +1014,8 @@ export class OrchestratorLedger {
     if (targetWorker?.selfBudget?.dailyTaskCap > 0 && dailyUsed >= targetWorker.selfBudget.dailyTaskCap) {
       reasons.push('target-daily-budget-exhausted');
     }
-    if (targetWorkerId === 't3') {
-      if (!t3Allowed) reasons.push('t3-not-allowed');
+    if (targetWorkerId === 't3' || targetWorker.channel === 't3') {
+      if (taskOwner !== OWNER_MEMBER_ID || !t3Allowed) reasons.push('t3-not-allowed');
       if (countActiveAttempts(state.tasks, 't3') >= 1) reasons.push('t3-concurrency-limit');
     }
     if (reasons.length) {
@@ -737,6 +1055,8 @@ export class OrchestratorLedger {
       createdAt: ts,
       updatedAt: ts,
     };
+    task.executorMemberId = workerOwner;
+    task.grantId = grant?.grantId || null;
     task.revisions.push(revisionRecord);
     task.attempts.push(nextAttempt);
     task.currentAttemptId = nextAttemptId;
@@ -746,6 +1066,7 @@ export class OrchestratorLedger {
     this.save(state);
     this.appendEvent('revision-requested', {
       taskId,
+      ownerMemberId: taskOwner,
       revisionNo,
       fromAttemptId: currentAttempt.attemptId,
       toAttemptId: nextAttemptId,

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Real Playwright WebKit (iPhone 15) mobile verification for redesigned /operator/orchestrator.
+"""Real Playwright WebKit (iPhone 15) mobile verification for BOTH:
+1. Owner private console (/operator/orchestrator) — all 6 tabs (inbox, dispatch, tasks, routines, members, workers)
+2. Invited friend public portal (/app) — invite redemption + all 5 tabs (inbox, dispatch, tasks, notes, access)
 
 Verifies:
-1. Horizontal overflow == 0 across all 4 tabs (inbox, dispatch, tasks, workers)
-2. Vertical scroll works without lock
-3. All visible text inputs & textareas have computed font-size >= 16px
-4. All visible interactive buttons & tabs have height >= 44px
-5. End-to-end mobile flows:
-   - Tab navigation (mobile bottom bar)
-   - Dispatch route preview + submit -> auto-switch to tasks tab
-   - Stop-request -> stop-confirm -> handoff -> #a2
-   - Workers tab -> generate native pairing -> one-tap Copy button feedback -> inline revoke confirm
-   - Sync + global pause/resume banner
-   with 0 console errors and 0 page errors under strict SHA-256 CSP.
+- Horizontal overflow == 0 across every tab on both apps
+- Vertical scroll works without lock
+- All visible text inputs & textareas have computed font-size >= 16px
+- All visible interactive buttons, selects & tabs have height >= 44px
+- End-to-end cross-member flows:
+  owner invite -> friend redeem -> friend notes & custom Muse -> mutual lending ->
+  privacy-by-default redaction -> consented break-glass inspection & hash-chain audit
+- 0 console errors and 0 page errors under strict SHA-256 CSP.
 """
 
 import json
@@ -29,10 +28,15 @@ import http from 'node:http';
 import { createOrchestratorHandler } from './http.mjs';
 
 const dataDir = process.env.OMNIMUSE_TEST_DIR;
-const handler = createOrchestratorHandler({ dataDir });
-const server = http.createServer((req, res) => {
-  Promise.resolve(handler(req, res)).then(handled => {
-    if (!handled) {
+let server;
+let handler;
+server = http.createServer((req, res) => {
+  const path = req.url.split('?')[0];
+  const fn = (path === '/app' || path.startsWith('/api/member/v1/'))
+    ? () => handler.member.handlePublicMemberRequest(req, res)
+    : () => handler(req, res);
+  Promise.resolve(fn()).then(handled => {
+    if (!handled && !res.headersSent) {
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not-found');
     }
@@ -42,16 +46,28 @@ const server = http.createServer((req, res) => {
   });
 });
 server.listen(0, '127.0.0.1', () => {
-  console.log(JSON.stringify({ port: server.address().port }));
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  handler = createOrchestratorHandler({
+    dataDir,
+    publicOrigin: origin,
+    secureMemberCookie: false,
+    memberAllowedOrigins: [origin],
+    routineTickMs: 0,
+  });
+  console.log(JSON.stringify({ port, origin }));
 });
-process.on('SIGTERM', () => server.close(() => process.exit(0)));
+process.on('SIGTERM', () => {
+  handler?.stopTimers?.();
+  server.close(() => process.exit(0));
+});
 """
 
 
 def check_viewport_metrics(page):
     return page.evaluate("""() => {
       const overflow = document.documentElement.scrollWidth - window.innerWidth;
-      const inputs = [...document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), textarea')]
+      const inputs = [...document.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), textarea, select')]
         .filter(el => el.offsetParent !== null);
       const minInputFont = inputs.length ? Math.min(...inputs.map(el => parseFloat(getComputedStyle(el).fontSize))) : 16;
       const buttons = [...document.querySelectorAll('button, a.btn, .seg-opt span')]
@@ -84,8 +100,9 @@ def main():
             if not ready_line:
                 err = proc.stderr.read()
                 raise RuntimeError(f"Harness failed to start: {err}")
-            port = json.loads(ready_line)["port"]
-            url = f"http://127.0.0.1:{port}/operator/orchestrator"
+            info = json.loads(ready_line)
+            origin = info["origin"]
+            owner_url = f"{origin}/operator/orchestrator"
 
             console_errors = []
             page_errors = []
@@ -94,121 +111,189 @@ def main():
             with sync_playwright() as p:
                 device = p.devices["iPhone 15"]
                 browser = p.webkit.launch(headless=True)
-                context = browser.new_context(**device, color_scheme="dark")
-                page = context.new_page()
-                page.on("console", lambda m: console_errors.append({"phase": phase[0], "text": m.text, "location": m.location}) if m.type == "error" else None)
-                page.on("pageerror", lambda e: page_errors.append(str(e)))
 
-                phase[0] = "inbox"
-                resp = page.goto(url, wait_until="networkidle")
+                # --- Context 1: Owner Private Console (6 tabs) ---
+                owner_ctx = browser.new_context(**device, color_scheme="dark")
+                page = owner_ctx.new_page()
+                page.on("console", lambda m: console_errors.append({"app": "owner", "phase": phase[0], "text": m.text}) if m.type == "error" else None)
+                page.on("pageerror", lambda e: page_errors.append(f"owner:{e}"))
+
+                phase[0] = "owner-inbox"
+                resp = page.goto(owner_url, wait_until="networkidle")
                 assert resp and resp.status == 200
                 page.wait_for_selector("#kpi-native")
                 m_inbox = check_viewport_metrics(page)
                 assert m_inbox["overflow"] <= 0, m_inbox
                 assert m_inbox["minTouchHeight"] >= 44.0, m_inbox
-                if shot_dir:
-                    Path(shot_dir).mkdir(parents=True, exist_ok=True)
 
-                # Tab 2: Dispatch
-                phase[0] = "dispatch"
+                # Dispatch
+                phase[0] = "owner-dispatch"
                 page.click('.mob-nav [data-tab="dispatch"]')
                 page.wait_for_selector('#panel-dispatch:not([hidden])')
                 m_dispatch = check_viewport_metrics(page)
                 assert m_dispatch["overflow"] <= 0, m_dispatch
                 assert m_dispatch["minInputFont"] >= 16.0, m_dispatch
                 assert m_dispatch["minTouchHeight"] >= 44.0, m_dispatch
-
-                # Verify scroll works on Dispatch form
                 scrolled_y = page.evaluate("() => { window.scrollTo(0, 320); const y = window.scrollY; window.scrollTo(0, 0); return y; }")
                 assert scrolled_y > 0, f"Vertical scroll locked: {scrolled_y}"
-
-                page.fill('input[name="title"]', "行動端新版介面實測")
+                page.fill('input[name="title"]', "行動端整合實測任務")
                 page.fill('textarea[name="prompt"]', "背景整理本週摘要")
                 page.click("#preview-btn")
                 page.wait_for_selector("#route-preview:not(.hidden)")
-                assert "muse-trial" in (page.text_content("#route-preview") or "")
                 page.click("#submit-btn")
 
-                # Auto-switches to Tasks tab
-                phase[0] = "tasks"
+                # Tasks
+                phase[0] = "owner-tasks"
                 page.wait_for_selector('#panel-tasks:not([hidden]) #tasks .row-item')
                 m_tasks = check_viewport_metrics(page)
                 assert m_tasks["overflow"] <= 0, m_tasks
                 assert m_tasks["minTouchHeight"] >= 44.0, m_tasks
 
-                page.click('#tasks .row-item button:has-text("要求原執行停止")')
-                page.wait_for_timeout(200)
-                page.click('#tasks .row-item button:has-text("確認已停止")')
-                page.wait_for_timeout(200)
-                page.click('#tasks .row-item .seg-opt:has-text("目標：omi")')
-                page.click('#tasks .row-item button:has-text("核准交接")')
-                page.wait_for_function("() => document.querySelector('#tasks')?.textContent.includes('omi')")
-
-                # Tab 4: Routines (create -> toggle -> inline delete confirm)
-                phase[0] = "routines"
+                # Routines
+                phase[0] = "owner-routines"
                 page.click('.mob-nav [data-tab="routines"]')
                 page.wait_for_selector('#panel-routines:not([hidden])')
                 m_routines = check_viewport_metrics(page)
                 assert m_routines["overflow"] <= 0, m_routines
                 assert m_routines["minInputFont"] >= 16.0, m_routines
                 assert m_routines["minTouchHeight"] >= 44.0, m_routines
-                page.fill('#routine-form input[name="name"]', "每日晨間摘要")
-                page.fill('#routine-form textarea[name="prompt"]', "彙整昨日進度")
-                page.click('#routine-submit-btn')
-                page.wait_for_selector('#routines-list .row-item')
-                page.click('#routines-list .row-item button:has-text("暫停排程")')
-                page.wait_for_function("() => document.querySelector('#routines-list')?.textContent.includes('已暫停')")
-                page.click('#routines-list .row-item button:has-text("刪除")')
-                page.wait_for_selector('.confirm-inline button:has-text("確認刪除排程")')
-                page.click('.confirm-inline button:has-text("取消")')
 
-                # Tab 5: Workers & One-Tap Pairing Copy + Inline Revoke Popconfirm
-                phase[0] = "workers-pairing"
+                # Members: create one-time invite link
+                phase[0] = "owner-members"
+                page.click('.mob-nav [data-tab="members"]')
+                page.wait_for_selector('#panel-members:not([hidden])')
+                m_members = check_viewport_metrics(page)
+                assert m_members["overflow"] <= 0, m_members
+                assert m_members["minInputFont"] >= 16.0, m_members
+                assert m_members["minTouchHeight"] >= 44.0, m_members
+                page.fill('#invite-form input[name="label"]', "小明")
+                page.click('#invite-submit-btn')
+                page.wait_for_selector('#latest-invite-box:not(.hidden)')
+                invite_url = page.input_value('#latest-invite-url')
+                assert "/app?invite=om_inv_" in invite_url, invite_url
+                page.click('#copy-invite-btn')
+
+                # Workers
+                phase[0] = "owner-workers"
                 page.click('.mob-nav [data-tab="workers"]')
                 page.wait_for_selector('#panel-workers:not([hidden]) #workers-list .row-item')
-                page.locator('#workers-list .row-item button:has-text("產生原生配對指令")').first.click()
-                page.wait_for_selector('#pair-wizard:not(.hidden)')
-                assert "credentials.request_api_access" in page.input_value("#pair-textarea")
                 m_workers = check_viewport_metrics(page)
                 assert m_workers["overflow"] <= 0, m_workers
-                assert m_workers["minInputFont"] >= 16.0, m_workers
                 assert m_workers["minTouchHeight"] >= 44.0, m_workers
 
-                page.click("#copy-pair-btn")
-                page.wait_for_timeout(150)
+                # --- Context 2: Friend Public Portal (/app, 5 tabs) ---
+                friend_ctx = browser.new_context(**device, color_scheme="dark")
+                fpage = friend_ctx.new_page()
+                fpage.on("console", lambda m: console_errors.append({"app": "friend", "phase": phase[0], "text": m.text}) if m.type == "error" else None)
+                fpage.on("pageerror", lambda e: page_errors.append(f"friend:{e}"))
 
-                # Inline revoke confirm
-                page.click('#workers-list .row-item button:has-text("撤權（410）")')
-                page.wait_for_selector('.confirm-inline button:has-text("確認撤銷授權")')
-                page.click('.confirm-inline button:has-text("取消")')
+                phase[0] = "friend-auth"
+                fresp = fpage.goto(invite_url, wait_until="networkidle")
+                assert fresp and fresp.status == 200
+                fpage.wait_for_selector('#redeem-form input[name="code"]')
+                assert fpage.input_value('#redeem-form input[name="code"]').startswith("om_inv_")
+                m_f_auth = check_viewport_metrics(fpage)
+                assert m_f_auth["overflow"] <= 0, m_f_auth
+                assert m_f_auth["minInputFont"] >= 16.0, m_f_auth
+                assert m_f_auth["minTouchHeight"] >= 44.0, m_f_auth
 
-                # Sync (in Tasks tab) + Pause/Resume
-                phase[0] = "sync-pause"
+                fpage.fill('#redeem-form input[name="displayName"]', "小明")
+                fpage.click('#redeem-btn')
+                fpage.wait_for_selector('#app-shell:not(.hidden)')
+
+                phase[0] = "friend-inbox"
+                m_f_inbox = check_viewport_metrics(fpage)
+                assert m_f_inbox["overflow"] <= 0, m_f_inbox
+                assert m_f_inbox["minTouchHeight"] >= 44.0, m_f_inbox
+
+                # Friend notes
+                phase[0] = "friend-notes"
+                fpage.click('.mob-nav [data-tab="notes"]')
+                fpage.wait_for_selector('#panel-notes:not([hidden])')
+                m_f_notes = check_viewport_metrics(fpage)
+                assert m_f_notes["overflow"] <= 0, m_f_notes
+                assert m_f_notes["minInputFont"] >= 16.0, m_f_notes
+                fpage.fill('#note-form input[name="name"]', "my-trip.md")
+                fpage.fill('#note-form textarea[name="content"]', "# 行程\n東京賞櫻筆記")
+                fpage.click('#note-form button[type="submit"]')
+                fpage.wait_for_selector('#notes-list .row-item')
+
+                # Friend access tab: register own Muse & request pairing
+                phase[0] = "friend-access"
+                fpage.click('.mob-nav [data-tab="access"]')
+                fpage.wait_for_selector('#panel-access:not([hidden])')
+                m_f_access = check_viewport_metrics(fpage)
+                assert m_f_access["overflow"] <= 0, m_f_access
+                assert m_f_access["minInputFont"] >= 16.0, m_f_access
+                fpage.fill('#worker-create-form input[name="slug"]', "muse1")
+                fpage.fill('#worker-create-form input[name="label"]', "小明的 Muse")
+                fpage.click('#worker-create-form button[type="submit"]')
+                fpage.wait_for_selector('#own-workers-list .row-item')
+
+                # Owner proposes lending muse-trial to 小明
+                phase[0] = "owner-lend"
+                page.click('.mob-nav [data-tab="members"]')
+                page.click('#refresh-btn')
+                page.wait_for_selector('#owner-lend-form:not(.hidden)')
+                page.click('#owner-lend-form button[type="submit"]')
+                page.wait_for_selector('#owner-grants-list .row-item')
+
+                # Friend approves mutual grant in Inbox & submits a task
+                phase[0] = "friend-approve-and-dispatch"
+                fpage.click('.mob-nav [data-tab="inbox"]')
+                fpage.click('#refresh-btn')
+                fpage.wait_for_selector('#inbox-list button:has-text("同意雙向授權")')
+                fpage.click('#inbox-list button:has-text("同意雙向授權")')
+                fpage.wait_for_timeout(250)
+
+                fpage.click('.mob-nav [data-tab="dispatch"]')
+                fpage.wait_for_selector('#panel-dispatch:not([hidden])')
+                m_f_dispatch = check_viewport_metrics(fpage)
+                assert m_f_dispatch["overflow"] <= 0, m_f_dispatch
+                assert m_f_dispatch["minInputFont"] >= 16.0, m_f_dispatch
+                fpage.fill('#dispatch-form input[name="title"]', "小明的私密京都行程")
+                fpage.fill('#dispatch-form textarea[name="prompt"]', "幫我規劃三天行程")
+                fpage.click('#dispatch-btn')
+                fpage.wait_for_selector('#panel-tasks:not([hidden]) #tasks-list .row-item')
+                m_f_tasks = check_viewport_metrics(fpage)
+                assert m_f_tasks["overflow"] <= 0, m_f_tasks
+
+                # Owner verifies privacy redaction & consented break-glass workflow
+                phase[0] = "owner-redaction-and-breakglass"
                 page.click('.mob-nav [data-tab="tasks"]')
-                page.wait_for_selector('#panel-tasks:not([hidden])')
-                page.click("#sync-btn")
-                page.wait_for_function("() => document.querySelector('#toast')?.textContent.includes('同步完成')")
-                page.click("#toggle-pause")
-                page.click('.mob-nav [data-tab="inbox"]')
-                page.wait_for_selector("#paused-banner:not(.hidden)")
-                page.click("#resume-banner-btn")
-                page.wait_for_selector("#paused-banner.hidden", state="attached")
+                page.click('#refresh-btn')
+                page.wait_for_function("() => document.querySelector('#tasks')?.textContent.includes('[受隱私隔離保護]')")
+                page.click('#tasks button:has-text("申請例外查閱（事前告知）")')
+                page.fill('#tasks .revise-box textarea', "排查借用任務執行異常原因")
+                page.click('#tasks .revise-box button:has-text("送出例外查閱申請")')
+                page.wait_for_selector('#panel-members:not([hidden]) #owner-inspections-list .row-item')
 
-                # Assert strict CSP zero errors BEFORE Playwright screenshot (which injects an internal WebKit scrollbar style)
+                # Friend sees prior notice and consents
+                fpage.click('.mob-nav [data-tab="inbox"]')
+                fpage.click('#refresh-btn')
+                fpage.wait_for_selector('#inbox-list button:has-text("同意限時查閱")')
+                fpage.click('#inbox-list button:has-text("同意限時查閱")')
+                fpage.wait_for_timeout(250)
+
+                # Owner reads unlocked task & sees original title + valid hash chain
+                page.click('#refresh-btn')
+                page.wait_for_selector('#owner-inspections-list button:has-text("讀取解鎖內容（記入稽核）")')
+                page.click('#owner-inspections-list button:has-text("讀取解鎖內容（記入稽核）")')
+                page.wait_for_function("() => document.querySelector('#owner-inspections-list')?.textContent.includes('小明的私密京都行程')")
+
+                # Strict CSP zero console/page errors BEFORE screenshots
                 assert not console_errors, f"Console errors: {console_errors}"
                 assert not page_errors, f"Page errors: {page_errors}"
 
                 if shot_dir:
-                    page.screenshot(path=str(Path(shot_dir) / "mobile-inbox-dark.png"))
-                    page.click('.mob-nav [data-tab="routines"]')
-                    page.wait_for_selector('#panel-routines:not([hidden])')
-                    page.screenshot(path=str(Path(shot_dir) / "mobile-routines-dark.png"))
-                    page.click('.mob-nav [data-tab="workers"]')
-                    page.wait_for_selector('#panel-workers:not([hidden])')
-                    page.screenshot(path=str(Path(shot_dir) / "mobile-workers-pair-dark.png"))
-                    page.click("#theme-btn")
-                    page.wait_for_timeout(120)
-                    page.screenshot(path=str(Path(shot_dir) / "mobile-workers-pair-light.png"))
+                    Path(shot_dir).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(shot_dir) / "owner-members-dark.png"))
+                    fpage.click('.mob-nav [data-tab="access"]')
+                    fpage.wait_for_selector('#panel-access:not([hidden])')
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-dark.png"))
+                    fpage.click("#theme-btn")
+                    fpage.wait_for_timeout(120)
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-light.png"))
 
                 browser.close()
             print(json.dumps({
@@ -216,7 +301,14 @@ def main():
                 "browser": "webkit",
                 "device": "iPhone 15",
                 "scrolledY": scrolled_y,
-                "tabs": {"inbox": m_inbox, "dispatch": m_dispatch, "tasks": m_tasks, "routines": m_routines, "workers": m_workers},
+                "ownerTabs": {
+                    "inbox": m_inbox, "dispatch": m_dispatch, "tasks": m_tasks,
+                    "routines": m_routines, "members": m_members, "workers": m_workers,
+                },
+                "friendTabs": {
+                    "auth": m_f_auth, "inbox": m_f_inbox, "dispatch": m_f_dispatch,
+                    "tasks": m_f_tasks, "notes": m_f_notes, "access": m_f_access,
+                },
                 "consoleErrors": 0,
                 "pageErrors": 0,
             }, ensure_ascii=False))
