@@ -106,7 +106,7 @@ async function completeNativePairing({ publicPort, publicHost, publicOrigin, set
   return { accessToken, clientId };
 }
 
-test('Omi chat and web share a plan, enforce evidence, wake for corrections and isolate owner accounts', async t => {
+async function teamFixture(t) {
   const dir = makeTempDir('omnimuse-team-');
   const publicHost = 'muse.example.test';
   const publicOrigin = 'https://' + publicHost;
@@ -126,6 +126,69 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
     return { bindingId, workerId, poll: async () => (await post('poll', {})).json,
       cmd: (command, payload = {}, commandKey = 'k' + ++seq) => post('commands', { command, commandKey, ...payload }) };
   }
+  return { owner, pair, srv, publicHost };
+}
+
+test('Omi receives private requirements, corrects a rejected hand-in and can report a gap', async t => {
+  const { owner, pair } = await teamFixture(t);
+  const omi = await pair({ workerId: 'omi' });
+  const helper = await pair({ workerLabel: '阿福' });
+  assert.equal((await owner('native/team', { bindingId: omi.bindingId, enabled: true })).status, 200);
+  assert.equal((await omi.cmd('team.connect')).status, 200);
+  const goal = '替三人安排週五下午三點行程，必須包含雨備。';
+  const expected = [{ kind: 'people', text: '三人' }, { kind: 'time', text: '週五下午三點' },
+    { kind: 'condition', text: '雨備' }];
+  assert.deepEqual((await omi.cmd('team.prepare', { goal })).json.requirements, expected);
+  const start = await omi.cmd('team.start', { goal, steps: [{ prompt: '找室內景點', criterion: '可行地點' }] });
+  assert.deepEqual(start.json.requirements, expected);
+  const { taskId, attemptId } = start.json;
+  const poll = await helper.poll();
+  assert.doesNotMatch(JSON.stringify(poll), /三人|週五|requirements/);
+  const job = poll.queuedTasks[0];
+  const ids = { taskId: job.taskId, attemptId: job.attemptId };
+  const claim = await helper.cmd('task.claim', ids);
+  assert.equal(claim.status, 200);
+  assert.ok(!claim.json.requirements);
+  assert.equal((await helper.cmd('task.complete', { ...ids, summary: '參觀美術館' })).status, 200);
+  const complete = summary => omi.cmd('task.complete', { taskId, attemptId, summary, requirements: [],
+    evidence: [{ attemptId: ids.attemptId, quote: '參觀美術館' }] }, 'finish');
+  const rejected = await complete('每週五下午三點，兩人參觀美術館。');
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.json.error, 'requirements-not-met');
+  assert.match(rejected.json.message, /三人.*週五下午三點.*雨備/);
+  const pending = (await omi.poll()).team.jobs[0];
+  assert.equal(pending.status, 'in_progress');
+  assert.deepEqual(pending.requirements, expected);
+  const corrected = '週五 15:00，3 位去公園，雨備改參觀美術館。';
+  assert.equal((await complete(corrected)).json.status, 'done');
+  assert.equal((await complete(corrected)).json.replayed, true);
+  assert.equal((await omi.poll()).team.recent[0].summary, corrected);
+
+  const revision = await owner('tasks/' + taskId + '/revise', { feedback: '人數改為四人' });
+  assert.equal(revision.status, 200);
+  const revisedIds = { taskId, attemptId: revision.json.attempt.attemptId };
+  const revised = await omi.cmd('task.claim', revisedIds);
+  assert.deepEqual(revised.json.requirements.map(item => item.text).sort(), ['四人', '週五下午三點', '雨備'].sort());
+  const resubmit = summary => omi.cmd('task.complete', { ...revisedIds, summary,
+    evidence: [{ attemptId: ids.attemptId, quote: '參觀美術館' }] });
+  assert.equal((await resubmit(corrected)).json.error, 'requirements-not-met');
+  assert.equal((await resubmit(corrected.replace('3 位', '4 位'))).json.status, 'done');
+
+  const web = await owner('tasks', { title: '整理', prompt: '整理今天兩筆訂單', teamMode: 'smart' });
+  const webIds = { taskId: web.json.task.taskId, attemptId: web.json.attempt.attemptId };
+  const claimed = await omi.cmd('task.claim', webIds);
+  assert.deepEqual(claimed.json.requirements.map(r => r.text), ['兩筆訂單', '今天']);
+  const plan = await omi.cmd('team.plan', { ...webIds, steps: [] });
+  assert.deepEqual(plan.json.requirements, claimed.json.requirements);
+  const refusal = await omi.cmd('task.complete', { ...webIds, summary: '已整理訂單', goal: '整理' });
+  assert.equal(refusal.json.error, 'requirements-not-met');
+  const gap = await omi.cmd('task.complete', { ...webIds, disposition: 'blocked', summary: '請提供原始清單' });
+  assert.equal(gap.json.status, 'blocked');
+  assert.ok(!(await omi.poll()).team.recent.some(t => t.taskId === webIds.taskId));
+});
+
+test('Omi chat and web share a plan, enforce evidence, wake for corrections and isolate owner accounts', async t => {
+  const { owner, pair, srv, publicHost } = await teamFixture(t);
   assert.equal((await owner('tasks', { title: '試派', prompt: '測試', teamMode: 'smart' })).status, 409);
   const omi = await pair({ workerId: 'omi' });
   const a = await pair({ workerLabel: '松子', specialty: '比較價格' });

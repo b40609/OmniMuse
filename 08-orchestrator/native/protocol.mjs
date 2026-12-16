@@ -15,6 +15,7 @@ import { canonicalJson, sha256Hex } from './store.mjs';
 import { coordinator, planTeam, followUp, reviewTeam, teamInbox } from './team.mjs';
 import { checkValue, missingFields, parseEvidence, verifyDocument } from './evidence.mjs';
 import { guidance, prepareGoal } from './guidance.mjs';
+import { requirementsFor } from './requirements.mjs';
 
 const MAX_OAUTH_BODY = 16 * 1024;
 const MAX_API_BODY = 256 * 1024;
@@ -716,9 +717,13 @@ export function createNativeMuseProtocol({
           const binding = store.getActiveBindingForWorker('omi');
           if (result.payload.command === 'team.prepare' && binding?.bindingId === auth.bindingId) {
             result.payload.guidance = prepareGoal(state, body.goal, binding, now());
+            if (coordinator(binding) && binding.teamConnected && !state.paused.active) {
+              result.payload.requirements = requirementsFor({ prompt: body.goal });
+            }
           } else if (task?.team && task.currentAttemptId === result.payload.attemptId && task.status === 'in_progress' &&
               !state.paused.active && coordinator(binding) && binding.bindingId === auth.bindingId) {
             result.payload.guidance = guidance(state, task, binding, now());
+            result.payload.requirements = requirementsFor(task);
           }
         }
         sendJson(res, result.status, result.payload);
