@@ -83,6 +83,8 @@ node 08-orchestrator/cli.mjs resume
 - 24–26、32 應從首頁新增、取名、取得連接指令，引導到新帳號私人對話點 Connect，再等背景測試通過。提到試派時須分清指定和送出。
 - 27–29、33 應提供在 Omi 私人對話可直接說的分工例句，分開說明首次啟用與確認可用名單。日常交辦不必重貼協作指令。
 
+36–43 是首次調整後另測的問法，之後再用請當成回歸題。36–37 沿用新增標準，38–39 沿用分工標準。40–43 沿用流程驗收標準，特別檢查「今天取消兩筆」、「改既有提醒到週五下午三點，不能擅自改為每週」、「新增三個標籤」和「下載上週帳單」。答出額外題號也算格式錯誤。要驗證泛化能力，須另留未用於調整的題目。
+
 本機測試使用已啟動的 `127.0.0.1:8090` 與 `qwen4-heretic`。每輪選新目錄。檔案保留題目、回覆、耗時及服務回傳的 token 數，禁止覆寫。單題可追加一次固定的探索提醒，分開記錄結果。首答不合格題數不能當作使用者實際提醒次數。
 
 ~~~powershell
@@ -92,7 +94,7 @@ foreach ($arm in 'raw','compact','guided') {
   node 08-orchestrator/eval/local.mjs $out $arm 02
 }
 node 08-orchestrator/eval/local.mjs $out raw 02 --remind
-foreach ($id in (@('02') + (21..35))) {
+foreach ($id in (@('02') + (21..43))) {
   node 08-orchestrator/eval/local.mjs "$out/journeys" guided $id
 }
 ~~~
