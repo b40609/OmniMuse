@@ -115,7 +115,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
     });
     const history = state.desk?.mode==='fresh' ? [] : state.desk?.mode==='project'
       ? state.tasks.filter(t=>root.project && t.project===root.project) : state.tasks;
-    const plan = allocateSteps({ candidates, tasks:history, bindingId:binding.bindingId,
+    const plan = allocateSteps({ candidates, tasks:history, resets:state.desk?.skillResets, bindingId:binding.bindingId,
       primaryWorkerId:binding.workerId, independent:!!check, steps:requests });
     if (!plan && check && (candidates.length < 2 || (steps[0]?.workerId && steps[0].workerId === steps[1]?.workerId)))
       refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');

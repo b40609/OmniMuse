@@ -1,5 +1,5 @@
 """Single-owner, synthetic WebKit walkthrough. No live Muse or doorbell."""
-import json
+
 import os
 import runpy
 import subprocess
@@ -9,12 +9,17 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
-metrics = runpy.run_path(str(HERE / 'verify-mobile-ui.py'))['check_viewport_metrics']
+metrics = runpy.run_path(str(HERE / "verify-mobile-ui.py"))["check_viewport_metrics"]
 HARNESS = r"""
 import http from 'node:http';
 import { createOrchestratorHandler } from './http.mjs';
 let handler;
 const server = http.createServer(async (req,res) => {
+  if (req.url==='/operator/api/native/pair' && req.method==='POST') {
+    const {binding}=handler.nativeStore.createPairing({workerId:'omi'});
+    res.setHeader('content-type','application/json');
+    return res.end(JSON.stringify({binding,setupInstruction:'合成接入測試'}));
+  }
   if (!req.url.startsWith('/fixture/')) return handler(req,res);
   const { ledger, nativeStore } = handler;
   const b = nativeStore.getActiveBindingForWorker('omi');
@@ -41,7 +46,9 @@ const server = http.createServer(async (req,res) => {
 });
 server.listen(0,'127.0.0.1',()=>{
   const origin = 'http://127.0.0.1:' + server.address().port;
-  handler = createOrchestratorHandler({dataDir:process.env.OMNIMUSE_TEST_DIR,publicOrigin:origin,routineTickMs:0});
+  handler = createOrchestratorHandler({dataDir:process.env.OMNIMUSE_TEST_DIR,publicOrigin:origin,routineTickMs:0,
+    dispatchLive:async()=>{throw new Error('dispatch disabled')},
+    doorbellSender:async()=>{throw new Error('doorbells disabled')}});
   console.log(origin);
 });
 """
@@ -49,147 +56,195 @@ server.listen(0,'127.0.0.1',()=>{
 
 def walk(browser, device, origin):
     errors = []
-    ctx = browser.new_context(**device, color_scheme='dark')
-    ctx.add_init_script('''Object.defineProperty(navigator, "clipboard", {
+    ctx = browser.new_context(**device, color_scheme="dark")
+    ctx.add_init_script("""Object.defineProperty(navigator, "clipboard", {
       value: { writeText: async text => { window.testClip = text; } }
-    });''')
+    });""")
     page = ctx.new_page()
     page.set_default_timeout(5000)
-    page.on('response', lambda r: errors.append(r.status) if r.status >= 400 else None)
-    page.on('requestfailed', lambda r: errors.append((r.url, r.failure)))
-    page.on('pageerror', lambda e: errors.append(str(e)))
-    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
-    url = origin + '/operator/orchestrator'
+    page.on("response", lambda r: errors.append(r.status) if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: errors.append((r.url, r.failure)))
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    url = origin + "/operator/orchestrator"
 
     def refresh():
-        page.evaluate('window.beforeRefresh = document.querySelector("#workers-list").firstElementChild')
-        with page.expect_response('**/operator/api/events?*'):
-            page.click('#refresh-btn')
-        page.wait_for_function('() => !window.beforeRefresh.isConnected')
+        previous = page.locator("#omnimuse-root > *").first.element_handle()
+        page.locator('[data-act="refresh"]').first.evaluate("button=>button.click()")
+        previous.wait_for_element_state("hidden")
 
     def fixture(name):
-        assert page.request.post(origin + '/fixture/' + name).ok
+        assert page.request.post(origin + "/fixture/" + name).ok
         refresh()
 
     def check(name):
         for width in (320, 393, 728, 1280):
-            page.set_viewport_size({'width': width, 'height': 852})
-            for theme in ('dark', 'light'):
-                page.emulate_media(color_scheme=theme)
+            page.set_viewport_size({"width": width, "height": 852})
+            for theme in ("dark", "light"):
+                if page.locator("html").get_attribute("data-theme") != theme:
+                    page.click('[data-act="toggle-theme"]')
                 page.wait_for_timeout(200)
                 m = metrics(page)
-                assert m['overflow'] <= 0 and m['minInputFont'] >= 16 and m['minTouchHeight'] >= 44, (name, width, theme, m)
+                assert (
+                    m["overflow"] <= 0
+                    and m["minInputFont"] >= 16
+                    and m["minTouchHeight"] >= 44
+                ), (name, width, theme, m)
                 style = page.evaluate("""() => {
-                    const style = getComputedStyle(document.documentElement);
-                    const el = document.querySelector('.panel:not([hidden]) .section:not([hidden]), .panel:not([hidden]) .composer');
-                    const card = getComputedStyle(el);
+                    const root = getComputedStyle(document.documentElement);
+                    const body = getComputedStyle(document.body);
+                    const el = document.querySelector('.composer-box, .artifact-workspace, .onboarding-stage');
                     const maxY = document.documentElement.scrollHeight - innerHeight;
                     scrollTo(0, 200);
                     const scroll = maxY <= 0 || scrollY > 0;
-                    scrollTo(0, 0);
-                    return [style.backgroundColor,style.getPropertyValue('--accent').trim(),
-                      card.borderRadius,card.boxShadow,style.fontFamily,style.fontSize,
-                      getComputedStyle(document.querySelector('main')).gap, scroll];
+                    scrollTo(0,0);
+                    return [body.backgroundColor,body.caretColor,root.getPropertyValue('--r-lg').trim(),
+                      root.getPropertyValue('--glass-shadow'),body.fontFamily,body.fontSize,
+                      getComputedStyle(document.querySelector('.btn-primary,.btn-secondary:not(.welcome-add)')).paddingLeft,
+                      scroll,el!==null];
                 }""")
-                assert style[0] == ('rgb(5, 6, 8)' if theme == 'dark' else 'rgb(255, 255, 250)'), style
-                assert style[1:3] == ['#d4b272', '8px'] and ('0.11' if theme == 'dark' else '0.12') in style[3], style
-                assert 'IBM Plex Sans' in style[4] and style[5:] == ['14.5px', '16px', True], style
-        page.emulate_media(color_scheme='dark')
-        page.set_viewport_size(device['viewport'])
+                assert style[0] == (
+                    "rgb(5, 6, 8)" if theme == "dark" else "rgb(255, 255, 250)"
+                ), style
+                assert (
+                    style[1:3] == ["rgb(212, 178, 114)", "8px"]
+                    and ("0.11" if theme == "dark" else "0.12") in style[3]
+                ), style
+                assert "IBM Plex Sans" in style[4] and style[5:] == [
+                    "14.5px",
+                    "16px",
+                    True,
+                    True,
+                ], style
+        page.set_viewport_size(device["viewport"])
 
-    page.goto(url, wait_until='networkidle')
-    page.wait_for_selector('#connect-own')
-    assert [x.strip() for x in page.locator('.mob-nav button').all_inner_texts()] == ['首頁','任務','成果','我的 Muse']
-    assert all(x not in page.inner_text('body') for x in ('Omi', '麻糬'))
-    check('start')
-    page.click('#connect-own')
-    page.wait_for_selector('#copy-pair-btn')
-    page.wait_for_selector('#connection-facts:not([hidden])')
-    page.wait_for_load_state('networkidle')
-    page.reload(wait_until='networkidle')
-    page.wait_for_selector('#renew-pair')
-    assert not page.input_value('#pair-textarea')
-    page.click('#renew-pair')
-    page.wait_for_selector('#copy-pair-btn')
-    fixture('ready')
-    page.click('#first-task')
-    assert page.locator('#goal').evaluate('el => el === document.activeElement')
-    assert '指定 主助理' in page.inner_text('#mode-name')
-    check('home')
-    page.click('#sample')
-    prompt = page.input_value('#goal')
-    page.check('#goal-private')
-    fixture('sleep')
+    page.goto(url, wait_until="networkidle")
+    page.wait_for_selector('[data-act="start-primary-pair"]')
+    assert all(x not in page.inner_text("body") for x in ("Omi", "麻糬"))
+    check("start")
+    page.click('[data-act="start-primary-pair"]')
+    page.wait_for_selector("#onboard-instr")
+    page.reload(wait_until="networkidle")
+    page.wait_for_selector('[data-act="renew-pair-instr"]')
+    assert not page.locator("#onboard-instr").count()
+    page.click('[data-act="renew-pair-instr"]')
+    page.wait_for_selector("#onboard-instr")
+    fixture("ready")
+    page.click('[data-act="finish-onboarding-sample"]')
+    page.wait_for_selector("#main-composer-input")
+    assert page.locator("#main-composer-input").evaluate(
+        "el=>el===document.activeElement"
+    )
+    assert page.locator(".nav-item > span:first-of-type").all_inner_texts() == [
+        "首頁",
+        "任務",
+        "成果",
+        "我的 Muse",
+    ]
+    assert "主助理" in page.inner_text(".welcome")
+    check("home")
+    prompt = page.input_value("#main-composer-input")
+    assert prompt
+    page.click("#composer-preview-details > summary")
+    page.check("#composer-private-only")
+    fixture("sleep")
     refresh()
-    assert page.is_disabled('#quick-submit') and page.input_value('#goal') == prompt
-    assert not page.request.get(origin + '/operator/api/tasks').json()['tasks']
-    check('offline')
-    fixture('ready')
-    page.click('#quick-submit')
-    page.wait_for_selector('#tasks :text("排隊中")')
-    tasks = page.request.get(origin + '/operator/api/tasks').json()['tasks']
-    assert len(tasks) == 1 and tasks[0]['prompt'] == prompt and not tasks[0]['allowSharing']
-    assert tasks[0]['attempts'][0]['worker'] == 'omi' and not tasks[0].get('team')
-    fixture('claim')
-    assert '已接單' in page.inner_text('#tasks'), page.inner_text('#tasks')
-    fixture('progress')
-    assert '執行中' in page.inner_text('#tasks')
-    check('working')
-    fixture('ask')
-    page.click('.mob-nav [data-tab="inbox"]')
-    page.click('#attention-list button:has-text("按年")')
-    assert page.input_value('#attention-list input') == '按年'
-    page.click('#attention-list button:has-text("晚一小時")')
+    assert (
+        page.is_disabled("#composer-submit-btn")
+        and page.input_value("#main-composer-input") == prompt
+    )
+    assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
+    check("offline")
+    fixture("ready")
     refresh()
-    assert page.is_hidden('#attention-list input')
-    page.click('#attention-list button:has-text("現在回覆")')
-    assert page.input_value('#attention-list input') == '按年'
-    check('decision')
-    other = browser.new_page(viewport={'width':1280,'height':900})
-    other.goto(url, wait_until='networkidle')
-    other.fill('#attention-list input', '按月，先核對稅額')
-    page.click('#attention-list button:has-text("送出回覆")')
-    page.wait_for_selector('#attention-list input', state='detached')
-    with other.expect_response('**/answer') as rejected:
-        other.click('#attention-list button:has-text("送出回覆")')
-    assert rejected.value.json()['error'] == 'question-not-found'
-    other.wait_for_selector('#reply-conflicts:not([hidden])')
-    assert all(x in other.inner_text('#reply-conflicts') for x in ('按年','按月，先核對稅額'))
+    assert page.is_disabled("#composer-submit-btn"), "恢復後未重選，不得直接送出"
+    assert page.input_value("#main-composer-input") == prompt
+    page.click('[data-act="reconfirm-target"]')
+    page.click("#composer-submit-btn")
+    page.wait_for_selector("#main-composer-input:placeholder-shown")
+    tasks = page.request.get(origin + "/operator/api/tasks").json()["tasks"]
+    assert (
+        len(tasks) == 1
+        and tasks[0]["prompt"] == prompt
+        and not tasks[0]["allowSharing"]
+    )
+    assert tasks[0]["attempts"][0]["worker"] == "omi" and not tasks[0].get("team")
+    assert "排隊" in page.inner_text("main")
+    fixture("claim")
+    assert "已接單" in page.inner_text("main")
+    fixture("progress")
+    assert "執行中" in page.inner_text("main")
+    check("working")
+    fixture("ask")
+    page.click('[data-act="pick-q-opt"]:has-text("按年")')
+    assert page.input_value(".reply-input") == "按年"
+    page.click('[data-act="defer-q"]:has-text("延後 1 小時")')
+    page.wait_for_selector('[data-later="0"]')
+    refresh()
+    assert page.is_hidden(".reply-input")
+    page.click('[data-later="0"]')
+    assert page.input_value(".reply-input") == "按年"
+    check("decision")
+    other = browser.new_page(viewport={"width": 1280, "height": 900})
+    other.goto(url, wait_until="networkidle")
+    other.fill(".reply-input", "按月，先核對稅額")
+    page.click('[data-act="answer-q"]')
+    page.wait_for_selector(".reply-input", state="detached")
+    with other.expect_response("**/answer") as rejected:
+        other.click('[data-act="answer-q"]')
+    assert rejected.value.json()["error"] == "question-not-found"
+    other.wait_for_selector(".stale-reply")
+    assert all(
+        x in other.inner_text(".stale-reply") for x in ("按年", "按月，先核對稅額")
+    )
     other.close()
-    fixture('done')
-    page.click('.mob-nav [data-tab="results"]')
-    page.wait_for_selector('.delivery')
-    assert all(x in page.inner_text('.delivery') for x in ('USD 600','JPY 72000','未列稅額','原對話未連接'))
-    check('result')
-    page.click('.delivery button:has-text("複製交件")')
-    assert page.evaluate('window.testClip') == page.inner_text('.delivery .reading')
-    page.click('.delivery button:has-text("回到任務討論")')
-    assert '你的回覆 · 按年' in page.inner_text('#tasks .discussion')
-    page.click('.mob-nav [data-tab="inbox"]')
-    page.fill('#goal', '限原本的帳號')
-    fixture('rebind')
+    fixture("done")
+    page.locator('[data-act="open-artifact"]').first.click()
+    page.wait_for_selector(".paragraph")
+    assert all(
+        x in page.inner_text("main")
+        for x in ("USD 600", "JPY 72000", "未列稅額", "原對話未連接")
+    )
+    check("result")
+    page.get_by_text("複製全文", exact=True).click()
+    assert page.evaluate("window.testClip") == chr(10).join(
+        page.locator(".paragraph .reading").all_inner_texts()
+    )
+    page.get_by_text("回到任務討論", exact=True).click()
+    assert "你的決定：按年" in page.inner_text(".timeline-list")
+    page.click('.nav-item[data-tab="home"]')
+    page.fill("#main-composer-input", "限原本的帳號")
+    fixture("rebind")
     refresh()
-    assert page.is_disabled('#quick-submit') and page.input_value('#goal') == '限原本的帳號'
-    page.click('#mode-name')
-    page.click('#choices button[value="to:omi"]')
-    assert page.input_value('#goal') == '' and page.is_visible('#prior-draft')
-    page.click('#prior-draft summary')
-    assert '限原本的帳號' in page.inner_text('#prior-draft')
-    assert len(page.request.get(origin + '/operator/api/tasks').json()['tasks']) == 1
+    assert page.is_disabled("#composer-submit-btn") and not page.input_value(
+        "#main-composer-input"
+    )
+    page.get_by_text("查看換綁前的舊草稿", exact=False).click()
+    assert "限原本的帳號" in page.inner_text("main")
+    assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 1
     assert not errors, errors
-    print('P1 OK · WebKit', browser.version, '· 6 states × 4 widths × 2 themes · stale reply, discussion, delivery')
+    print(
+        "P1 OK · WebKit",
+        browser.version,
+        "· 6 states × 4 widths × 2 themes · stale reply, discussion, delivery",
+    )
     ctx.close()
 
 
-if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(prefix='omnimuse-solo-') as tmp:
-        proc = subprocess.Popen(['node', '--input-type=module', '-e', HARNESS], cwd=HERE,
-                                env={**os.environ, 'OMNIMUSE_TEST_DIR':tmp}, stdout=subprocess.PIPE, text=True)
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="omnimuse-solo-") as tmp:
+        proc = subprocess.Popen(
+            ["node", "--input-type=module", "-e", HARNESS],
+            cwd=HERE,
+            env={**os.environ, "OMNIMUSE_TEST_DIR": tmp},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         try:
             endpoint = proc.stdout.readline().strip()
-            assert endpoint.startswith('http://127.0.0.1:')
+            assert endpoint.startswith("http://127.0.0.1:")
             with sync_playwright() as p:
-                walk(p.webkit.launch(headless=True), p.devices['iPhone 15'], endpoint)
+                walk(p.webkit.launch(headless=True), p.devices["iPhone 15"], endpoint)
         finally:
             proc.terminate()
             proc.wait()

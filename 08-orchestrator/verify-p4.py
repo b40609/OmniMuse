@@ -1,23 +1,33 @@
 """Private workspace, revocable context and a browser-to-browser encrypted transfer."""
+
 import os
 import runpy
+import secrets
 import subprocess
 import tempfile
-import secrets
 from contextlib import contextmanager
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
-base = runpy.run_path(str(HERE / 'verify-p1.py'))
+base = runpy.run_path(str(HERE / "verify-p1.py"))
+HARNESS = base["HARNESS"].replace(
+    "  console.log(origin);",
+    "  if(process.env.P4_FIXTURE==='first') handler.nativeStore.createPairing({workerId:'omi'});console.log(origin);",
+)
 
 
 @contextmanager
-def workspace():
-    with tempfile.TemporaryDirectory(prefix='omnimuse-p4-') as tmp:
-        proc = subprocess.Popen(['node', '--input-type=module', '-e', base['HARNESS']], cwd=HERE,
-                                env={**os.environ, 'OMNIMUSE_TEST_DIR': tmp}, stdout=subprocess.PIPE, text=True)
+def workspace(label):
+    with tempfile.TemporaryDirectory(prefix="omnimuse-p4-") as tmp:
+        proc = subprocess.Popen(
+            ["node", "--input-type=module", "-e", HARNESS],
+            cwd=HERE,
+            env={**os.environ, "OMNIMUSE_TEST_DIR": tmp, "P4_FIXTURE": label},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         try:
             yield proc.stdout.readline().strip()
         finally:
@@ -27,136 +37,173 @@ def workspace():
 
 def walk(browser, device, origin, new):
     errors = []
-    first = browser.new_page(**device, color_scheme='dark')
-    second = browser.new_page(**device, color_scheme='light')
+    first = browser.new_page(**device, color_scheme="dark")
+    second = browser.new_page(**device, color_scheme="light")
     secret = secrets.token_urlsafe(24)
     for page in (first, second):
         page.set_default_timeout(6500)
-        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
-        page.on('pageerror', lambda e: errors.append(str(e)))
-        page.on('response', lambda r: errors.append((r.status, r.url)) if r.status >= 400 else None)
-        page.on('requestfailed', lambda r: errors.append(r.failure))
-        page.on('request', lambda r: errors.append('secret sent') if secret in (r.post_data or '') else None)
+        page.on(
+            "console", lambda m: errors.append(m.text) if m.type == "error" else None
+        )
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on(
+            "response",
+            lambda r: errors.append((r.status, r.url)) if r.status >= 400 else None,
+        )
+        page.on("requestfailed", lambda r: errors.append(r.failure))
+        page.on(
+            "request",
+            lambda r: (
+                errors.append("secret sent") if secret in (r.post_data or "") else None
+            ),
+        )
 
     def layout(page):
         for width in [320, 393, 728, 1280]:
-            page.set_viewport_size({'width': width, 'height': 800})
-            m = base['metrics'](page)
-            assert m['overflow'] <= 0 and m['minInputFont'] >= 16 and m['minTouchHeight'] >= 44, m
-        page.set_viewport_size(device['viewport'])
+            page.set_viewport_size({"width": width, "height": 800})
+            m = base["metrics"](page)
+            assert (
+                m["overflow"] <= 0
+                and m["minInputFont"] >= 16
+                and m["minTouchHeight"] >= 44
+            ), m
+        page.set_viewport_size(device["viewport"])
 
-    def desk(page):
-        page.click('.mob-nav [data-tab=workers]')
-        page.click('#desk-link')
-        page.wait_for_selector('#desk-overview')
+    def click(page, act):
+        page.locator(f'[data-act="{act}"]').first.click()
 
-    def accept(page, selector):
-        page.once('dialog', lambda d: d.accept())
-        page.click(selector)
+    def change(act, selector=None):
+        button = first.locator(selector or f'[data-act="{act}"]').first.element_handle()
+        with first.expect_response("**/api/desk") as req:
+            button.click()
+        assert req.value.ok, req.value.text()
+        button.wait_for_element_state("hidden")
 
-    def fixture(name):
-        assert first.request.post(origin+'/fixture/'+name).ok
-        first.click('#refresh-btn')
+    def submit(text):
+        first.fill("#main-composer-input", text)
+        with first.expect_response(
+            lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+        ) as req:
+            first.click("#composer-submit-btn")
+        assert req.value.ok, req.value.text()
+        first.wait_for_selector("#main-composer-input:placeholder-shown")
 
-    first.goto(origin+'/operator/orchestrator', wait_until='networkidle')
-    first.click('#connect-own')
-    first.wait_for_selector('#connection-facts:not([hidden])')
-    fixture('ready')
-    first.click('#first-task')
-    first.fill('#goal','核對合成報價')
-    first.click('#quick-submit')
-    first.wait_for_selector('#tasks :text("排隊中")')
-    fixture('done')
-    first.click('.mob-nav [data-tab=inbox]')
-    first.click('#resume-list button:has-text("核對合成報價")')
-    first.click('.delivery summary:has-text("選段採用")')
-    first.check('.segments input >> nth=0')
-    accept(first,'.delivery button:has-text("採用這份")')
-    first.click('.delivery summary:has-text("列為正式參考")')
-    first.fill('.delivery .desk input[type=text]','甲案')
-    accept(first,'.delivery button:has-text("確認採用範圍")')
-    first.wait_for_selector('#desk-ref-list .desk-entry')
-    assert 'USD 50' in first.inner_text('#desk-ref-list') and '未列稅額' not in first.inner_text('#desk-ref-list')
-    first.click('#desk-ref-list button:has-text("追蹤變化")')
-    first.wait_for_selector('#desk-track-list article',state='attached')
-    first.click('#desk-rules > summary')
-    first.click('#rule-person summary')
-    first.click('#rule-person button:has-text("主助理")')
-    first.fill('#rule-value','先列結論')
-    accept(first,'#rule-form button[type=submit]')
-    first.wait_for_selector('#desk-rule-list :text("先列結論")')
-    first.click('#desk-plans > summary')
-    first.fill('#plan-project','甲案')
-    first.fill('#plan-title','年度預算')
-    first.fill('#plan-steps','核價\n決定採購')
-    first.click('#plan-form button')
-    first.fill('#desk-plan-list textarea','已核對')
-    first.click('#desk-plan-list summary')
-    first.click('#desk-plan-list button:has-text("核對合成報價")')
-    first.click('#desk-plan-list button:has-text("完成這個")')
-    first.wait_for_selector('#desk-plan-list :text("下一步 2")')
+    api = origin + "/operator/api/"
+    assert first.request.post(origin + "/fixture/ready").ok
+    first.goto(origin + "/operator/orchestrator", wait_until="networkidle")
+    submit("核對合成報價")
+    assert first.request.get(api + "tasks").json()["tasks"][0]["status"] == "queued"
+    assert first.request.post(origin + "/fixture/done").ok
+    first.reload()
+    click(first, "open-artifact")
+    first.locator(".seg-chk").first.check()
+    click(first, "adopt-lines")
+    first.wait_for_selector("text=已採用（1 段）")
+    first.click('[data-act="artifact-sub"][data-val="share"]')
+    first.fill("#ref-project-input", "甲案")
+    change("promote-ref")
+    first.click("header [data-sheet=desk]")
+    ref = first.locator(".flat-row").filter(
+        has=first.locator('[data-act="desk-track-ref"]')
+    )
+    assert "USD 50" in ref.inner_text() and "未列稅額" not in ref.inner_text()
+    change("desk-track-ref")
+    first.wait_for_selector('[data-act="desk-toggle-track"]')
+    first.fill("#desk-rule-val", "先列結論")
+    change("desk-add-rule")
+    first.wait_for_selector("text=先列結論")
+    first.fill("#desk-plan-proj", "甲案")
+    first.fill("#desk-plan-title", "年度預算")
+    first.fill("#desk-plan-steps", "核價\n決定採購")
+    change("desk-add-plan")
+    first.fill(".plan-note", "已核對")
+    change("desk-step", '[data-act="desk-step"]:not([data-ref=""])')
+    first.wait_for_selector('[data-act="desk-step"][data-index="1"]')
     layout(first)
-    first.click('.mob-nav [data-tab=inbox]')
-    first.click('#desk-quick > summary')
-    first.fill('#desk-project','甲案')
-    first.click('#preview-work')
-    first.wait_for_selector('#work-preview :text("先列結論")')
-    assert 'USD 50' in first.inner_text('#work-preview') and '未列稅額' not in first.inner_text('#work-preview')
-    first.fill('#goal','檢查第二項')
+    click(first, "close-sheet")
+    first.click(".nav-item[data-tab=home]")
+    first.click("#composer-preview-details > summary")
+    first.fill("#composer-project", "甲案")
+    click(first, "preview-desk")
+    first.wait_for_selector("#workspace-preview")
+    preview = first.inner_text("#workspace-preview")
+    assert "先列結論" in preview and "USD 50" in preview and "未列稅額" not in preview
     layout(first)
-    first.click('#quick-submit')
-    first.wait_for_selector('#tasks :text("檢查第二項")')
-    desk(first)
-    first.click('#desk-ref-list button:text-is("暫停")')
-    first.wait_for_selector('#desk-ref-list :text("已暫停")')
-    assert '影響 1 件工作、1 個計畫' in first.inner_text('#desk-ref-list')
-    first.click('.mob-nav [data-tab=inbox]')
-    first.click('#desk-updates')
-    first.click('#desk-track-list button:has-text("標為已看")')
-    first.wait_for_selector('#desk-track-list :text("追蹤中")')
-    assert first.request.post(origin+'/operator/api/routines', data={
-        'name':'合成例行檢查','prompt':'核對預算','requestedTarget':'omi',
-        'schedule':{'type':'interval','intervalMinutes':30}}).ok
-    first.click('#desk-backup > summary')
-    accept(first,'#desk-freeze')
-    first.wait_for_selector('#desk-unfreeze')
-    old = first.request.get(origin+'/operator/api/routines').json()['routines']
-    assert old[0]['transferLocked'] and not old[0]['enabled']
-    first.fill('#vault-secret',secret)
+    submit("檢查第二項")
+    first.click("header [data-sheet=desk]")
+    change("desk-pause-ref")
+    assert "已暫停" in ref.inner_text()
+    assert "影響 1 件工作、1 個計畫" in ref.inner_text()
+    change("desk-ack")
+    first.wait_for_selector("text=追蹤中")
+    assert first.request.post(
+        api + "routines",
+        data={
+            "name": "合成例行檢查",
+            "prompt": "核對預算",
+            "requestedTarget": "omi",
+            "schedule": {"type": "interval", "intervalMinutes": 30},
+        },
+    ).ok
+    first.get_by_text("移機前管理執行端", exact=True).click()
+    first.once("dialog", lambda d: d.accept())
+    lock_button = first.locator('[data-act="desk-freeze"]').element_handle()
+    with first.expect_response("**/api/transfer") as freeze:
+        click(first, "desk-freeze")
+    assert freeze.value.ok
+    lock_button.wait_for_element_state("hidden")
+    old = first.request.get(api + "routines").json()["routines"]
+    assert old[0]["transferLocked"] and not old[0]["enabled"]
+    first.fill("#desk-backup-secret", secret)
     with first.expect_download(timeout=12000) as dl:
-        first.click('#desk-export')
+        with first.expect_response("**/api/transfer") as download:
+            click(first, "desk-export-backup")
+        assert download.value.ok, download.value.text()[:100]
+        first.wait_for_selector(".alert-banner.danger, .toast-live:has-text('已下載')")
+        if first.locator(".alert-banner.danger").count():
+            raise AssertionError(first.inner_text(".alert-banner.danger"))
     path = dl.value.path()
-    assert b'USD 50' not in path.read_bytes()
-    second.goto(new+'/operator/orchestrator',wait_until='networkidle')
-    desk(second)
-    second.click('#desk-backup > summary')
-    second.set_input_files('#vault-file',path)
-    second.fill('#vault-secret',secret)
-    accept(second,'#desk-import')
-    second.wait_for_selector('#vault-status:has-text("已還原")',timeout=12000)
-    assert '只讀' in second.inner_text('#desk-overview')
-    assert '先列結論' in second.inner_text('#desk-pending')
-    assert '核對合成報價' in second.inner_text('#desk-archive')
-    assert '休眠中' in second.text_content('#desk-plan-list')
-    assert not second.request.get(new+'/operator/api/tasks').json()['tasks']
-    assert not second.request.get(new+'/operator/api/routines').json()['routines']
+    assert b"USD 50" not in path.read_bytes()
+    second.goto(new + "/operator/orchestrator", wait_until="networkidle")
+    second.click('[data-act="onboard-choice"][data-val="explore"]')
+    click(second, "dismiss-onboarding")
+    second.click("header [data-sheet=desk]")
+    second.set_input_files("#desk-restore-file", path)
+    second.fill("#desk-restore-secret", secret)
+    second.once("dialog", lambda d: d.accept())
+    with second.expect_response("**/api/transfer", timeout=12000) as restored:
+        click(second, "desk-import-backup")
+    assert restored.value.ok, restored.value.text()
+    second.wait_for_selector('#desk-mode-current:has-text("只讀")')
+    assert "先列結論" in second.inner_text("main")
+    assert "還原的成果 · 核對合成報價" in second.inner_text("main")
+    assert "休眠中" in second.inner_text("main")
+    assert not second.request.get(new + "/operator/api/tasks").json()["tasks"]
+    assert not second.request.get(new + "/operator/api/routines").json()["routines"]
     layout(second)
-    assert second.request.post(new+'/fixture/rebind').ok
-    second.click('#desk-sync')
-    second.click('#restore-person summary')
-    second.click('#restore-person button:has-text("主助理")')
-    accept(second,'#desk-pending button:has-text("確認唯一執行端")')
-    second.wait_for_selector('#desk-pending button:has-text("確認唯一執行端")',state='detached')
-    copied = second.request.get(new+'/operator/api/routines').json()['routines']
-    assert len(copied)==1 and not copied[0]['enabled']
-    assert copied[0]['expectedBindingId'] != old[0]['expectedBindingId']
-    assert not second.request.get(new+'/operator/api/tasks').json()['tasks']
+    assert second.request.post(new + "/fixture/rebind").ok
+    second.reload(wait_until="networkidle")
+    second.click("header [data-sheet=desk]")
+    restore = '[data-act="desk-accept"][data-sole="1"]'
+    second.once("dialog", lambda d: d.accept())
+    with second.expect_response("**/api/transfer") as req:
+        second.click(restore)
+    assert req.value.ok, req.value.text()
+    second.wait_for_selector(restore, state="detached")
+    copied = second.request.get(new + "/operator/api/routines").json()["routines"]
+    assert len(copied) == 1 and not copied[0]["enabled"]
+    assert copied[0]["expectedBindingId"] != old[0]["expectedBindingId"]
+    assert not second.request.get(new + "/operator/api/tasks").json()["tasks"]
     assert not errors, errors
-    print('P4 OK · WebKit', browser.version, '· 2 isolated workspaces, 4 widths, rule, adoption, impact, milestone, tracking, encrypted restore, 0 errors')
+    print(
+        "P4 OK · WebKit",
+        browser.version,
+        "· 2 isolated workspaces, 4 widths, rule, adoption, impact, milestone, tracking, encrypted restore, 0 errors",
+    )
 
 
-if __name__ == '__main__':
-    with workspace() as origin, workspace() as new, sync_playwright() as p:
+if __name__ == "__main__":
+    with workspace("first") as origin, workspace("new") as new, sync_playwright() as p:
         browser = p.webkit.launch(headless=True)
-        walk(browser, p.devices['iPhone 15'], origin, new)
+        walk(browser, p.devices["iPhone 15"], origin, new)
         browser.close()

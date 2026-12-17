@@ -2,10 +2,11 @@
 // Mounted exclusively behind Tailscale owner identity & Origin checks in proxy.mjs.
 // Also instantiates and exposes the isolated public Member Portal handler (/app, /api/member/v1/*).
 
-import { deskView, changeDesk, resolveRequest, pinRequest, attachment } from './continuity.mjs';
+import { readyOwner, checkWrite, projectName, deskView, changeDesk, resolveRequest, pinRequest, attachment } from './continuity.mjs';
 import { transfer } from './transfer.mjs';
 import { randomUUID } from 'node:crypto';
 import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
+import { reviewedSkills } from './native/assignment.mjs';
 import { changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
 import { requirementsFor, missingRequirements } from './native/requirements.mjs';
@@ -249,6 +250,11 @@ export function createOrchestratorHandler({
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
             waitingForPoll(b, state.tasks, nowMs),
         }));
+        const primary = nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
+        if (isReady(primary,OWNER_MEMBER_ID)) {
+          summary.reviewedSkills = reviewedSkills(state,primary,summary.nativeBindings
+            .filter(b=>!b.isPrimary && isReady(b,OWNER_MEMBER_ID)).map(b=>b.bindingId));
+        }
         summary.teamHelperIds = roster(state, nativeStore, nowMs).map(w => w.id);
         summary.accessibleWorkerIds = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, summary.workers).allowedWorkerIds;
         const rList = routines.list();
@@ -576,10 +582,34 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method==='POST' && sub==='/native/profile-sync') {
+        const body=await readJsonBody(req);
+        const b=nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!b || body.confirm!==true || b.bindingId!==body.bindingId ||
+            !nativeStore.setProfileSync(b.bindingId,body.enabled,body.previous))
+          throw new PolicyError('revision-refused','原生資料或連線已變更，請重新核對。');
+        ledger.appendEvent('native-profile-sync',{workerId:b.workerId,bindingId:b.bindingId,enabled:body.enabled});
+        sendJson(res,200,{ok:true});
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/alias') {
+        const body = await readJsonBody(req);
+        const b = nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!b || b.bindingId !== body.bindingId || !nativeStore.setOwnerAlias(b.bindingId,body.alias,body.previous))
+          throw new PolicyError('revision-refused','連線或暱稱已更新，請重新確認。');
+        ledger.appendEvent('owner-alias-changed',{workerId:b.workerId});
+        sendJson(res,200,{ok:true});
+        return true;
+      }
+
       if (req.method === 'POST' && sub === '/native/primary') {
         const body = await readJsonBody(req);
         const state = ledger.load();
         const candidate = nativeStore.getActiveBindingForWorker(body.workerId);
+        if (Object.hasOwn(body,'previousPrimary') && (body.previousPrimary!==state.primaryWorkerId ||
+            body.previousBinding!==(nativeStore.getActiveBindingForWorker(state.primaryWorkerId)?.bindingId ?? null)))
+          throw new PolicyError('revision-refused','主助理或連線已變更，請重新核對交接範圍。');
         const worker = state.workers[body.workerId];
         if (!isReady(candidate, OWNER_MEMBER_ID) || candidate.bindingId !== body.bindingId ||
             worker?.ownerMemberId !== OWNER_MEMBER_ID || worker.channel === 't3' || !worker.enabled || worker.revoked ||
@@ -605,6 +635,23 @@ export function createOrchestratorHandler({
           throw new PolicyError('team-offline', '請先啟用主助理協作');
         }
         sendJson(res, 200, { bindingId: primary.bindingId, instruction: coordinatorInstructions(primary.bindingId) });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/reset-skills') {
+        const body=await readJsonBody(req);
+        const state=ledger.load();
+        const primary=nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
+        const helper=nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!isReady(primary,OWNER_MEMBER_ID) || !isReady(helper,OWNER_MEMBER_ID) || helper.isPrimary ||
+            primary.bindingId!==body.primary || helper.bindingId!==body.bindingId || body.confirm!==true ||
+            body.revision!==state.desk.revision) throw new PolicyError('route-refused','請重新核對助理與連線。');
+        const resets=state.desk.skillResets ??= {};
+        (resets[primary.bindingId] ??= {})[helper.bindingId]=Date.now();
+        state.desk.revision++;
+        ledger.save(state);
+        ledger.appendEvent('reset-skills',{primary:body.primary,bindingId:helper.bindingId});
+        sendJson(res,200,{ok:true});
         return true;
       }
 
@@ -701,6 +748,12 @@ export function createOrchestratorHandler({
       const revokeBindingMatch = /^\/native\/bindings\/([a-f0-9-]+)\/revoke$/.exec(sub);
       if (req.method === 'POST' && revokeBindingMatch) {
         const body = await readJsonBody(req);
+        const prior = nativeStore.getBinding(revokeBindingMatch[1]);
+        if (!prior) throw new PolicyError('revision-refused','連接不存在，請重新整理。');
+        if (prior.status === 'revoked') {
+          sendJson(res,200,{ok:true,binding:prior});
+          return true;
+        }
         const binding = nativeStore.revokeBinding(revokeBindingMatch[1], { reason: body.reason || 'operator-revoked' });
         ledger.appendEvent('native-binding-revoked', {
           bindingId: binding.bindingId,
@@ -725,10 +778,26 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method==='POST' && sub==='/drafts') {
+        const body=await readJsonBody(req);
+        const {workerId,bindingId,action}=body;
+        const project=projectName(body.project);
+        const state=ledger.load();
+        if (!readyOwner(state,nativeStore,workerId,bindingId) || state.desk.mode==='fresh' ||
+            (state.desk.mode==='project' && !project)) throw new PolicyError('revision-refused','請核對連線、專案與記憶模式。');
+        if (action==='save-draft' || action==='remove-draft') {
+          if (action==='save-draft') checkWrite(state.desk,project);
+          library.change([],[],{...body,project});
+        } else if (action!=='list') throw new PolicyError('revision-refused','未知草稿操作。');
+        sendJson(res,200,{drafts:library.drafts(workerId,bindingId,project)});
+        return true;
+      }
+
       if (req.method === 'POST' && sub === '/library') {
         const body = await readJsonBody(req);
         const tasks = ledger.listTasks({ ownerMemberId: OWNER_MEMBER_ID });
         const schedules = routines.list({ ownerMemberId: OWNER_MEMBER_ID });
+        if (['save-draft','remove-draft'].includes(body.action)) throw new PolicyError('revision-refused','請核對草稿連線。');
         if (body.action === 'adopt') protectAdoption(ledger.load(),body.version);
         library.change(tasks, schedules, body);
         sendJson(res, 200, { library: library.view(tasks, schedules) });
@@ -922,6 +991,48 @@ export function createOrchestratorHandler({
           }
         }
         sendJson(res, 201, { ok: true, live: false, ...submitted });
+        return true;
+      }
+
+      const extraMatch = /^\/tasks\/([a-zA-Z0-9_-]+)\/supplement$/.exec(sub);
+      if (req.method === 'POST' && extraMatch) {
+        const body = await readJsonBody(req);
+        const state = ledger.load();
+        const task = state.tasks.find(t=>t.taskId === extraMatch[1]);
+        const a = task?.attempts.find(a=>a.attemptId === task.currentAttemptId);
+        const b = a && nativeStore.getActiveBindingForWorker(a.worker);
+        if (!a || task.ownerMemberId !== OWNER_MEMBER_ID || task.grantId || task.team || task.teamRoot ||
+            task.roomId || task.roomReview || a.grantId || a.automatic || !isReady(b,OWNER_MEMBER_ID) ||
+            a.attemptId !== body.attemptId || a.bindingId !== body.bindingId || a.bindingId !== b.bindingId ||
+            a.generation !== b.generation || a.externalRef?.bindingId !== b.bindingId || a.externalRef.generation !== b.generation ||
+            state.paused.active || a.stopState !== 'none' || a.status !== 'in_progress' || task.status !== 'in_progress')
+          throw new PolicyError('revision-refused','請核對原助理、目前進度及是否已停止。');
+        if (body.withdraw === true) {
+          const item = a.supplements?.find(s=>s.id === body.id && s.status === 'pending');
+          if (!item) throw new PolicyError('revision-refused','此補充已有回應，請重新核對。');
+          item.status='withdrawn';
+          item.respondedAt=task.updatedAt=a.updatedAt=new Date().toISOString();
+          ledger.save(state);
+          ledger.appendEvent('supplement-withdrawn',{taskId:task.taskId,attemptId:a.attemptId});
+          sendJson(res,200,{ok:true,id:item.id,status:item.status});
+          return true;
+        }
+        const value = typeof body.text === 'string' ? body.text.trim() : '';
+        const list = a.supplements ??= [];
+        if (!value || value.length > 1000 || typeof body.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(body.id))
+          throw new PolicyError('revision-refused','請填寫 1 至 1000 字的補充要求。');
+        const prior = list.find(s=>s.id === body.id);
+        if (prior && prior.text !== value || !prior && (body.previous !== (list.at(-1)?.id ?? null) ||
+            list.length >= 20 || list.some(s=>s.status === 'pending')))
+          throw new PolicyError('revision-refused','補充已更新、尚未處理或已達本輪上限，請核對。');
+        if (!prior) {
+          const at = new Date().toISOString();
+          list.push({id:body.id,text:value,at,status:'pending'});
+          task.updatedAt = a.updatedAt = at;
+          ledger.save(state);
+          ledger.appendEvent('supplement-requested',{taskId:task.taskId,attemptId:a.attemptId});
+        }
+        sendJson(res,200,{ok:true,id:body.id,status:prior?.status ?? 'pending'});
         return true;
       }
 

@@ -35,11 +35,18 @@ export class OwnerLibrary {
   view(tasks, routines, data = this.load(), now = Date.now()) {
     const versions = {};
     const notices = [];
+    const reminders = data.reminders || [];
     const deferred = {};
-    const add = (level, link, event, label, time) => {
+    const wake = {};
+    const deliveries = new Set(tasks.filter(own).flatMap(t => t.attempts.filter(published).map(versionOf)));
+    const add = (level, link, event, label, time, bindingId) => {
       const id = key(level, link, event);
-      if (!data.dismissed[id]) notices.push({ id, level, ...link, label, time });
+      if (!data.dismissed[id]) notices.push({ id, level, ...link, label, time, bindingId });
     };
+    for (const item of reminders) {
+      if (item.due <= now && !item.completed)
+        add(1,{reminderId:item.id},item.due,item.label,new Date(item.due).toISOString());
+    }
     const stale = [];
     for (const t of tasks.filter(own)) {
       const adopted = data.adopted[t.taskId];
@@ -49,10 +56,13 @@ export class OwnerLibrary {
         const mark = data.marks[id];
         versions[a.attemptId] = {
           id, number: ++number, pinned: !!mark?.pinned, hidden: !!mark?.hidden, read: !!mark?.readAt,
+          laterUntil: mark?.laterUntil > now ? mark.laterUntil : null, completed: !!mark?.completed,
           position: mark?.position ?? 0, adopted: adopted?.id === id ? adopted.lines : null,
           adoptionKey: adopted?.key ?? null,
+          previousApprovals: (data.approvals?.[t.taskId] || []).filter(item=>item.id===id)
+            .map(item=>({at:item.at,lines:item.lines})),
         };
-        if (!mark?.readAt) add(2, { taskId: t.taskId, version: id }, id, t.title, a.updatedAt);
+        if (!mark?.readAt && !mark?.completed && !(mark?.laterUntil > now)) add(2, { taskId: t.taskId, version: id }, id, t.title, a.updatedAt, a.bindingId);
       }
       if (adopted && !t.attempts.some(a => versions[a.attemptId]?.id === adopted.id)) stale.push(t.taskId);
       const current = t.attempts.find(a => a.attemptId === t.currentAttemptId);
@@ -65,10 +75,14 @@ export class OwnerLibrary {
       } else if (q && t.status === 'waiting_input') {
         const questionKey = JSON.stringify([t.taskId, current.attemptId, q.requestId]);
         const until = data.deferred?.[questionKey];
-        if (until > now) deferred[questionKey] = until;
+        const condition = data.wake?.[questionKey];
+        if (until > now && (!condition || [...deliveries].every(id => condition.includes(id)))) {
+          deferred[questionKey] = until;
+          if (condition) wake[questionKey] = condition;
+        }
         else add(1, link, [current.attemptId, q.requestId], q.question, q.askedAt);
       } else if (['in_progress','dispatched'].includes(t.status)) {
-        add(3, link, [current.attemptId, t.status], t.title, t.updatedAt);
+        add(3, link, [current.attemptId, t.status], t.title, t.updatedAt, current.bindingId);
       }
     }
     for (const r of routines.filter(r => r.ownerMemberId === OWNER_MEMBER_ID)) {
@@ -78,18 +92,59 @@ export class OwnerLibrary {
     }
     const last = data.last && versions[data.last.attemptId]?.id === data.last.id
       ? data.last : data.last ? { unavailable: true } : null;
-    return { versions, last, stale, deferred, notices: notices.sort((a,b) => a.level - b.level || Date.parse(b.time) - Date.parse(a.time)) };
+    return { versions, last, stale, deferred, wake,
+      reminders: reminders.filter(r=>!r.completed).sort((a,b)=>a.due-b.due), notices: notices.sort((a,b) => a.level - b.level || Date.parse(b.time) - Date.parse(a.time)) };
+  }
+
+  // Append immutable snapshots. A stale device cannot overwrite another device's edits.
+  drafts(workerId,bindingId,project,now=Date.now()) {
+    return (this.load().drafts || []).filter(d=>d.workerId===workerId && d.bindingId===bindingId &&
+      d.project===project && d.until>now).reverse();
   }
 
   change(tasks, routines, body, now = Date.now()) {
     const data = this.load();
-    if (body.action === 'defer') {
+    if (body.action==='save-draft') {
+      const {workerId,bindingId,project,text,privateOnly}=body;
+      if (!workerId || !bindingId || typeof text!=='string' || !text.trim() || text.length>4000 ||
+          typeof project!=='string' || project.length>80 || typeof privateOnly!=='boolean')
+        conflict('請核對草稿、專案與分享範圍。');
+      const id=key('draft',workerId,bindingId,project,text,privateOnly);
+      data.drafts=(data.drafts || []).filter(d=>d.until>now);
+      if (data.drafts.some(d=>d.id===id)) return;
+      if (data.drafts.length>=100) conflict('工作區已保留 100 份草稿，請先整理。');
+      data.drafts.push({id,workerId,bindingId,project,text,privateOnly,at:now,until:now+7*86400000});
+    } else if (body.action==='remove-draft') {
+      if (body.confirm!==true || !data.drafts?.some(d=>d.id===body.id && d.bindingId===body.bindingId &&
+          d.workerId===body.workerId && d.project===body.project)) conflict('草稿已變更，請重新整理。');
+      data.drafts=data.drafts.filter(d=>d.id!==body.id);
+    } else if (body.action === 'remind') {
+      const {due, label} = body;
+      if (typeof label !== 'string' || !label.trim() || label.length>160 || !Number.isSafeInteger(due) ||
+          due<=now || due>8640000000000000) conflict('請填寫提醒內容與未來時間。');
+      const id=key('reminder',label.trim(),due);
+      data.reminders ??= [];
+      if (!data.reminders.some(r=>r.id===id)) data.reminders.push({id,label:label.trim(),due});
+    } else if (body.action === 'finish-reminder') {
+      const r=data.reminders?.find(r=>r.id===body.id);
+      if (!r) conflict('找不到這則提醒。');
+      r.completed=true;
+    } else if (body.action === 'defer') {
       const t = tasks.find(t => own(t) && t.status === 'waiting_input' && t.pendingQuestion &&
         JSON.stringify([t.taskId, t.currentAttemptId, t.pendingQuestion.requestId]) === body.question);
       if (!t || typeof body.later !== 'boolean') conflict('問題已變更，請核對最新決定。');
-      data.deferred = this.view(tasks, routines, data, now).deferred;
-      if (body.later) data.deferred[body.question] = now + 3600000;
-      else delete data.deferred[body.question];
+      const {deferred, wake} = this.view(tasks, routines, data, now);
+      data.deferred = deferred;
+      data.wake = wake;
+      delete wake[body.question];
+      if (body.later) {
+        const until = body.until === undefined ? now + 3600000 : body.until;
+        if (!Number.isSafeInteger(until) || until <= now || until > 8640000000000000 ||
+            (body.condition && body.condition !== 'delivery')) conflict('請選擇未來的提醒時間或有效條件。');
+        deferred[body.question] = until;
+        if (body.condition === 'delivery')
+          wake[body.question] = tasks.filter(own).flatMap(item => item.attempts.filter(published).map(versionOf));
+      } else delete deferred[body.question];
     } else if (body.action === 'dismiss') {
       const notice = this.view(tasks, routines, data, now).notices.find(n => n.id === body.notice);
       if (!notice) return;
@@ -102,6 +157,9 @@ export class OwnerLibrary {
       const valid = n => Number.isInteger(n) && n >= 0 && n < size;
       if (body.action === 'pin' && typeof body.pinned === 'boolean') mark.pinned = body.pinned;
       else if (body.action === 'hide' && typeof body.hidden === 'boolean') mark.hidden = body.hidden;
+      else if (body.action === 'later' && (body.until === null ||
+        (Number.isSafeInteger(body.until) && body.until > now && body.until <= 8640000000000000))) mark.laterUntil = body.until;
+      else if (body.action === 'complete' && typeof body.completed === 'boolean') mark.completed = body.completed;
       else if (body.action === 'read' && valid(body.position)) {
         mark.readAt = now;
         mark.position = body.position;
@@ -113,7 +171,12 @@ export class OwnerLibrary {
         if (!Array.isArray(body.lines) || !body.lines.length || !body.lines.every(valid))
           conflict('請勾選要採用的段落。');
         const lines = [...new Set(body.lines)].sort((x,y) => x-y);
-        data.adopted[task.taskId] = { id, lines, key: key(before, id, lines) };
+        const earlier=data.adopted[task.taskId];
+        if (earlier) {
+          data.approvals ??= {};
+          (data.approvals[task.taskId] ??= []).push({id:earlier.id,lines:earlier.lines,at:earlier.at ?? null});
+        }
+        data.adopted[task.taskId] = { id, lines, at:now, key: key(before, id, lines) };
         mark.readAt = now;
       } else conflict('請確認操作與閱讀位置。');
     }

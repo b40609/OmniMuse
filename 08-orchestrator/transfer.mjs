@@ -71,8 +71,19 @@ function restore(data) {
     const steps=array(record(p).steps).map(s=>record(s).done ? {title:text(s.title,120),done:stamp(s.done),
       ref:s.ref ? ids.get(s.ref)||'missing' : null,decision:text(s.decision,400)} : {title:text(s.title,120)});
     if (!steps.length || steps.length>20) refuse('無效的里程碑。');
+    const replaced = new Set();
+    const notes = array(p.notes).map((n,i)=>{
+      const note={at:stamp(record(n).at),value:text(n.value,400)};
+      if (n.supersedes !== undefined) {
+        const old=n.supersedes;
+        if (!Number.isInteger(old) || old<0 || old>=i || replaced.has(old)) refuse('決策取代關係無效。');
+        replaced.add(old);
+        note.supersedes=old;
+      }
+      return note;
+    });
     return {id:randomUUID(),project:text(p.project,80),title:text(p.title,100),sleeping:true,steps,
-      notes:array(p.notes).map(n=>({at:stamp(record(n).at),value:text(n.value,400)}))};
+      notes};
   });
   return desk;
 }

@@ -233,3 +233,35 @@ test('P4 a running source cannot be imported for execution, cancellation never e
   assert.equal(paused.transferLocked,false);
   assert.equal(paused.enabled,false);
 });
+
+test('D15.07 已決事項按專案明示附加，取代、休眠、全新模式或換綁後不重播',()=>{
+  const {ctx,pair,view,change,ledger}=fixture();
+  const who=pair();
+  change('plan',{title:'計費',project:'甲',steps:'比價'});
+  const id=view().plans[0].id;
+  change('decision',{id,value:'用年費'});
+  const preview=(project='甲')=>resolveRequest(ctx(),{...who,project,includeDecisions:true});
+  assert.deepEqual(resolveRequest(ctx(),{...who,project:'甲'}).preview,[]);
+  assert.throws(()=>preview('乙'));
+  const body={workspace:preview(),requestedTarget:'omi',expectedBindingId:who.bindingId,project:'甲',
+    allowSharing:false,kind:'background',requireContact:true};
+  assert.throws(()=>pinRequest(ctx(),{...body,allowSharing:true}));
+  const workspace=pinRequest(ctx(),body);
+  const {task,attempt}=ledger.submitTask({...body,title:'比價',prompt:'計算'},{workspace});
+  const delivered=()=>attachment(ctx(),task,attempt);
+  assert.match(delivered(),/用年費/);
+  change('decision',{id,value:'改月費',supersedes:0});
+  assert.equal(delivered(),'');
+  assert.throws(()=>pinRequest(ctx(),body));
+  assert.throws(()=>change('decision',{id,value:'錯誤取代',supersedes:0}));
+  assert.deepEqual(preview().preview.map(n=>n.value),['改月費']);
+  assert.equal(view().plans[0].notes.length,2);
+  change('sleep',{id});
+  assert.throws(()=>preview());
+  change('sleep',{id});
+  change('mode',{mode:'fresh'});
+  assert.throws(()=>preview());
+  change('mode',{mode:'normal'});
+  pair();
+  assert.throws(()=>preview());
+});

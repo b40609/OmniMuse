@@ -1,11 +1,92 @@
 // Owner workspace client application (strict SHA-256 CSP: zero inline handlers, zero native <select>)
 import { portableFile } from './desk-ui.mjs';
 
+// All rows must be selected from the operator's authorized projection before matching.
+export function searchOwnerRows(rows, query, filters, now = new Date()) {
+  const norm = value => String(value ?? '').normalize('NFKC').replace(/臺/g,'台').toLowerCase().trim();
+  const day = (days, month = now.getMonth(), year = now.getFullYear()) => +new Date(year,month,days);
+  const n = now.getDate();
+  const monday = n - (now.getDay() + 6) % 7;
+  const dates = {今天:[day(n),day(n+1)],昨天:[day(n-1),day(n)],前天:[day(n-2),day(n-1)],
+    上週:[day(monday-7),day(monday)],本週:[day(monday),day(monday+7)],
+    上個月:[day(1,now.getMonth()-1),day(1)],今年:[day(1,0),day(1,0,now.getFullYear()+1)],
+    去年:[day(1,0,now.getFullYear()-1),day(1,0)],近七天:[day(n-6),day(n+1)]};
+  const tags = [];
+  let needle = norm(query).replace(/上星期/g,'上週').replace(/上禮拜/g,'上週');
+  function take(pattern, condition) {
+    needle = needle.replace(pattern, token => {
+      tags.push({token, accept:condition(token)});
+      return ' ';
+    });
+  }
+  take(/今天|昨天|前天|上週|本週|上個月|今年|去年|近七天/g, token => row => {
+    const stamp = +new Date(row.time);
+    return stamp >= dates[token][0] && stamp < dates[token][1];
+  });
+  take(/還沒處理完的事情|未完成|待處理/g, () => row => row.kind === 'tasks' && row.active);
+  take(/試算表|表格|簡報|成果|任務|排程|知識庫/g, token => row => {
+    const kind = {成果:'artifacts',任務:'tasks',排程:'routines',知識庫:'references'}[token];
+    return kind ? row.kind === kind : row.kind === 'artifacts' && (token === '簡報'
+      ? /簡報|\.pptx?/i : /試算表|表格|比較表|\.xlsx?|\.csv|\t/i).test(row.content);
+  });
+  const terms = needle.replace(/^(?:幫我)?(?:找出|搜尋|找|繼續)(?:一下)?/,'')
+    .replace(/上次整理的|那一份|那份|做過的|昨天的/g,' ').replace(/^\s*的|的\s*$/g,'').trim().split(/\s+/).filter(Boolean);
+  const matches = [];
+  for (const row of rows) {
+    if (filters.type !== 'all' && filters.type !== row.kind ||
+        filters.recent7d && !(+new Date(row.time) >= +now - 7*86400000) ||
+        filters.worker && filters.worker !== 'all' && row.worker !== filters.worker ||
+        filters.project && row.project !== filters.project || tags.some(tag => !tag.accept(row))) continue;
+    const fields = Object.entries(row.fields);
+    const hits = terms.map(term => fields.find(([,value]) => norm(value).includes(term)));
+    if (hits.includes(undefined)) continue;
+    const line = String(hits[0]?.[1] ?? row.content ?? '').split(/\r?\n/).find(s => !terms.length || norm(s).includes(terms[0]));
+    matches.push({...row,where:[...new Set(hits.map(hit => hit[0]))].join('、'),snippet:(line || '').slice(0,100)});
+  }
+  return {matches,tags:tags.map(t=>t.token)};
+}
+
+// In-app badge only. The inbox always keeps each original event and its version link.
+export function noticeBadge(notices, preferences, now=new Date()) {
+  const {start,end,urgent,density={},limit=5}=preferences || {};
+  const time=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
+  const quiet=!!(start && end && (start>end ? time>=start || time<end : time>=start && time<end));
+  const keys=new Set();
+  for (const n of notices) {
+    if (quiet && !(urgent && n.level===0)) continue;
+    const mode=density[n.bindingId] || 'normal';
+    if (n.level===3 && mode!=='all' || n.level===2 && mode==='decisions') continue;
+    keys.add(n.taskId || n.routineId || n.id);
+  }
+  return keys.size>limit ? limit+'+' : String(keys.size || '');
+}
+
+// Suggest local actions only. Opening a draft never authorizes a write or a dispatch.
+export function suggestedAction(text) {
+  const value=text.trim();
+  if (/^(?:請)?(?:幫我)?(?:找出|搜尋|查找)/.test(value))
+    return {kind:'find',label:'先查工作區',value:value.replace(/^(?:請)?(?:幫我)?(?:找出|搜尋|查找)/,'')};
+  if (/^(?:請)?(?:幫我)?(?:繼續修改|修改上次|接著修改)/.test(value))
+    return {kind:'edit',label:'先找要修改的版本',value:value.replace(/^(?:請)?(?:幫我)?(?:繼續修改|修改上次|接著修改)(?:上次)?的?/,'')};
+  if (/^(?:今天|明天|後天|今晚|請|幫我|早上|下午|晚上|[0-9])*.{0,12}提醒我/.test(value))
+    return {kind:'reminder',label:'填入提醒草稿',value};
+  if (/^(?:請|幫我)*(?:每天|平日|每週|每星期)/.test(value))
+    return {kind:'routine',label:'預覽例行工作',value};
+  if (/^(?:以後|下次|幫我記住|請記住)/.test(value) && value.length<=200 &&
+      !/刪除|付款|匯款|授權|分享|發送|寄給|傳給|交易|下單|公開|密碼|金鑰/.test(value))
+    return {kind:'rule',label:'核對偏好與適用範圍',value,
+      field:/中文|英文|語言|繁中/.test(value)?'語言':/查證|核對|來源/.test(value)?'核對方式':'格式'};
+  return null;
+}
+
 export function buildUiClientScript(labelsJson) {
   return `(function() {
   'use strict';
   const LABELS = ${labelsJson};
   ${portableFile.toString()}
+  ${searchOwnerRows.toString()}
+  ${noticeBadge.toString()}
+  ${suggestedAction.toString()}
 
   const ICONS = {
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>',
@@ -42,12 +123,28 @@ export function buildUiClientScript(labelsJson) {
 
   function profileDetails(id) {
     const p = profileFor(id);
-    if (!p) return '<p class="muted">顯示工作區名稱，尚未取得原生身分與形象資料。</p>';
+    const b = activeBinding(id);
+    const attempts = b ? ownRootTasks().flatMap(t => t.attempts).filter(a => a.bindingId === b.bindingId) : [];
+    const checks = [['身分驗證', !!b?.identityKey],['背景回應', !!b?.backgroundReplyVerified],
+      ['實際接單',attempts.some(a => a.externalRef?.claimedAt)],['原生個人資料',!!p?.syncedAt],
+      ['原對話接續',false],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
+    const status = '<details class="inline-details"><summary>接入驗收 · ' + checks.filter(c=>c[1]).length + ' / 6</summary>' +
+      checks.map(([label,ok])=>'<p>' + label + '　' + (ok?'已取得紀錄':'待驗證') + '</p>').join('') + '</details>';
+    const alias = b?.identityKey && isReadyBinding(b) ? '<details class="inline-details"><summary>工作區暱稱</summary>' +
+      '<label>留白即跟隨原名，原生名稱不變<input class="text-input alias-input" maxlength="80" value="' + esc(p?.alias) + '"></label>' +
+      '<button class="btn-secondary" data-act="save-alias" data-worker="' + esc(id) + '" data-binding="' + esc(b.bindingId) +
+      '" data-previous="' + esc(p?.alias) + '">儲存暱稱</button></details>' : '';
+    const sync = b?.identityKey && isReadyBinding(b) ? '<button class="btn-ghost" data-act="profile-sync" data-id="' +
+      esc(id) + '" data-bid="' + esc(b.bindingId) + '" data-previous="' + esc(p?.syncedAt) +
+      '" data-enabled="' + (b.profileDisabled?'1':'0') + '">' +
+      (b.profileDisabled?'允許下次同步原生資料':'移除此連線的同步資料並停止同步') + '</button>' : '';
+    if (!p?.syncedAt) return status + alias + '<p class="muted">' +
+      (b?.profileDisabled?'已停止同步此連線的原生個人資料。':'尚未取得原生個人資料。') + '</p>' + sync;
     const fields = [['名稱',p.name],['形象',p.appearance],['簡介',p.description],
       ['語言',p.language],['語氣',p.tone],['個性',p.personality],['自我介紹',p.introduction]];
-    return '<details class="inline-details"><summary>原生資料 · ' + fmtTime(p.syncedAt) + '</summary>' +
+    return status + alias + '<details class="inline-details"><summary>原生資料 · ' + fmtTime(p.syncedAt) + '</summary>' +
       fields.map(([label,value]) => '<p>' + label + '　' + esc(value || '未取得') + '</p>').join('') +
-      '<p>頭像　' + (p.avatar ? '來源提供' : '未取得') + '</p></details>';
+      '<p>頭像　' + (p.avatar ? '來源提供' : '未取得') + '</p>' + sync + '</details>';
   }
 
   function esc(v) {
@@ -128,14 +225,22 @@ export function buildUiClientScript(labelsJson) {
     selectedTaskId: null,
     selectedRoomId: null,
     selectedAttemptId: null,
+    openedResults: [],
+    compareMode: 'lines', artifactFilter:'all', focusReading:false,
     artifactSubView: 'read', // read | diff | share
     selectedSegments: {}, // attemptId -> Set<number>
     revisionDrafts: {}, // attemptId -> string
     stopConfirmDrafts: {}, // taskId -> { confirmed: false, uncertain: true, shareable: false }
+    roomDrafts: new Map(),
     roomDraft: { project: '', topic: '', host: '', speakers: [], guests: [], budget: 5, version: null, lines: [], confirmShare: false },
     roomNoteDraft: '',
     roomDecisionDrafts: {}, // responseId -> { decision, reason }
     routineDraft: { name: '', prompt: '', target: '', time: '09:00', timeZone: 'Asia/Taipei' },
+    reminderDraft: {label:'',due:''},
+    preferences: (function(){
+      try {return JSON.parse(localStorage.getItem('omnimuse-appearance')) || {};} catch {return {};}
+    })(),
+    syncedDrafts:null, planNotes: {}, runRequests: {}, supplements: {}, roomNotes: {},
     deskForm: {
       mode: 'normal',
       ruleWorker: '', ruleScope: 'personal', ruleProject: '', ruleField: '格式', ruleValue: '', ruleDays: 30,
@@ -145,6 +250,9 @@ export function buildUiClientScript(labelsJson) {
   };
 
   function applyTheme() {
+    document.documentElement.dataset.columns = state.preferences.columns || 'balanced';
+    document.documentElement.dataset.accent = state.preferences.accent || 'gold';
+    document.documentElement.dataset.surface = state.preferences.surface || 'plain';
     document.documentElement.setAttribute('data-theme', state.theme === 'light' ? 'light' : 'dark');
   }
 
@@ -162,6 +270,9 @@ export function buildUiClientScript(labelsJson) {
 
   async function api(path, opts) {
     const init = Object.assign({ headers: {} }, opts || {});
+    if (init.body && (path === '/desk' || path === '/transfer') && init.body.action !== 'preview') {
+      init.body = { ...init.body, revision: state.renderedDeskRevision };
+    }
     if (init.body && typeof init.body !== 'string') {
       init.headers['content-type'] = 'application/json';
       init.body = JSON.stringify(init.body);
@@ -207,6 +318,7 @@ export function buildUiClientScript(labelsJson) {
     if (!id) return '未指定';
     const w = state.summary?.workers?.[id];
     const profile = profileFor(id);
+    if (profile?.alias) return profile.alias;
     if (profile?.name) return profile.name;
     if (w?.label) return w.label;
     return id === primaryId() ? '主助理' : id;
@@ -230,9 +342,20 @@ export function buildUiClientScript(labelsJson) {
     const deferred = state.library?.deferred || {};
     return qs.map(q => {
       const qKey = JSON.stringify([q.taskId, q.attemptId, q.requestId]);
-      return { ...q, qKey, deferredUntil: deferred[qKey] || null };
+      return { ...q, qKey, deferredUntil: deferred[qKey] || null, wake: !!state.library?.wake?.[qKey] };
     });
   }
+  function selectRoomDraft(version=null,lines=[],project='') {
+    const previous=state.roomDraft;
+    const key=JSON.stringify([version,lines]);
+    const priorKey=JSON.stringify([previous.version,previous.lines]);
+    state.roomDrafts.set(priorKey,previous);
+    state.roomDraft = state.roomDrafts.get(key) || {
+      version,lines,project,topic:version?'請審閱以下選定段落。':'',host:primaryId(),speakers:[],guests:[],budget:5
+    };
+    state.roomDraft.confirmShare=false;
+  }
+
   function roomRecipients() {
     const rd = state.roomDraft;
     return JSON.stringify([[rd.host, ...rd.speakers].map(id => activeBinding(id)?.bindingId),
@@ -256,10 +379,7 @@ export function buildUiClientScript(labelsJson) {
 
   function resolveComposerTarget() {
     const pid = primaryId();
-    if (!state.composer.target) {
-      state.composer.target = 'to:' + pid;
-    }
-    const t = state.composer.target;
+    const t = state.composer.target || 'to:' + pid;
     if (t === 'team:smart' || t === 'team:project') {
       const pb = activeBinding(pid);
       return {
@@ -293,11 +413,13 @@ export function buildUiClientScript(labelsJson) {
 
   function currentDraftKey() {
     const info = resolveComposerTarget();
-    return JSON.stringify([info.key, info.bindingId || 'none', state.composer.verb]);
+    const context = state.composer.verb === 'dispatch' && state.derivedDraft?.target === info.key &&
+      state.derivedDraft.binding === info.bindingId ? state.derivedDraft.key : '';
+    return JSON.stringify([info.key, info.bindingId || 'none', state.composer.verb,context]);
   }
 
   function previewKeyFor(draft) {
-    return JSON.stringify([currentDraftKey(), draft.project, draft.onceField, draft.once]);
+    return JSON.stringify([currentDraftKey(), draft.project, draft.onceField, draft.once, !!draft.includeDecisions]);
   }
 
   function getDraft(key) {
@@ -311,6 +433,21 @@ export function buildUiClientScript(labelsJson) {
     return state.composer.drafts[k];
   }
 
+  function draftShelf(target,draft) {
+    if (target.mode!=='direct' || target.isLent || !target.bindingId || draft.sourceVersion || state.derivedDraft) return '';
+    const snapshots = state.syncedDrafts?.key===JSON.stringify([currentDraftKey(),draft.project.trim()]) ?
+      state.syncedDrafts.items : [];
+    return '<details class="inline-details" id="draft-shelf"><summary>跨裝置草稿</summary>' +
+      '<p>只在主機保存交辦文字、指定助理、分享限制與專案，7 天內可取回。每次另存，不含附加資料，不會送出。</p>' +
+      '<button class="btn-secondary" data-act="save-draft">另存到本人工作區</button>' +
+      '<button class="btn-ghost" data-act="list-drafts">讀取同助理和專案的草稿</button>' +
+      '<div id="draft-list">' + snapshots.map(d=>'<div class="decision-facts"><strong>' + fmtTime(d.at) +
+        (d.privateOnly?' · 禁止轉交':' · 依原分享設定') + '</strong><p class="reading">' + esc(d.text) + '</p>' +
+        '<button class="btn-secondary" data-act="load-draft" data-id="' + esc(d.id) + '">填入空白草稿</button>' +
+        '<button class="btn-ghost" data-act="remove-draft" data-id="' + esc(d.id) + '">移除這份</button></div>').join('') +
+      '</div></details>';
+  }
+
   function detectReboundDrafts() {
     for (const w of ownWorkers()) {
       const b = activeBinding(w.id);
@@ -319,7 +456,9 @@ export function buildUiClientScript(labelsJson) {
       for (const [k, d] of Object.entries(state.composer.drafts)) {
         if (!d.text || !d.text.trim()) continue;
         try {
-          const [tk, bid] = JSON.parse(k);
+          const [tk, bid, verb] = JSON.parse(k);
+          if (verb==='dispatch' && tk===targetKey && bid===curBid && !isLiveBinding(b))
+            d.needsConfirmation=true;
           if (tk === targetKey && bid !== curBid && bid !== 'none') {
             state.composer.priorDrafts[w.id] = { bindingId: bid, text: d.text };
           }
@@ -328,7 +467,10 @@ export function buildUiClientScript(labelsJson) {
     }
   }
 
+  let lastRefresh=0;
+  let lastApplied=0;
   async function refreshAll(silent) {
+    const seq=++lastRefresh;
     try {
       const [status, tasksRes, routinesRes, membersRes, eventsRes] = await Promise.all([
         api('/status'),
@@ -337,19 +479,36 @@ export function buildUiClientScript(labelsJson) {
         api('/members'),
         api('/events?limit=40')
       ]);
+      if (seq<lastApplied) return;
+      lastApplied=seq;
+      const priorQuestions = pendingQuestions().map(q => q.qKey);
       const priorKey = state.summary ? currentDraftKey() : null;
       const priorLive = state.summary && isLiveBinding(resolveComposerTarget().binding);
+      const oldPrimary=primaryId();
+      const oldBinding=activeBinding(oldPrimary)?.bindingId;
       const priorRecipients = state.sheet === 'new-room' ? roomRecipients() : '';
       state.summary = status;
+      if (oldPrimary!==primaryId() || oldBinding!==activeBinding(primaryId())?.bindingId) {
+        state.teamInstruction='';
+        if (oldPrimary!==primaryId() && !state.composer.target && state.composer.drafts[priorKey]?.text)
+          state.composer.target='to:'+oldPrimary;
+        silent=false;
+      }
       state.tasks = tasksRes.tasks || [];
       state.library = tasksRes.library || state.library;
       state.routines = routinesRes.routines || [];
       state.membersData = membersRes;
+      if (priorQuestions.some(key => state.replyDrafts[key] && !pendingQuestions().some(q => q.qKey === key))) silent = false;
       if (state.sheet === 'pair-wizard' || state.sheet === 'new-room' && state.roomDraft.version &&
           !allDeliveries().some(d => d.meta?.id === state.roomDraft.version && d.isCurrent)) silent = false;
       if (state.sheet === 'new-room' && priorRecipients !== roomRecipients()) {
         state.roomDraft.confirmShare = false;
         silent = false;
+      }
+      if (state.syncedDrafts && (priorKey!==currentDraftKey() || ['project','fresh'].includes(status.desk?.mode) &&
+          (status.desk.mode==='fresh' || !getDraft().project.trim()))) {
+        state.syncedDrafts=null;
+        silent=false;
       }
       if (priorKey && priorKey !== currentDraftKey()) {
         state.composer.deskPreview = null;
@@ -359,7 +518,7 @@ export function buildUiClientScript(labelsJson) {
       state.loading = false;
       state.error = '';
 
-      if (status.desk?.mode) state.deskForm.mode = status.desk.mode;
+      if (status.desk?.mode && state.sheet !== 'desk') state.deskForm.mode = status.desk.mode;
       detectReboundDrafts();
 
       // Restore unfinished pairing from sessionStorage (only bindingId, never secret instruction)
@@ -400,6 +559,8 @@ export function buildUiClientScript(labelsJson) {
         if (!typing && !state.sheet && !document.querySelector('details[open]')) render();
       }
     } catch (err) {
+      if (seq<lastApplied) return;
+      lastApplied=seq;
       state.loading = false;
       state.error = err.message || '無法連線工作區主機';
       render();
@@ -503,6 +664,8 @@ export function buildUiClientScript(labelsJson) {
           portrait(pid, true) +
           '<div><h1>主助理已連線：' + esc(workerLabel(pid)) + '</h1><p class="muted">配對第 ' + esc(b?.generation || 1) + ' 代 · 已確認背景回應，接單另驗</p>' + profileDetails(pid) + '</div>' +
         '</div>' +
+        (profileFor(pid)?.introduction ? '<blockquote class="reading native-intro">' +
+          esc(profileFor(pid).introduction) + '</blockquote>' : '') +
         '<div class="capability-grid">' +
           '<div class="cap-cell"><span class="status-tag ok">已驗證可用</span><h3 class="mt-sm">1. 配對與背景回應</h3><p class="muted">接單、追問與成果以每次工作回執為準。</p></div>' +
           '<div class="cap-cell"><span class="status-tag">按需範圍</span><h3 class="mt-sm">2. 資料同步邊界</h3><p class="muted">未匯入過往歷史與附件，僅傳送你確認的任務內容。</p></div>' +
@@ -527,41 +690,45 @@ export function buildUiClientScript(labelsJson) {
   function renderSearchPanel() {
     if (!state.searchOpen) return '';
     const q = state.searchQuery;
-    const norm = normSearch(q);
     const f = state.searchFilters;
-    const cutoff = Date.now() - 7 * 86_400_000;
-
-    const dels = allDeliveries().filter(d => {
-      if (f.type === 'tasks') return false;
-      if (f.recent7d && Date.parse(d.attempt.updatedAt) < cutoff) return false;
-      if (f.worker !== 'all' && d.attempt.worker !== f.worker) return false;
-      if (!norm) return true;
-      return normSearch(d.task.title + ' ' + d.attempt.summary + ' ' + workerLabel(d.attempt.worker) + ' ' + (d.task.project || '')).includes(norm);
-    });
-
-    const matchedTasks = ownRootTasks().filter(t => {
-      if (f.type === 'artifacts') return false;
-      if (f.recent7d && Date.parse(t.updatedAt) < cutoff) return false;
-      const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
-      if (f.worker !== 'all' && cur?.worker !== f.worker) return false;
-      if (!norm) return true;
-      return normSearch(t.title + ' ' + t.prompt + ' ' + (t.project || '') + ' ' + workerLabel(cur?.worker)).includes(norm);
-    });
-
-    const matchedRoutines = (state.routines || []).filter(r => {
-      if (f.type !== 'all') return false;
-      if (!norm) return false;
-      return normSearch(r.name + ' ' + r.prompt + ' ' + (r.project || '')).includes(norm);
-    });
-
+    const rows = [];
+    function insert(kind, item, title, worker, project, time, fields, active=false) {
+      const names = worker ? [workerLabel(worker),profileFor(worker)?.name,state.summary.workers[worker]?.label].filter(Boolean) : [];
+      const data = {標題:title, ...fields, 助理:names.join(' '),專案:project};
+      rows.push({kind,item,title,worker,project,time,fields:data,content:Object.values(data).join(' '),active});
+    }
+    for (const d of allDeliveries()) insert('artifacts',d,d.task.title,d.attempt.worker,d.task.project,d.attempt.updatedAt,
+      {交件:d.attempt.summary,修訂:d.attempt.revisionFeedback});
+    for (const t of ownRootTasks()) {
+      const a = t.attempts.find(a => a.attemptId === t.currentAttemptId);
+      insert('tasks',t,t.title,a?.worker,t.project,t.updatedAt,{委託:t.prompt,
+        修訂:t.revisions?.map(r=>r.feedback).join(' '),決定:t.answeredQuestions?.map(a=>a.answer).join(' ')},
+        !['done','cancelled','stopped'].includes(t.status));
+    }
+    for (const r of state.routines) if (r.ownerMemberId === 'owner')
+      insert('routines',r,r.name,r.requestedTarget,r.project,r.updatedAt,{指示:r.prompt});
+    for (const ref of state.summary.desk?.references || []) if (!ref.issue)
+      insert('references',ref,ref.title,ref.workerId,ref.project,ref.created,{正式參考:ref.value});
+    for (const plan of state.summary.desk?.plans || [])
+      insert('projects',plan,plan.title,null,plan.project,null,{里程碑:plan.steps.map(s=>s.title).join(' '),決定:plan.notes.map(n=>n.value).join(' ')});
+    for (const w of ownWorkers()) insert('workers',w,workerLabel(w.id),w.id,'',profileFor(w.id)?.syncedAt,{專長:w.specialty});
+    const {matches,tags} = searchOwnerRows(rows,q,f);
+    const hits = new Map(matches.map(m=>[m.item,m]));
+    const byKind = kind => matches.filter(m=>m.kind===kind).map(m=>m.item);
+    const dels = byKind('artifacts'), matchedTasks = byKind('tasks'), matchedRoutines = byKind('routines');
+    const extra = matches.filter(m=>['references','projects','workers'].includes(m.kind));
+    const projects = [...new Set(rows.map(r=>r.project).filter(Boolean))];
+    const condition = (field,value,label,selected) => '<button class="pill-btn" data-act="search-condition" data-field="' + field +
+      '" data-val="' + esc(value) + '" aria-pressed="' + selected + '">' + esc(label) + (selected ? ' ×' : '') + '</button>';
     let resultsHtml = '';
-    if (!dels.length && !matchedTasks.length && !matchedRoutines.length) {
+    if (!matches.length) {
       resultsHtml = '<div class="decision-facts mt-md"><strong>找不到符合「' + esc(q) + '」的本機紀錄</strong><div>已保留你的輸入。可移除條件再試，或切到首頁「交辦追蹤」建立新工作（搜尋不會建單）。</div></div>';
     } else {
       resultsHtml = '<div class="flat-list mt-md">';
-      for (const d of dels.slice(0, 6)) {
+      for (const d of dels) {
         const adopted = d.meta?.adopted ? '已採用' : (d.isCurrent ? '最新版' : '先前版本');
-        const snippet = d.attempt.summary.split(/\\r?\\n/)[0].slice(0, 88);
+        const snippet = '本機交件 · ' + (hits.get(d).where || '內容') + ' · ' +
+          (hits.get(d).where === '標題' ? d.attempt.summary.slice(0,88) : hits.get(d).snippet);
         resultsHtml += '<div class="flat-row row-start">' +
           '<div class="row-main">' +
             '<strong>' + esc(d.task.title) + ' <span class="status-tag">成果 v' + d.versionNum + ' · ' + adopted + '</span></strong>' +
@@ -575,16 +742,16 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
         '</div>';
       }
-      for (const t of matchedTasks.slice(0, 5)) {
+      for (const t of matchedTasks) {
         resultsHtml += '<div class="flat-row row-wrap">' +
           '<div class="row-main">' +
             '<strong>' + esc(t.title) + ' <span class="status-tag neutral">主任務 · ' + esc(taskStatusLabel(t)) + '</span></strong>' +
-            '<small>' + esc(t.project ? '專案：' + t.project + ' · ' : '') + fmtTime(t.updatedAt) + '</small>' +
+            '<small>' + esc(t.project ? '專案：' + t.project + ' · ' : '') + fmtTime(t.updatedAt) + ' · ' + esc(hits.get(t).where || '本機紀錄') + '</small>' +
           '</div>' +
           '<button type="button" class="btn-secondary" data-act="open-task" data-task="' + esc(t.taskId) + '">開啟任務時間軸</button>' +
         '</div>';
       }
-      for (const r of matchedRoutines.slice(0, 3)) {
+      for (const r of matchedRoutines) {
         resultsHtml += '<div class="flat-row row-wrap">' +
           '<div class="row-main">' +
             '<strong>' + esc(r.name) + ' <span class="status-tag neutral">排程</span></strong>' +
@@ -592,6 +759,13 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
           '<button type="button" class="btn-secondary" data-act="go-tab" data-tab="tasks">前往排程</button>' +
         '</div>';
+      }
+      for (const m of extra) {
+        const worker = m.kind === 'workers';
+        resultsHtml += '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(m.title) +
+          '</strong><small>' + (worker?'助理':m.kind==='projects'?'長期計畫':'正式參考') + ' · ' + esc(m.project || m.where) +
+          '</small></div><button class="btn-secondary" data-act="search-open" data-kind="' + m.kind +
+          '" data-id="' + esc(m.item.id) + '">開啟</button></div>';
       }
       resultsHtml += '</div>';
     }
@@ -608,6 +782,14 @@ export function buildUiClientScript(labelsJson) {
         '<button type="button" class="pill-btn" data-act="search-filter-type" data-val="tasks" aria-pressed="' + (f.type === 'tasks') + '">只看任務</button>' +
         '<button type="button" class="pill-btn" data-act="search-filter-7d" aria-pressed="' + f.recent7d + '">' + (f.recent7d ? '時間：近 7 天 ×' : '＋近 7 天') + '</button>' +
       '</div>' +
+        '<div class="chip-row">' + tags.map(tag => condition('tag',tag,tag,true)).join('') +
+      [['routines','排程'],['workers','助理'],['references','知識庫'],['projects','計畫']].map(([key,label]) =>
+        condition('type',key,label,f.type===key)).join('') + '</div>' +
+      '<details class="inline-details"><summary>專案與助理 · ' + esc(f.project || '所有專案') + ' · ' +
+        esc(f.worker === 'all' ? '所有助理' : workerLabel(f.worker)) + '</summary><div class="chip-row">' +
+        projects.map(p=>condition('project',p,p,f.project===p)).join('') +
+        ownWorkers().map(w=>condition('worker',w.id,workerLabel(w.id),f.worker===w.id)).join('') + '</div></details>' +
+      '<p class="muted">搜尋可存取的本機資料。原生對話及未匯入附件未納入。</p>' +
       resultsHtml +
     '</section>';
   }
@@ -641,13 +823,14 @@ export function buildUiClientScript(labelsJson) {
       blockers.length ? '有工作受阻 · ' + blockers[0].reason :
       grantApprovals.length ? '有借用申請等你確認' :
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
-      '今天想做什麼？';
+      (state.preferences.greeting || '今天想做什麼？');
     const heroHtml = '<section class="welcome">' +
       portrait(pid, true) +
       '<div class="welcome-copy"><div class="muted">主助理 · ' + connection + '</div>' +
         '<h1>' + esc(pName) + '</h1></div>' +
       '<button type="button" class="btn-secondary welcome-add" data-act="open-sheet" data-sheet="add-muse">' +
         esc(LABELS.addMuse) + '</button></section>' +
+      (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '') +
       (pBind && !profile ? '<p class="muted intro">顯示工作區名稱，還沒取得原生資料。</p>' : '') +
       '<p class="welcome-line">' + esc(statusLine) + '</p>' +
       (profile?.introduction && !decisions.length ? '<p class="muted intro">' + esc(profile.introduction) + '</p>' : '') +
@@ -683,7 +866,7 @@ export function buildUiClientScript(labelsJson) {
     }
 
     const sendBlocked = state.composer.verb === 'dispatch' && (
-      state.composer.submitting || !draft.text.trim() || paused || targetOffline || targetNotReady || lendBlocked || noShareConflict
+      state.composer.submitting || draft.needsConfirmation || !draft.text.trim() || paused || targetOffline || targetNotReady || lendBlocked || noShareConflict
     );
 
     let composerAlertHtml = '';
@@ -696,6 +879,11 @@ export function buildUiClientScript(labelsJson) {
         composerAlertHtml = '<div class="alert-banner mt-md" role="alert"><div class="alert-body"><strong>' + esc(workerLabel(targetInfo.workerId)) + ' 尚未完成連線配對</strong><p>草稿已保留於本機，完成配對前不會送出、也不會無聲改派給他人。</p></div><button type="button" class="btn-secondary" data-act="go-tab" data-tab="muse">前往我的 Muse 配對</button></div>';
       } else if (targetOffline) {
         composerAlertHtml = '<div class="alert-banner mt-md" role="alert"><div class="alert-body"><strong>指定對象「' + esc(workerLabel(targetInfo.workerId)) + '」目前沒有近期回應</strong><p>草稿已安全保留，絕不會自動改派給其他助理。可等待對方恢復，或由你明確切換對象。</p></div><button type="button" class="btn-secondary" data-act="refresh">重新檢查狀態</button></div>';
+      } else if (draft.needsConfirmation) {
+        composerAlertHtml='<div class="alert-banner mt-md" role="status"><div class="alert-body"><strong>原助理已恢復連線</strong>' +
+          '<p>已保留這份草稿與分享設定。請確認收件者，再自行送出。</p></div>' +
+          '<button type="button" class="btn-secondary" data-act="reconfirm-target" data-binding="' +
+          esc(targetInfo.bindingId) + '">重新指定 ' + esc(workerLabel(targetInfo.workerId)) + '</button></div>';
       }
     }
 
@@ -730,6 +918,7 @@ export function buildUiClientScript(labelsJson) {
       '<textarea id="main-composer-input" class="composer-textarea" aria-label="' + esc(verbMeta.cta) +
         '" maxlength="4000" placeholder="' + (state.composer.verb === 'dispatch' ? '例如，幫我比較兩份報價，列出差異…' :
           state.composer.verb === 'ask' ? '想在原對話問什麼？' : '搜尋任務、成果或排程') + '">' + esc(draft.text) + '</textarea>' +
+      '<div id="local-suggestion"></div>' +
       composerAlertHtml +
       '<div class="composer-foot">' +
         '<div class="flex-grow">' +
@@ -748,6 +937,9 @@ export function buildUiClientScript(labelsJson) {
                 '<label class="field-label">專案名稱（留空不載入專案偏好與參考）<input type="text" id="composer-project" class="text-input" maxlength="80" value="' + esc(draft.project) + '" placeholder="例如：甲案"></label>' +
                 '<label class="field-label">本次限定做法（只用這一次）<input type="text" id="composer-once" class="text-input" maxlength="200" value="' + esc(draft.once) + '" placeholder="例如：金額附台幣參考"></label>' +
               '</div>' +
+              draftShelf(targetInfo,draft) +
+              (isDirect && !draft.sourceVersion ? '<label class="inline-row-sm"><input type="checkbox" id="composer-decisions" ' +
+                (draft.includeDecisions?'checked':'') + '>附加同專案目前有效的已確認事項（排除休眠計畫與舊決定）</label>' : '') +
               (targetInfo.mode === 'project'
                 ? '<label class="field-label mt-sm">核對原文（僅供主機比對）<input type="text" id="composer-reference" class="text-input" maxlength="500" value="' + esc(draft.reference) + '" placeholder="貼上含關鍵事實的原句"></label>'
                 : '') +
@@ -756,7 +948,7 @@ export function buildUiClientScript(labelsJson) {
                 (previewData ? '<button type="button" class="btn-ghost" data-act="clear-desk-preview">取消附加</button>' : '') +
               '</div>' +
               (previewData
-                ? '<div class="alert-banner ok mt-md"><div class="alert-body"><strong>已預覽本次附加範圍（記憶模式：' + esc(previewData.mode || state.summary?.desk?.mode || 'normal') + '）</strong>' +
+                ? '<div class="alert-banner ok mt-md" id="workspace-preview"><div class="alert-body"><strong>已預覽本次附加範圍（記憶模式：' + esc(previewData.mode || state.summary?.desk?.mode || 'normal') + '）</strong>' +
                     (previewData.preview.length ? previewData.preview.map(r => '<p>' + esc(r.field) + ' · ' + esc(r.value) + '</p>').join('') : '<p>沒有附加資料</p>') +
                     '<p>僅供指定的自有助理，禁止轉交。</p>' +
                   '</div></div>'
@@ -774,6 +966,18 @@ export function buildUiClientScript(labelsJson) {
 
     // 3. Left Column: Decision Spotlight + 接著做
     let leftCol = '';
+    for (const [key, draft] of Object.entries(state.replyDrafts)) {
+      if (!draft.text || pendingQuestions().some(q => q.qKey === key)) continue;
+      const [taskId, attemptId, requestId] = JSON.parse(key);
+      const task = ownRootTasks().find(t => t.taskId === taskId);
+      if (!task) continue;
+      const decision = task.answeredQuestions?.find(a => a.attemptId === attemptId && a.requestId === requestId);
+      leftCol += '<section class="decision-facts stale-reply" role="status"><strong>' + esc(task.title) +
+        (decision ? ' · 已回覆「' + esc(decision.answer) + '」' : ' · 原問題已失效') +
+        '</strong><p>已保留這台裝置的草稿，未再送出。</p><p class="reading">' + esc(draft.text) +
+        '</p><button class="btn-ghost" data-act="copy-text" data-val="' + esc(draft.text) + '">複製草稿</button>' +
+        '<button class="btn-ghost" data-act="dismiss-draft" data-key="' + esc(key) + '">收起這份草稿</button></section>';
+    }
 
     if (decisions.length) {
       leftCol += '<h2 class="sr-only">現在需要你決定</h2>';
@@ -809,6 +1013,12 @@ export function buildUiClientScript(labelsJson) {
             '<button type="button" class="btn-secondary" data-act="defer-q" data-qkey="' + esc(q.qKey) + '" data-later="1">延後 1 小時</button>' +
             '<button type="button" class="btn-ghost" data-act="open-task" data-task="' + esc(q.taskId) + '">看任務討論</button>' +
           '</div>' +
+          '<details class="inline-details"><summary>其他提醒時間與條件</summary><div class="action-cluster">' +
+            [['tonight','今晚 20:00'],['tomorrow','明早 09:00'],['delivery','下一份新交件時，最晚明早']].map(([when,title]) =>
+              '<button class="btn-ghost" data-act="defer-q" data-later="1" data-when="' + when + '" data-qkey="' + esc(q.qKey) + '">' + title + '</button>').join('') +
+            '<label>裝置時間<input id="defer-time" class="text-input" type="datetime-local"></label>' +
+            '<button class="btn-secondary" data-act="defer-q" data-later="1" data-when="custom" data-qkey="' + esc(q.qKey) + '">指定時間</button></div>' +
+            '<small>只延後提醒，不批准或解除限制。</small></details>' +
         '</section>';
       }
     }
@@ -843,7 +1053,7 @@ export function buildUiClientScript(labelsJson) {
       leftCol += '<h2>已延後的決定</h2><div class="flat-list">' +
         deferred.map(q =>
           '<div class="flat-row row-wrap">' +
-            '<div class="row-main"><strong>' + esc(q.title) + '</strong><small>' + esc(q.question) + ' · 延至 ' + fmtTime(q.deferredUntil) + '</small></div>' +
+            '<div class="row-main"><strong>' + esc(q.title) + '</strong><small>' + esc(q.question) + (q.wake ? ' · 新交件時，最晚 ' : ' · 延至 ') + fmtTime(q.deferredUntil) + '</small></div>' +
             '<button type="button" class="btn-secondary" data-act="defer-q" data-qkey="' + esc(q.qKey) + '" data-later="0">現在回來決定</button>' +
           '</div>'
         ).join('') + '</div>';
@@ -851,8 +1061,11 @@ export function buildUiClientScript(labelsJson) {
 
     // 接著做 (Resume list: unread / pinned / last read, hide & restore)
     const allDels = allDeliveries();
-    const visibleResume = allDels.filter(d => !d.meta?.hidden && (!d.meta?.read || d.meta?.pinned || state.library?.last?.attemptId === d.attempt.attemptId));
-    const fallbackResume = visibleResume.length ? visibleResume : allDels.filter(d => !d.meta?.hidden).slice(0, 3);
+    const available = allDels.filter(d => !d.meta?.hidden && !d.meta?.completed && !d.meta?.laterUntil);
+    const last = available.find(d => d.attempt.attemptId === state.library?.last?.attemptId);
+    const fallbackResume = [...new Set([last, ...available.filter(d => !d.meta?.read),
+      ...available.filter(d => d.meta?.pinned)].filter(Boolean))];
+    if (!fallbackResume.length) fallbackResume.push(...available.slice(0,3));
     const hiddenCount = allDels.filter(d => d.meta?.hidden).length;
 
     leftCol += '<div class="section-bar"><h2>接著做</h2>' +
@@ -861,7 +1074,7 @@ export function buildUiClientScript(labelsJson) {
     if (!fallbackResume.length) {
       leftCol += '<div class="flat-row"><div class="row-main"><small>交件後就能從這裡接著讀。</small></div></div>';
     } else {
-      for (const d of fallbackResume.slice(0, 5)) {
+      for (const d of fallbackResume.filter((item, index) => index < 5 || item.meta?.pinned)) {
         const pos = (d.meta?.position || 0) + 1;
         leftCol += '<div class="flat-row row-wrap">' +
           '<div class="row-main">' +
@@ -874,6 +1087,8 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
           '<div class="action-cluster">' +
             '<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">繼續閱讀</button>' +
+            (d.meta?.id ? '<button class="btn-ghost" data-act="later-artifact" data-ver="' + esc(d.meta.id) + '">明早再看</button>' +
+              '<button class="btn-ghost" data-act="complete-artifact" data-ver="' + esc(d.meta.id) + '">標記完成</button>' : '') +
             (d.meta?.id ? '<button type="button" class="btn-ghost" data-act="hide-artifact" data-ver="' + esc(d.meta.id) + '">隱藏</button>' : '') +
           '</div>' +
         '</div>';
@@ -900,7 +1115,13 @@ export function buildUiClientScript(labelsJson) {
 
     const tracks = state.summary?.desk?.tracks || [];
     rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks">管理排程 ›</button></div><div class="flat-list">';
-    if (!state.routines.length && !tracks.length) {
+    const reminders = state.library.reminders || [];
+    for (const item of reminders) {
+      rightCol += '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(item.label) +
+        '</strong><small>工作區提醒 · ' + fmtTime(item.due) + (item.due <= Date.now() ? ' · 已到時間' : '') +
+        '</small></div><button class="btn-ghost" data-act="finish-reminder" data-id="' + esc(item.id) + '">標記完成</button></div>';
+    }
+    if (!state.routines.length && !tracks.length && !reminders.length) {
       rightCol += '<div class="flat-row"><div class="row-main"><small>尚無排程或變更追蹤。</small></div></div>';
     } else {
       for (const r of state.routines.slice(0, 4)) {
@@ -912,17 +1133,70 @@ export function buildUiClientScript(labelsJson) {
       }
       for (const tr of tracks.slice(0, 3)) {
         rightCol += '<div class="flat-row">' +
-          '<div class="row-main"><strong>變更追蹤：' + esc(tr.title || tr.refTitle || '正式參考') + '</strong><small>' + (tr.changed ? '偵測到原件或狀態變化' : '追蹤中（零背景額度消耗）') + '</small></div>' +
-          '<span class="status-tag ' + (tr.changed ? 'warm' : 'neutral') + '">' + (tr.changed ? '有變動' : '追蹤中') + '</span>' +
+          '<div class="row-main"><strong>變更追蹤：' + esc(tr.title || tr.refTitle || '正式參考') + '</strong><small>' + (tr.expired ? '已到期' : tr.paused ? '已暫停' : tr.changed ? '偵測到原件或狀態變化' : '追蹤中（零背景額度消耗）') + '</small></div>' +
+          '<span class="status-tag ' + (tr.changed ? 'warm' : 'neutral') + '">' + (tr.expired ? '到期' : tr.paused ? '暫停' : tr.changed ? '有變動' : '追蹤中') + '</span>' +
         '</div>';
       }
     }
-    rightCol += '</div>';
-
-    return heroHtml + spotlight + composerHtml + '<div class="home-columns"><div>' + leftCol + '</div><div>' + rightCol + '</div></div>';
+    rightCol += '</div><details class="inline-details"><summary>新增一次性提醒</summary>' +
+      '<p class="muted">只在工作區開啟或重新整理時提醒，不主動外發或派工。</p>' +
+      '<label>提醒內容<input class="text-input" id="rem-label" maxlength="160" value="' + esc(state.reminderDraft.label) + '"></label>' +
+      '<label>裝置時間<input class="text-input" id="rem-due" type="datetime-local" value="' + esc(state.reminderDraft.due) + '"></label>' +
+      '<button class="btn-secondary" data-act="remind">建立提醒</button></details>';
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(),now.getMonth(),now.getDate());
+    const morning = now.getHours()<12;
+    const evening = now.getHours()>=18;
+    const since = new Date(midnight);
+    if (morning) { since.setDate(since.getDate()-1); since.setHours(18); }
+    const end = new Date(midnight);
+    end.setDate(end.getDate()+(evening?2:1));
+    const recent = allDels.filter(d=>Date.parse(d.attempt.updatedAt)>=+since && Date.parse(d.attempt.updatedAt)<=+now);
+    const upcoming = [...reminders.map(r=>({at:r.due,title:r.label})),
+      ...state.routines.filter(r=>r.next).map(r=>({at:r.next.due,title:r.name}))]
+      .filter(r=>r.at<+end).sort((a,b)=>a.at-b.at);
+    const digest = state.preferences.digest && (recent.length || unreadDels.length || decisions.length || activeTasks.length || upcoming.length || blockers.length)
+      ? '<details class="inline-details"><summary>' + (morning?'晨間簡報':evening?'晚間回顧':'本日工作摘要') + ' · ' + decisions.length + ' 件待決 · ' + unreadDels.length +
+        ' 份未讀</summary><p>進行中 ' + activeTasks.length + ' 件 · 受阻 ' + blockers.length + ' 件</p>' +
+        (recent.length ? '<h3>' + (morning?'昨晚至今':'今日交件') + '</h3>' + recent.map(d=>
+          '<button class="btn-ghost" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">' +
+          esc(d.task.title) + ' · v' + d.versionNum + '</button>').join('') : '') +
+        (upcoming.length ? '<h3>' + (evening?'今天與明天':'今天與逾期提醒') + '</h3>' + upcoming.map(r=>
+          '<p>' + fmtTime(r.at) + '　' + esc(r.title) + '</p>').join('') : '') + '</details>' : '';
+    return heroHtml + spotlight + composerHtml + digest + '<div class="home-columns"><div>' + leftCol + '</div><div>' + rightCol + '</div></div>';
   }
 
   // ==================== VIEW: TASKS (TAB 2) ====================
+  function renderSupplements(task,cur) {
+    const visible = cur?.status === 'in_progress' && cur.stopState === 'none' && cur.externalRef?.claimedAt &&
+      !task.grantId && !task.team && !task.teamRoot && !task.roomId && !cur.automatic &&
+      activeBinding(cur.worker)?.bindingId === cur.bindingId;
+    const attrs = visible ? ' data-task="' + esc(task.taskId) + '" data-attempt="' + esc(cur.attemptId) +
+      '" data-binding="' + esc(cur.bindingId) + '"' : '';
+    const records = task.attempts.flatMap(a => (a.supplements || []).map(s => {
+      const live = a === cur && visible && s.status === 'pending';
+      const status = {accepted:'已採用',declined:'無法採用',withdrawn:'已撤回',pending:live?'待接收':'尚未取得回覆'}[s.status];
+      return '<div class="decision-facts"><strong>' + status + ' · ' + fmtTime(s.at) + '</strong><p class="reading">' + esc(s.text) + '</p>' +
+        (s.reason ? '<p>影響與理由　' + esc(s.reason) + ' · ' + fmtTime(s.respondedAt) + '</p>' : '') +
+        (live ? '<button class="btn-ghost" data-act="withdraw-supplement" data-id="' + esc(s.id) + '"' + attrs + '>撤回待處理要求</button>' : '') + '</div>';
+    })).join('');
+    const form = visible && !cur.supplements?.some(s=>s.status==='pending') ?
+      '<details class="inline-details"><summary>補充這一輪的要求</summary><p>只交給原執行者，保留原目標、限制及授權。等候下一次查收。</p>' +
+      '<textarea class="composer-textarea supplement-input" maxlength="1000" data-attempt="' + esc(cur.attemptId) + '">' +
+      esc(state.supplements[cur.attemptId]?.text) + '</textarea><button class="btn-secondary" data-act="send-supplement"' +
+      attrs + ' data-previous="' + esc(cur.supplements?.at(-1)?.id) + '">交給原助理</button></details>' : '';
+    return records + form;
+  }
+
+  function desktopColumns(list,detail,tabs='') {
+    const width=state.preferences.columns || 'balanced';
+    return '<div class="desktop-layout"><details class="inline-details"><summary>調整欄寬</summary>' +
+      [['narrow','加寬內容'],['balanced','標準'],['wide','加寬清單']].map(([val,label])=>
+        '<button class="pill-btn" data-act="appearance" data-field="columns" data-val="' + val +
+        '" aria-pressed="' + (val===width) + '">' + label + '</button>').join('') + '</details>' +
+      tabs + '</div><div class="split-columns">' + list + detail + '</div>';
+  }
+
   function renderTasks() {
     const phone = isPhone();
     const roots = ownRootTasks().filter(t => {
@@ -967,10 +1241,19 @@ export function buildUiClientScript(labelsJson) {
       '<div class="flat-list">' +
         (state.routines.length ? state.routines.map(r =>
           '<div class="flat-row row-wrap">' +
-            '<div class="row-main"><strong>' + esc(r.name) + '</strong><small>' + esc(r.scheduleLabel || '') + ' · ' + esc(workerLabel(r.requestedTarget)) + ' · 下次 ' + (r.next ? fmtTime(r.next) : '—') + '</small></div>' +
+            '<div class="row-main"><strong>' + esc(r.name) + '</strong><small>' + esc(r.scheduleLabel || '') + ' · ' + esc(workerLabel(r.requestedTarget)) + ' · 下次開始 ' + (r.next ? fmtTime(r.next) : '—') + '</small>' +
+            '<small>本機 · ' + esc(r.schedule?.timeZone || '固定時差') + ' · 逾 ' + (r.schedule.graceMinutes ?? 120) + ' 分鐘略過' +
+            (r.schedule.freshMinutes ? ' · 資料時效 ' + r.schedule.freshMinutes + ' 分鐘' : '') +
+            ' · 已執行 ' + r.runCount + ' 次 · 略過或失敗 ' + r.skipCount + ' 次</small>' +
+            routineHistory(r) + '</div>' +
             '<div class="action-cluster">' +
               '<button type="button" class="btn-secondary" data-act="routine-toggle" data-id="' + esc(r.routineId) + '" data-next="' + (!r.enabled ? '1' : '0') + '">' + (r.enabled ? '暫停' : '啟用') + '</button>' +
-              '<button type="button" class="btn-ghost" data-act="routine-skip" data-id="' + esc(r.routineId) + '">略過一次</button>' +
+              (r.enabled && r.next ? '<button class="btn-ghost" data-act="routine-skip" data-id="' + esc(r.routineId) +
+                '" data-slot="' + esc(r.skipSlot ? '' : r.next.key) + '" data-plan="' + esc(r.planId) + '">' + (r.skipSlot?'取消略過':'略過一次') + '</button>' +
+                '<details><summary>暫停到指定時間</summary><label>裝置時間<input class="text-input" type="datetime-local"></label>' +
+                '<button class="btn-secondary" data-act="routine-pause-until" data-id="' + esc(r.routineId) + '" data-plan="' + esc(r.planId) + '">暫停至指定時間</button>' +
+                (r.pauseUntil ? '<button class="btn-ghost" data-act="routine-pause-until" data-reset="1" data-id="' + esc(r.routineId) +
+                  '" data-plan="' + esc(r.planId) + '">取消暫停至 ' + fmtTime(r.pauseUntil) + '</button>' : '') + '</details>' : '') +
               '<button type="button" class="btn-ghost" data-act="routine-run" data-id="' + esc(r.routineId) + '">手動執行</button>' +
               '<button type="button" class="btn-danger" data-act="routine-del" data-id="' + esc(r.routineId) + '">刪除</button>' +
             '</div>' +
@@ -979,16 +1262,32 @@ export function buildUiClientScript(labelsJson) {
       '</div>' +
     '</div>';
 
+    function routineHistory(r) {
+      const runs = ownRootTasks().filter(t=>t.routineId===r.routineId);
+      const outcome = {'skipped:global-paused':'全域暫停','skipped:operator':'依設定略過',
+        'skipped:previous-still-active':'前一件尚未完成',triggered:'已建單','triggered:doorbell-sent':'已建單並通知助理'};
+      const result = outcome[r.lastOutcome] || (r.lastOutcome ? '未送達，請核對連線與授權' : '尚未執行');
+      return '<details><summary>最近結果 · ' + result + '</summary>' + runs.map(t=>{
+        const mark = state.library.versions?.[t.currentAttemptId];
+        return '<button class="btn-ghost" data-act="open-task" data-task="' + esc(t.taskId) + '">' + fmtTime(t.createdAt) +
+          ' · ' + esc(taskStatusLabel(t)) + (mark ? (mark.read?' · 已讀':' · 未讀') : '') + '</button>';
+      }).join('') + '</details>';
+    }
+
     // Detail pane: either Room or Task
     let detailPane = '';
     if (state.mobileDetail === 'room' && state.selectedRoomId) {
       const room = rooms.find(r => r.id === state.selectedRoomId);
       if (room) {
         const unresolvedIds = new Set(room.objections || []);
+        const waiting = room.responses.some(r=>!r.comment);
+        const pendingGuest = room.guests.some(id=>!room.reviews.some(r=>r.memberId===id));
+        const blocked = room.unavailable || waiting || pendingGuest || !room.responses.length || unresolvedIds.size;
         detailPane = '<div class="artifact-workspace">' +
           (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + '返回清單</button>' : '') +
           '<div class="decision-head"><span class="status-tag">專案共同討論 · ' + esc(room.project) + '</span><span class="muted">第 ' + room.round + ' / 2 輪 · 預算上限 ' + room.budget + ' 次</span></div>' +
           '<h2 class="mt-sm">' + esc(room.topic) + '</h2>' +
+          '<button class="btn-ghost" data-act="refresh">更新討論進度</button>' +
           '<div class="decision-facts">' +
             '<div><strong>主持：</strong>' + esc(workerLabel(room.host?.workerId)) + '</div>' +
             '<div><strong>發言人：</strong>' + (room.speakers?.length ? room.speakers.map(s => esc(workerLabel(s.workerId))).join('、') : '無（僅朋友審稿）') + '</div>' +
@@ -996,19 +1295,36 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
           (!room.closed && !room.result
             ? '<div class="action-cluster mb-md">' +
-                (room.speakers?.length && room.round < 2 ? '<button type="button" class="btn-secondary" data-act="room-round" data-id="' + esc(room.id) + '" data-rev="' + room.revision + '">請全員獨立發言</button>' : '') +
-                '<button type="button" class="btn-primary" data-act="room-integrate" data-id="' + esc(room.id) + '" data-rev="' + room.revision + '"' + (unresolvedIds.size ? ' disabled' : '') + '>交給主持整合</button>' +
+                (!waiting && !room.unavailable && room.round<2 && room.jobs.length+1<room.budget ?
+                  room.speakers.map(s=>'<button class="btn-ghost" data-act="room-round" data-id="' + esc(room.id) + '" data-rev="' +
+                    room.revision + '" data-speaker="' + esc(s.workerId) + '">只請 ' + esc(workerLabel(s.workerId)) + ' 發言</button>').join('') : '') +
+                (room.speakers?.length && room.round < 2 && !room.unavailable && !waiting && room.jobs.length + room.speakers.length < room.budget ? '<button type="button" class="btn-secondary" data-act="room-round" data-id="' + esc(room.id) + '" data-rev="' + room.revision + '">請全員獨立發言</button>' : '') +
+                '<button type="button" class="btn-primary" data-act="room-integrate" data-id="' + esc(room.id) + '" data-rev="' + room.revision + '"' + (blocked ? ' disabled' : '') + '>交給主持整合</button>' +
                 '<button type="button" class="btn-danger" data-act="room-close" data-id="' + esc(room.id) + '" data-rev="' + room.revision + '">結束討論</button>' +
               '</div>'
             : '') +
+          (room.result ? '<button class="btn-secondary" data-act="open-task" data-task="' + esc(room.result) + '">查看主持整合</button>' :
+            !room.closed && blocked ? '<p role="status">' + (room.unavailable ? '來源或連線已變更，請重新核對。' :
+              unresolvedIds.size ? '請先處理所有異議。' : pendingGuest ? '等待朋友回覆，或撤回尚未回覆的邀請。' :
+              waiting ? '請等待助理交件。' : '請先邀請發言。') + '</p>' : '') +
+          (room.notes || []).map(n=>'<p class="reading">主持補充 · ' + esc(n) + '</p>').join('') +
+          (!room.closed && !room.result ? '<div class="decision-facts"><label>補充給後續發言與整合的助理（不得含私人資料）' +
+            '<textarea maxlength="400" class="composer-textarea room-note" data-id="' + esc(room.id) + '">' +
+            esc(state.roomNotes[room.id]) + '</textarea></label><button class="btn-secondary" data-act="room-note" data-id="' + esc(room.id) +
+            '" data-rev="' + room.revision + '">確認加入討論</button>' + room.guests.map(id =>
+              '<button class="btn-ghost" data-act="room-revoke" data-member="' + esc(id) + '" data-id="' + esc(room.id) + '" data-rev="' +
+              room.revision + '">撤回 ' + esc(state.membersData?.members?.find(m=>m.memberId===id)?.displayName || id) + ' 的邀請</button>').join('') +
+            '</div>' : '') +
           '<h3>發言與審稿意見</h3>' +
           '<div class="flat-list">' +
             (room.responses?.length ? room.responses.map(resp => {
               const isObj = unresolvedIds.has(resp.id);
+              const decision = room.decisions.find(d=>d.id===resp.id && d.comment===resp.comment);
               const rd = state.roomDecisionDrafts[resp.id] || { reason: '' };
               return '<div class="flat-row row-col">' +
                 '<div class="decision-head"><strong>' + esc(resp.workerId ? workerLabel(resp.workerId) : ('朋友 ' + resp.memberId)) + '</strong><span class="status-tag ' + (resp.vote === 'object' ? 'warm' : resp.vote === 'agree' ? 'ok' : 'neutral') + '">' + (resp.vote === 'agree' ? '同意' : resp.vote === 'object' ? '異議' : resp.status || '等待中') + '</span></div>' +
                 '<p class="reading">' + esc(resp.comment || '尚未送回意見') + '</p>' +
+                (decision ? '<p>已' + (decision.decision==='accept'?'採納':'決定不採納') + ' · ' + esc(decision.reason) + '</p>' : '') +
                 (isObj
                   ? '<div class="mt-sm"><input type="text" class="text-input room-dec-input" data-resp="' + esc(resp.id) + '" value="' + esc(rd.reason) + '" placeholder="請寫明採納或不採納這項異議的理由…">' +
                     '<div class="action-cluster mt-sm">' +
@@ -1060,6 +1376,7 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
           '<div class="action-cluster mb-md">' +
             (doneVer.length ? '<button type="button" class="btn-primary" data-act="open-artifact" data-attempt="' + esc(doneVer[doneVer.length - 1].attemptId) + '">前往成果查看交件（' + doneVer.length + ' 版）</button>' : '') +
+            '<button class="btn-ghost" data-act="desk-track-task" data-id="' + esc(task.taskId) + '">追蹤 30 天</button>' +
             '<button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(task.prompt) + '">複製委託內容</button>' +
             (isActive && cur?.stopState === 'none' ? '<button type="button" class="btn-danger" data-act="stop-request" data-task="' + esc(task.taskId) + '" data-attempt="' + esc(cur.attemptId) + '">請求停止</button>' : '') +
           '</div>' +
@@ -1072,6 +1389,7 @@ export function buildUiClientScript(labelsJson) {
                 '<div class="action-cluster mt-sm"><button type="button" class="btn-primary" data-act="stop-confirm" data-task="' + esc(task.taskId) + '" data-attempt="' + esc(cur.attemptId) + '">記錄停止確認結果</button></div>' +
               '</div>'
             : '') +
+          renderSupplements(task,cur) +
           '<h3>原始委託與任務討論</h3>' +
           '<div class="decision-facts"><p class="reading">' + esc(task.prompt) + '</p></div>' +
           '<ul class="timeline-list">' +
@@ -1087,20 +1405,25 @@ export function buildUiClientScript(labelsJson) {
     }
 
     if (phone) return (state.mobileDetail === 'task' || state.mobileDetail === 'room') ? detailPane : listPane;
-    return '<div class="split-columns">' + listPane + detailPane + '</div>';
+    return desktopColumns(listPane,detailPane);
   }
 
   // ==================== VIEW: ARTIFACTS / RESULTS (TAB 3) ====================
   function renderArtifacts() {
     const phone = isPhone();
     const dels = allDeliveries();
-    const sel = dels.find(d => d.attempt.attemptId === state.selectedAttemptId) || dels[0] || null;
+    const visible = dels.filter(d => state.artifactFilter === 'all' ||
+      (state.artifactFilter === 'pinned' && d.meta?.pinned) || (state.artifactFilter === 'unread' && !d.meta?.read) ||
+      (state.artifactFilter === 'adopted' && d.meta?.adopted) || (state.artifactFilter === 'pending' && !d.meta?.adopted));
+    const sel = visible.find(d => d.attempt.attemptId === state.selectedAttemptId) || (!state.selectedAttemptId ? visible[0] : null);
 
     const listPane = '<div>' +
       '<div class="section-bar mt-0"><h1>成果庫</h1><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button></div>' +
       '<p class="muted my-sm">依交件時間排列。只有經你明確採用的段落才能列為正式參考。</p>' +
       '<div class="flat-list">' +
-        (dels.length ? dels.map(d => {
+        '<div class="chip-row">' + [['all','全部'],['unread','未讀'],['pinned','已釘選'],['pending','待採用'],['adopted','已採用']].map(([key,label]) =>
+          '<button class="pill-btn" data-act="artifact-filter" data-val="' + key + '" aria-pressed="' + (state.artifactFilter === key) + '">' + label + '</button>').join('') + '</div>' +
+        (visible.length ? visible.map(d => {
           const active = sel && sel.attempt.attemptId === d.attempt.attemptId;
           return '<button type="button" class="flat-row" data-act="select-artifact" data-attempt="' + esc(d.attempt.attemptId) + '" aria-current="' + active + '">' +
             '<div class="row-main">' +
@@ -1109,7 +1432,7 @@ export function buildUiClientScript(labelsJson) {
             '</div>' +
             '<span class="status-tag">' + (phone ? '開啟 ›' : active ? '檢視中' : '查看') + '</span>' +
           '</button>';
-        }).join('') : '<div class="flat-row"><div class="row-main"><small>還沒有文字交件。助理送回成果後會在這裡列出。</small></div></div>') +
+        }).join('') : '<div class="flat-row"><div class="row-main"><small>目前條件下沒有文字交件。</small></div></div>') +
       '</div>' +
     '</div>';
 
@@ -1124,8 +1447,13 @@ export function buildUiClientScript(labelsJson) {
       let subBody = '';
       if (state.artifactSubView === 'read') {
         subBody = '<div class="mb-md">' +
+          '<div class="action-cluster"><button class="btn-ghost" data-act="reading-focus">' + (state.focusReading?'結束專注':'專注閱讀') + '</button>' +
+          '<button class="btn-ghost" data-act="download-text" data-attempt="' + esc(sel.attempt.attemptId) + '">下載這版文字</button>' +
+          '<button class="btn-ghost" data-act="resume-position">回到第 ' + ((sel.meta?.position || 0)+1) + ' 段</button></div>' +
+          '<div class="search-input-bar"><input class="text-input" id="find-paragraph" type="search" aria-label="搜尋這一版" placeholder="搜尋這一版">' +
+          '<button class="btn-secondary" data-act="find-next">下一處</button></div>' +
           lines.map((ln, idx) =>
-            '<label class="diff-item">' +
+            '<label class="diff-item paragraph' + (sel.meta?.position===idx ? ' saved-position' : '') + '" data-pos="' + idx + '">' +
               '<input type="checkbox" class="seg-chk" data-attempt="' + esc(sel.attempt.attemptId) + '" data-idx="' + idx + '" ' + (segSet.has(idx) ? 'checked' : '') + '>' +
               '<div class="flex-grow-0"><span class="muted tabular">第 ' + (idx + 1) + ' 段' + (sel.meta?.adopted?.includes(idx) ? ' · 已採用' : '') + '</span><div class="reading">' + esc(ln) + '</div></div>' +
               (sel.meta?.id ? '<button type="button" class="btn-ghost" data-act="mark-read-pos" data-ver="' + esc(sel.meta.id) + '" data-pos="' + idx + '">記住位置</button>' : '') +
@@ -1133,19 +1461,25 @@ export function buildUiClientScript(labelsJson) {
           ).join('') +
         '</div>' +
         '<div class="action-cluster mb-md">' +
-          (sel.meta?.id ? '<button type="button" class="btn-primary" data-act="adopt-lines" data-attempt="' + esc(sel.attempt.attemptId) + '">採用勾選段落</button>' : '') +
+          (sel.meta?.completed ? '<button class="btn-secondary" data-act="complete-artifact" data-undo="1" data-ver="' + esc(sel.meta.id) + '">復原標記完成</button>' : '') +
+          (sel.meta?.laterUntil ? '<button class="btn-secondary" data-act="later-artifact" data-undo="1" data-ver="' + esc(sel.meta.id) + '">取消延後至 ' + fmtTime(sel.meta.laterUntil) + '</button>' : '') +
+          (sel.meta?.id ? '<button type="button" class="btn-primary" data-act="adopt-lines" data-attempt="' + esc(sel.attempt.attemptId) +
+            '" data-version="' + esc(sel.meta.id) + '" data-current="' + esc(sel.task.currentAttemptId) +
+            '" data-approval="' + esc(sel.meta.adoptionKey) + '">採用勾選段落</button>' : '') +
           (sel.meta?.id ? '<button type="button" class="btn-secondary" data-act="pin-artifact" data-ver="' + esc(sel.meta.id) + '" data-next="' + (!sel.meta.pinned ? '1' : '0') + '">' + (sel.meta.pinned ? '取消釘選' : '釘選') + '</button>' : '') +
           '<button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(sel.attempt.summary) + '">複製全文</button>' +
           '<button type="button" class="btn-ghost" data-act="open-task" data-task="' + esc(sel.task.taskId) + '">回到任務討論</button>' +
         '</div>' +
         '<div class="decision-facts">' +
           '<strong>針對此版本（v' + sel.versionNum + '）要求修訂（保留原件並產生新版）</strong>' +
+          '<p class="muted">' + (sel.isCurrent ? '可勾選要修改的段落，未勾選則針對整份。' : '原件已有後續工作。請核對新版後重新定位，草稿保留在此。') + '</p>' +
           '<div class="search-input-bar mt-sm">' +
             '<input type="text" class="text-input rev-input flex-grow-sm" data-attempt="' + esc(sel.attempt.attemptId) + '" value="' + esc(revDraft) + '" placeholder="例如：加台幣參考換算，保留原幣…">' +
-            '<button type="button" class="btn-primary" data-act="submit-revise" data-attempt="' + esc(sel.attempt.attemptId) + '">送出修訂要求</button>' +
+            '<button type="button" class="btn-primary" data-act="submit-revise" ' + (sel.isCurrent ? '' : 'disabled') + ' data-version="' + esc(sel.meta?.id) + '" data-attempt="' + esc(sel.attempt.attemptId) + '">送出修訂要求</button>' +
           '</div>' +
           '<div class="action-cluster mt-md">' +
             '<span class="muted">接續方式：</span>' +
+            '<button class="btn-secondary" data-act="artifact-new" data-attempt="' + esc(sel.attempt.attemptId) + '">另開空白工作</button>' +
             '<button type="button" class="btn-secondary" data-act="artifact-branch" data-attempt="' + esc(sel.attempt.attemptId) + '">另開新工作（引用此版）</button>' +
             '<button type="button" class="btn-secondary" data-act="artifact-copy" data-attempt="' + esc(sel.attempt.attemptId) + '">複製設定（不帶原文）</button>' +
           '</div>' +
@@ -1158,12 +1492,23 @@ export function buildUiClientScript(labelsJson) {
           const prev = sameTaskVersions[index > 0 ? index - 1 : 1];
           const prevLines = prev.attempt.summary.split(/\\r?\\n/);
           const maxL = Math.max(prevLines.length, lines.length);
-          subBody = '<p class="muted mb-sm">對照 v' + (prev.versionNum) + ' 與 v' + sel.versionNum + '（依換行逐段比對，原件保留不覆蓋）：</p>';
+          subBody = '<div class="chip-row">' + [['summary','重點變更'],['lines','逐段比較'],['side','並排預覽']].map(([key,label]) =>
+            '<button class="pill-btn" data-act="diff-mode" data-val="' + key + '" aria-pressed="' + (state.compareMode === key) + '">' + label + '</button>').join('') +
+            '</div><p class="muted mb-sm">對照 v' + (prev.versionNum) + ' 與 v' + sel.versionNum + '（依換行逐段比對，原件保留不覆蓋）：</p>';
           for (let i = 0; i < maxL; i++) {
             const a = prevLines[i] ?? '';
             const b = lines[i] ?? '';
             const same = a === b;
+            if (state.compareMode === 'summary' && same) continue;
+            const tags = !same ? [['數字或日期',/[0-9]/],['金額或單位',/USD|TWD|JPY|NT[$]|元|月|年|幣|日圓/i],
+              ['來源',/來源|https?:/],['限制',/限制|僅|未|不可|缺漏/]].filter(([,p])=>p.test(a+b)).map(([label])=>label) : [];
+            if (state.compareMode === 'side') {
+              subBody += '<div class="diff-pair"><div class="reading"><small>v' + prev.versionNum + ' · 第 ' + (i+1) + ' 段</small><br>' +
+                esc(a) + '</div><div class="reading"><small>v' + sel.versionNum + ' · ' + tags.join('、') + '</small><br>' + esc(b) + '</div></div>';
+              continue;
+            }
             subBody += '<div class="diff-item row-col-start">' +
+              (tags.length ? '<span class="status-tag warm">請核對 ' + tags.join('、') + '</span>' : '') +
               '<span class="muted tabular">第 ' + (i + 1) + ' 段 ' + (same ? '· 無變動' : '· 有修訂') + '</span>' +
               (same ? '<div class="reading">' + esc(b) + '</div>'
                 : (a ? '<div class="diff-del">' + esc(a) + '</div>' : '') + (b ? '<div class="diff-add">' + esc(b) + '</div>' : '')) +
@@ -1198,6 +1543,19 @@ export function buildUiClientScript(labelsJson) {
           '<span class="muted">' + esc(workerLabel(sel.attempt.worker)) + ' · ' + fmtTime(sel.attempt.updatedAt) + '</span>' +
         '</div>' +
         '<h2 class="mt-sm">' + esc(sel.task.title) + '</h2>' +
+        '<p class="muted">任務討論 · 原對話未連接，可複製全文回原對話。</p>' +
+        '<details class="inline-details"><summary>交件與驗收紀錄 · ' + (sel.meta?.adopted ?
+          (sel.meta.adopted.length===lines.length?'整份已定案':'部分採用') : '待驗收') + '</summary>' +
+        '<p>執行助理 · ' + esc(workerLabel(sel.attempt.worker)) + '　版本 v' + sel.versionNum + '</p>' +
+        '<p>原件核對 · ' + ({confirmed:'指定引文已核對',mismatch:'引文或條件不符',unavailable:'來源無法核對'}[sel.attempt.sourceCheck] ||
+          '沒有可驗證的原件紀錄') + '</p>' +
+        (sel.attempt.evidence?.source ? '<p class="reading">來源 · ' + esc(sel.attempt.evidence.source) +
+          '　引文 · ' + esc(sel.attempt.evidence.quote) + '</p>' : '') +
+        (sel.isCurrent && sel.task.team?.requirements || []).map(item=>'<p>' +
+          (item.met?'文字比對符合':'請核對缺漏') + ' · ' + esc(item.text) + '</p>').join('') +
+        (sel.meta?.previousApprovals || []).map(entry=>'<p>先前採用 · ' + fmtTime(entry.at) +
+          ' · 第 ' + entry.lines.map(i=>i+1).join('、') + ' 段，已由後續決定取代</p>').join('') +
+        '<p>採用只適用於勾選段落，不自動核准下一版或更新正式參考。</p></details>' +
         '<div class="verb-pills my-md">' +
           '<button type="button" class="pill-btn" data-act="artifact-sub" data-val="read" aria-pressed="' + (state.artifactSubView === 'read') + '">閱讀與選段採用</button>' +
           '<button type="button" class="pill-btn" data-act="artifact-sub" data-val="diff" aria-pressed="' + (state.artifactSubView === 'diff') + '">版本差異（' + sameTaskVersions.length + '）</button>' +
@@ -1207,8 +1565,14 @@ export function buildUiClientScript(labelsJson) {
       '</div>';
     }
 
+    if (state.focusReading && sel && state.artifactSubView === 'read') return detailPane;
     if (phone) return state.mobileDetail === 'artifact' ? detailPane : listPane;
-    return '<div class="split-columns">' + listPane + detailPane + '</div>';
+    const opened=state.openedResults.map(id=>dels.find(d=>d.meta?.id===id)).filter(Boolean);
+    const tabs=opened.map(d=>'<div class="open-version"><button class="pill-btn" data-act="open-artifact" data-attempt="' +
+      esc(d.attempt.attemptId) + '" aria-pressed="' + (d===sel) + '">' + esc(d.task.title) + ' · v' + d.versionNum +
+      '</button><button class="btn-ghost" data-act="close-version" data-version="' + esc(d.meta.id) +
+      '" aria-label="關閉 ' + esc(d.task.title) + ' 第 ' + d.versionNum + ' 版分頁">×</button></div>').join('');
+    return desktopColumns(listPane,detailPane,tabs);
   }
 
   // ==================== VIEW: MY MUSE (TAB 4) ====================
@@ -1241,7 +1605,9 @@ export function buildUiClientScript(labelsJson) {
           '<p class="muted mt-xs">配對代次：' + esc(pBind?.generation || '—') + ' · 最近訊號：' + fmtTime(pBind?.lastSignalAt || pBind?.lastPollAt) + '</p>' +
         '</div>' +
         '<div class="action-cluster">' +
-          '<button type="button" class="btn-secondary" data-act="pair-worker" data-worker="' + esc(pid) + '">' + (pReady ? '重新配對' : esc(LABELS.getPair)) + '</button>' +
+          (pBind && (pBind.paired || pBind.status!=='pairing') ?
+            '<button class="btn-danger" data-act="revoke-binding" data-bid="' + esc(pBind.bindingId) + '">解除連接</button>' :
+            '<button type="button" class="btn-secondary" data-act="pair-worker" data-worker="' + esc(pid) + '">' + esc(LABELS.getPair) + '</button>') +
           (pReady ? '<button type="button" class="btn-secondary" data-act="toggle-team" data-next="' + (!pBind.teamEnabled ? '1' : '0') + '">' + (pBind.teamEnabled ? '停用智慧分工' : esc(LABELS.enableTeam)) + '</button>' : '') +
           (pReady && pBind.teamEnabled ? '<button type="button" class="btn-ghost" data-act="show-team-instr">顯示' + esc(LABELS.teamInstr) + '</button>' : '') +
         '</div>' +
@@ -1268,6 +1634,13 @@ export function buildUiClientScript(labelsJson) {
             portrait(w.id, false) +
             '<div class="row-main">' +
               profileDetails(w.id) +
+              (rdy && state.summary.reviewedSkills?.[b.bindingId]?.length ?
+                '<details class="inline-details"><summary>私人能力紀錄</summary>' +
+                '<p>與目前主助理合作，依各類最近十件已審交件統計。首次採用不代表內容正確。</p>' +
+                state.summary.reviewedSkills[b.bindingId].map(s=>'<p>' + esc(s.skill) + ' · 首次採用 ' + s.first + '/' + s.total +
+                  ' · 修訂 ' + (s.total-s.first) + ' 件' + (s.averageMinutes===null?'':' · 平均 ' + s.averageMinutes + ' 分鐘') + '</p>').join('') +
+                '<button class="btn-ghost" data-act="reset-skills" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) +
+                '" data-primary="' + esc(pBind?.bindingId) + '" data-revision="' + state.summary.desk.revision + '">重設能力紀錄</button></details>' : '') +
               '<strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag ' + (live ? 'ok' : rdy ? 'warm' : 'neutral') + '">' + (live ? '在線' : rdy ? '等待查收' : '未配對') + '</span> ' +
                 (b?.automatic ? '<span class="status-tag">已開放自動分工</span>' : '<span class="status-tag neutral">僅供指定</span>') +
               '</strong>' +
@@ -1278,7 +1651,7 @@ export function buildUiClientScript(labelsJson) {
             (rdy ? '<button type="button" class="btn-secondary" data-act="pin-and-home" data-worker="' + esc(w.id) + '">' + esc(LABELS.trialTask) + '</button>' : '') +
             (rdy ? '<button type="button" class="btn-secondary" data-act="toggle-auto" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '" data-next="' + (!b.automatic ? '1' : '0') + '">' + (b.automatic ? '退出自動分工' : '允許自動分工') + '</button>' : '') +
             (rdy ? '<button type="button" class="btn-ghost" data-act="set-primary" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">設為主助理</button>' : '') +
-            '<button type="button" class="btn-ghost" data-act="pair-worker" data-worker="' + esc(w.id) + '">' + (rdy ? '重配' : '連接') + '</button>' +
+            (!b || (!b.paired && b.status==='pairing') ? '<button type="button" class="btn-ghost" data-act="pair-worker" data-worker="' + esc(w.id) + '">連接</button>' : '') +
             (b ? '<button type="button" class="btn-danger" data-act="revoke-binding" data-bid="' + esc(b.bindingId) + '">撤銷</button>' : '') +
           '</div>' +
         '</div>';
@@ -1304,17 +1677,62 @@ export function buildUiClientScript(labelsJson) {
   }
 
   // ==================== SHEETS (NOTIF / DESK / ADD-MUSE / PAIR / NEW-ROOM / NEW-ROUTINE) ====================
+  function renderMilestones(pl, refs) {
+    const index = pl.steps.findIndex(s => !s.done);
+    const id = esc(pl.id);
+    const choices = refs.filter(r => !r.issue && r.project === pl.project);
+    return '<div class="decision-facts"><ol>' + pl.steps.map(s =>
+      '<li>' + esc(s.title) + (s.done ? ' · ' + fmtTime(s.done) + ' · ' + esc(s.decision) : '') +
+      (s.issue ? ' · ' + esc(s.issue) : '') + '</li>').join('') + '</ol><strong>已確認事項</strong>' +
+      pl.notes.map((n,i) => {
+        const replaced = pl.notes.findIndex(other => other.supersedes===i);
+        const affected = ownRootTasks().filter(t=>t.project===pl.project && Date.parse(t.createdAt)<=n.at &&
+          !['cancelled','stopped'].includes(t.status));
+        return '<p><strong>第 ' + (i+1) + ' 筆 · ' + fmtTime(n.at) + '</strong> ' +
+          (replaced >= 0 ? '<s>' + esc(n.value) + '</s> · 已由第 ' + (replaced+1) + ' 筆取代' : esc(n.value)) +
+          (n.supersedes !== undefined ? ' · 取代第 ' + (n.supersedes+1) + ' 筆' : '') + '</p>' +
+          (replaced < 0 && !pl.sleeping ? '<button class="btn-ghost" data-act="desk-note" data-id="' + id +
+            '" data-replaces="' + i + '">用下方決定取代第 ' + (i+1) + ' 筆</button>' : '') +
+          (replaced < 0 && n.supersedes !== undefined && affected.length ? '<details><summary>同專案可能受影響的工作</summary>' +
+            affected.map(t=>'<button class="btn-ghost" data-act="open-task" data-task="' + esc(t.taskId) + '">' + esc(t.title) + '</button>').join('') +
+            '<p>不自動改寫進行中的工作，請逐一核對或補充要求。</p></details>' : '');
+      }).join('') +
+      (!pl.sleeping ? '<input class="text-input plan-note" maxlength="400" data-id="' + id +
+        '" placeholder="記下決定及原因" value="' + esc(state.planNotes[pl.id] || '') + '">' +
+        '<button class="btn-ghost" data-act="desk-note" data-id="' + id + '">記錄決定</button>' +
+        (index < 0 ? '' : [null,...choices].map(r =>
+          '<button class="btn-secondary" data-act="desk-step" data-index="' + index + '" data-id="' + id +
+          '" data-ref="' + esc(r?.id || '') + '">完成第 ' + (index+1) + ' 步' +
+          (r ? ' · 引用 ' + esc(r.title) : ' · 不引用') + '</button>').join('')) : '') + '</div>';
+  }
+
   function renderSheet() {
     if (!state.sheet) return null;
 
     if (state.sheet === 'notif') {
       const notices = state.library?.notices || [];
+      const config=state.preferences.notifications || {};
       const levelMeta = ['必須處理', '等你決定', '成果送達', '一般動態'];
       const levelCls = ['danger', 'warm', 'ok', 'neutral'];
       return '<div class="artifact-workspace">' +
         '<div class="section-bar mt-0"><h2>分級通知中心</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
         '<p class="muted mb-md">僅工作區內通知（無裝置推播）。依必須處理、等你決定、成果送達、一般動態排序。</p>' +
         '<div class="flat-list">' +
+          '<details class="inline-details"><summary>此裝置的提醒數字與安靜時段</summary>' +
+          '<p>同一工作只計一次，超過上限合併顯示。安靜時段隱藏數字，所有通知仍可在這裡查看。兩欄留空即可關閉。</p>' +
+          '<div class="grid-2"><label>安靜開始<input class="text-input" id="quiet-from" type="time" value="' + esc(config.start) + '"></label>' +
+          '<label>安靜結束<input class="text-input" id="quiet-to" type="time" value="' + esc(config.end) + '"></label></div>' +
+          '<label class="check-inline"><input type="checkbox" id="quiet-urgent" ' + (config.urgent?'checked':'') + '>安靜時仍顯示「必須處理」數字</label>' +
+          '<label>顯示件數上限<input class="text-input" type="number" min="1" max="99" id="notice-limit" value="' + esc(config.limit ?? 5) + '"></label>' +
+          ownWorkers().map(w=>{
+            const b=activeBinding(w.id);
+            if (!isReadyBinding(b)) return '';
+            const id=esc(b.bindingId);
+            return '<fieldset class="notice-density" data-binding="' + id + '"><legend>' + esc(workerLabel(w.id)) + '</legend>' +
+              [['decisions','只計必須處理與待決'],['normal','含成果'],['all','含一般動態']].map(([key,label])=>
+              '<label class="check-inline"><input type="radio" name="density-' + id + '" value="' + key + '" ' +
+              ((config.density?.[b.bindingId] || 'normal')===key?'checked':'') + '>' + label + '</label>').join('') + '</fieldset>';
+          }).join('') + '<button class="btn-secondary" data-act="save-notifications">儲存這台裝置的通知設定</button></details>' +
           (notices.length ? notices.map(n =>
             '<div class="flat-row row-wrap">' +
               '<div class="row-main"><strong><span class="status-tag ' + (levelCls[n.level] || 'neutral') + '">' + (levelMeta[n.level] || '通知') + '</span> ' + esc(n.label) + '</strong><small>' + fmtTime(n.time) + '</small></div>' +
@@ -1365,14 +1783,29 @@ export function buildUiClientScript(labelsJson) {
     if (state.sheet === 'new-routine') {
       const pid = primaryId();
       const target = state.routineDraft.target || pid;
+      const rt = state.routineDraft;
+      const bound = activeBinding(target);
+      if (!rt.target && bound) { rt.target=target; rt.targetBinding=bound.bindingId; }
       return '<div class="artifact-workspace">' +
         '<div class="section-bar mt-0"><h2>新增本機排程</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
         '<div class="field-grid">' +
           '<label class="field-label">排程名稱<input type="text" id="rt-name" class="text-input" value="' + esc(state.routineDraft.name) + '" placeholder="例如：每日晨間報價追蹤"></label>' +
           '<label class="field-label">執行指示<textarea id="rt-prompt" class="composer-textarea" rows="2" placeholder="輸入每次要執行的工作…">' + esc(state.routineDraft.prompt) + '</textarea></label>' +
           '<div class="grid-2">' +
-            '<label class="field-label">每日時間（HH:MM）<input type="text" id="rt-time" class="text-input" value="' + esc(state.routineDraft.time) + '"></label>' +
+            '<label class="field-label">指定時間（HH:MM）<input type="text" id="rt-time" class="text-input" value="' + esc(state.routineDraft.time) + '"></label>' +
             '<label class="field-label">具名時區<input type="text" id="rt-tz" class="text-input" value="' + esc(state.routineDraft.timeZone) + '"></label>' +
+          '</div>' +
+          '<details class="inline-details"><summary>交付時間、資料時效與漏跑策略</summary>' +
+          '<p>準備時間填 0 表示指定開始時間。大於 0 時，以上方時間為希望收到成果的時間，提前開始，無法保證準時交付。</p>' +
+          [['prepareMinutes','提前準備（分鐘）',0,720,0],['freshMinutes','資料時效（分鐘，0 不限）',0,10080,0],
+           ['graceMinutes','開始時間錯過後，幾分鐘內可補跑一次',1,120,120]].map(([field,title,min,max,value]) =>
+             '<label class="field-label">' + title + '<input type="number" class="text-input" id="rt-' + field + '" min="' +
+             min + '" max="' + max + '" value="' + esc(rt[field] ?? value) + '"></label>').join('') +
+          '<p>逾時略過，暫停期間不補跑。資料時效由助理核對，交件時請檢查來源。</p></details>' +
+          '<div class="action-cluster">' + [['daily','每天'],['weekdays','平日'],['weekly','每週']].map(([key,label]) =>
+            '<button class="pill-btn" data-act="rt-cycle" data-val="' + key + '" aria-pressed="' + ((rt.cycle || 'daily') === key) + '">' + label + '</button>').join('') +
+            (rt.cycle === 'weekly' ? Array.from('日一二三四五六').map((label,i) =>
+              '<button class="pill-btn" data-act="rt-day" data-val="' + i + '" aria-pressed="' + ((rt.days || []).includes(i)) + '">週' + label + '</button>').join('') : '') +
           '</div>' +
           '<div><span class="muted">執行助理：</span><div class="action-cluster mt-sm">' +
             ownWorkers().map(w =>
@@ -1380,7 +1813,7 @@ export function buildUiClientScript(labelsJson) {
             ).join('') +
           '</div></div>' +
         '</div>' +
-        '<div class="action-cluster mt-md"><button type="button" class="btn-primary" data-act="submit-routine">建立排程</button></div>' +
+        '<div class="action-cluster mt-md"><button type="button" class="btn-primary" data-act="submit-routine" data-worker="' + esc(target) + '" data-binding="' + esc(bound?.bindingId) + '">核對並建立本機排程</button></div>' +
       '</div>';
     }
 
@@ -1397,6 +1830,9 @@ export function buildUiClientScript(labelsJson) {
         delivery.attempt.bindingId !== activeBinding(delivery.attempt.worker)?.bindingId);
       const preview = invalid ? '<p role="alert">原件已變更或禁止分享。請回到成果核對。</p>' :
         '<div class="decision-facts" id="room-preview"><strong>收件者會看到</strong>' +
+        '<p>主持 · ' + esc(workerLabel(rd.host)) + '　發言 · ' + esc(rd.speakers.map(workerLabel).join('、') || '未選取') + '</p>' +
+        '<p>受邀朋友 · ' + esc(rd.guests.map(id => activeMembers.find(m=>m.memberId===id)?.displayName || '已失效').join('、') || '未選取') + '</p>' +
+        '<p class="muted">固定版本，未選段落、原委託與附件不包含在內。撤回後無法追回外部副本。</p>' +
         '<p id="preview-topic">' + esc(rd.topic) + '</p>' +
         (delivery ? '<small>選定成果 v' + delivery.versionNum + '</small>' +
           rd.lines.map(i => '<p>第 ' + (i+1) + ' 段　' + esc(parts[i]) + '</p>').join('') : '') +
@@ -1405,6 +1841,7 @@ export function buildUiClientScript(labelsJson) {
         '<div class="section-bar mt-0"><h2>發起專案討論與共同審稿</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
         '<div class="field-grid">' +
           '<label class="field-label">專案名稱<input type="text" id="rm-project" class="text-input" value="' + esc(rd.project) + '" placeholder="例如：甲案"></label>' +
+          '<button type="button" class="btn-ghost" data-act="rm-reuse">沿用同專案最近的主持、發言人和預算</button>' +
           '<label class="field-label">討論議題<textarea id="rm-topic" class="composer-textarea" rows="2" placeholder="說明要請助理與朋友核對的重點…">' + esc(rd.topic) + '</textarea></label>' +
           '<div><span class="muted">主持助理（須已連線自有 Muse）：</span><div class="action-cluster mt-sm">' +
             readyOwn.map(w => '<button type="button" class="pill-btn" data-act="rm-host" data-val="' + esc(w.id) + '" aria-pressed="' + (rd.host === w.id) + '">' + esc(workerLabel(w.id)) + '</button>').join('') +
@@ -1425,7 +1862,7 @@ export function buildUiClientScript(labelsJson) {
             ).join('') +
           '</div></div>' +
           preview +
-          '<label class="check-inline"><input type="checkbox" id="rm-confirm" ' + (invalid ? 'disabled ' : '') +  + (rd.confirmShare ? 'checked' : '') + '> <span>已核對分享預覽，確認只送出議題與選定段落</span></label>' +
+          '<label class="check-inline"><input type="checkbox" id="rm-confirm" ' + (invalid ? 'disabled ' : '') + (rd.confirmShare ? 'checked' : '') + '> <span>已核對分享預覽，確認只送出議題與選定段落</span></label>' +
         '</div>' +
         '<div class="action-cluster mt-md"><button type="button" class="btn-primary" data-act="submit-room"' + (invalid ? ' disabled' : '') + '>建立討論室</button></div>' +
       '</div>';
@@ -1435,13 +1872,26 @@ export function buildUiClientScript(labelsJson) {
       const desk = state.summary?.desk || { mode: 'normal', rules: [], references: [], plans: [], tracks: [], forgotten: [], pending: [] };
       const df = state.deskForm;
       const readyOwn = ownWorkers().filter(w => isReadyBinding(activeBinding(w.id)));
-      if (!df.ruleWorker && readyOwn.length) df.ruleWorker = readyOwn[0].id;
+      if (!df.ruleWorker && readyOwn.length) {
+        df.ruleWorker=readyOwn[0].id;
+        df.ruleBinding=activeBinding(df.ruleWorker).bindingId;
+      }
       const modes = [['normal', '一般模式'], ['read', '只讀（不新增）'], ['project', '專案限定'], ['fresh', '全新開始（停用記憶）']];
 
       return '<div class="artifact-workspace">' +
         '<div class="section-bar mt-0"><h2>個人化、記憶模式與工作資料</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
         '<p class="muted mb-md">偏好優先順序：本次 ＞ 專案 ＞ 助理 ＞ 個人 ＞ 開源中性預設。僅控制 OmniMuse 工作區，不動原生記憶。</p>' +
 
+        '<details class="inline-details"><summary>外觀與每日摘要 · 僅此裝置</summary>' +
+        [['accent','主題色',[['gold','香檳金'],['mint','薄荷綠'],['iris','鳶尾紫']]],
+         ['surface','背景',[['plain','純色'],['dotted','點陣']]],
+         ['art','首頁插畫',[['none','無'],['hills','遠山']]]].map(([field,title,values]) =>
+           '<div class="action-cluster">' + title + values.map(([key,label])=>'<button class="pill-btn" data-act="appearance" data-field="' + field +
+           '" data-val="' + key + '" aria-pressed="' + ((state.preferences[field] || values[0][0])===key) + '">' + label + '</button>').join('') + '</div>').join('') +
+        '<label>安靜首頁問候<input id="home-greeting" class="text-input" maxlength="45" value="' + esc(state.preferences.greeting) + '"></label>' +
+        '<button class="btn-secondary" data-act="appearance" data-field="greeting">儲存問候</button>' +
+        '<button class="btn-ghost" data-act="appearance" data-field="digest">' + (state.preferences.digest?'關閉':'開啟') + '本日摘要</button></details>' +
+        '<p id="desk-mode-current">目前模式 · ' + esc(modes.find(m=>m[0]===desk.mode)?.[1]) + '</p>' +
         '<h3>1. 記憶與隱私模式</h3>' +
         '<div class="action-cluster my-sm">' +
           modes.map(([m, l]) => '<button type="button" class="pill-btn" data-act="desk-mode-pick" data-val="' + m + '" aria-pressed="' + (df.mode === m) + '">' + l + '</button>').join('') +
@@ -1459,7 +1909,9 @@ export function buildUiClientScript(labelsJson) {
             (df.ruleScope === 'project' ? '<input type="text" id="desk-rule-proj" class="text-input" value="' + esc(df.ruleProject) + '" placeholder="適用專案名稱">' : '') +
             '<input type="text" id="desk-rule-val" class="text-input" value="' + esc(df.ruleValue) + '" placeholder="要記住的做法，例如：先列結論">' +
           '</div>' +
-          '<div class="action-cluster mt-sm"><button type="button" class="btn-primary" data-act="desk-add-rule">核對並記住偏好</button></div>' +
+          '<p class="muted">僅影響這位助理，保留 30 天，不改變權限。專案偏好限同名專案。</p>' +
+          '<div class="action-cluster mt-sm"><button type="button" class="btn-primary" data-act="desk-add-rule">核對並記住偏好</button>' +
+          '<button class="btn-ghost" data-act="rule-once">只填入這次交辦</button></div>' +
         '</div>' +
         '<div class="flat-list">' +
           ((desk.rules || []).map(r =>
@@ -1467,6 +1919,8 @@ export function buildUiClientScript(labelsJson) {
               '<div class="row-main"><strong>[' + esc(r.field) + '] ' + esc(r.value) + '</strong><small>' + esc(workerLabel(r.workerId)) + ' · ' + esc(r.scope) + (r.project ? '（' + esc(r.project) + '）' : '') + (r.issue ? ' · ' + esc(r.issue) : '') + '</small></div>' +
               '<div class="action-cluster">' +
                 '<button type="button" class="btn-ghost" data-act="desk-pause-rule" data-id="' + esc(r.id) + '" data-next="' + (!r.paused ? '1' : '0') + '">' + (r.paused ? '恢復' : '暫停') + '</button>' +
+                '<button class="btn-ghost" data-act="desk-reset" data-id="' + esc(r.id) + '" data-inherited="' + esc(r.inherited) + '">恢復為 ' + esc(r.inherited) + '</button>' +
+                (!r.disabled ? '<button class="btn-ghost" data-act="desk-disable" data-id="' + esc(r.id) + '">不再套用</button>' : '') +
                 '<button type="button" class="btn-danger" data-act="desk-forget" data-id="' + esc(r.id) + '">忘記</button>' +
               '</div>' +
             '</div>'
@@ -1477,7 +1931,11 @@ export function buildUiClientScript(labelsJson) {
         '<div class="flat-list">' +
           ((desk.references || []).map(ref =>
             '<div class="flat-row row-wrap">' +
-              '<div class="row-main"><strong>' + esc(ref.title) + (ref.issue ? ' <span class="status-tag warm">' + esc(ref.issue) + '</span>' : ' <span class="status-tag ok">有效</span>') + '</strong><small>專案：' + esc(ref.project) + ' · ' + esc((ref.value || '').slice(0, 80)) + '</small></div>' +
+              '<div class="row-main"><strong>' + esc(ref.title) + (ref.issue ? ' <span class="status-tag warm">' + esc(ref.issue) + '</span>' : ' <span class="status-tag ok">有效</span>') + '</strong><small>專案：' + esc(ref.project) + ' · ' + esc((ref.value || '').slice(0, 80)) + '</small>' +
+                '<details class="ref-impact"><summary>影響 ' + ref.tasks.length + ' 件工作、' + ref.plans.length + ' 個計畫</summary>' +
+                '<p>限 ' + esc(workerLabel(ref.workerId)) + ' · ' + fmtTime(ref.expires) + ' 到期 · 固定採用版本</p>' +
+                ref.tasks.map(t=>'<button class="btn-ghost" data-act="open-task" data-task="' + esc(t.id) + '">' + esc(t.title) + '</button>').join('') +
+                ref.plans.map(title=>'<p>計畫 · ' + esc(title) + '</p>').join('') + '</details></div>' +
               '<div class="action-cluster">' +
                 '<button type="button" class="btn-secondary" data-act="desk-track-ref" data-id="' + esc(ref.id) + '">追蹤變化</button>' +
                 '<button type="button" class="btn-ghost" data-act="desk-pause-ref" data-id="' + esc(ref.id) + '" data-next="' + (!ref.paused ? '1' : '0') + '">' + (ref.paused ? '恢復' : '暫停') + '</button>' +
@@ -1487,6 +1945,13 @@ export function buildUiClientScript(labelsJson) {
           ).join('') || '<div class="flat-row"><small class="muted">尚無正式參考。可到「成果」採用段落後升格。</small></div>') +
         '</div>' +
 
+        '<h3>變更追蹤</h3>' + (desk.tracks || []).map(t =>
+          '<div class="decision-facts"><strong>' + esc(t.title) + ' · ' + (t.expired?'已到期':t.paused?'已暫停':t.changed?'有變化':'追蹤中') +
+          '</strong> · ' + esc(t.status) + ' · 至 ' + fmtTime(t.until) + '<div class="action-cluster">' +
+          (t.changed ? '<button class="btn-secondary" data-act="desk-ack" data-id="' + esc(t.id) + '" data-key="' + esc(t.key) + '">標為已看</button>' : '') +
+          (!t.expired ? '<button class="btn-ghost" data-act="desk-toggle-track" data-id="' + esc(t.id) + '">' + (t.paused?'恢復':'暫停') + '追蹤</button>' : '') +
+          '<button class="btn-ghost" data-act="desk-stop-track" data-id="' + esc(t.id) + '">停止追蹤</button></div></div>').join('') +
+        (desk.forgotten || []).map(f => '<p>' + esc(f.kind) + ' · ' + fmtTime(f.at) + ' 已移除本機內容，停止引用。歷史工作、原生記憶及備份未變更。</p>').join('') +
         '<h3>4. 長期計畫（' + (desk.plans?.length || 0) + '）</h3>' +
         '<div class="decision-facts">' +
           '<div class="field-grid grid-2">' +
@@ -1500,14 +1965,30 @@ export function buildUiClientScript(labelsJson) {
           ((desk.plans || []).map(pl =>
             '<div class="flat-row row-wrap">' +
               '<div class="row-main"><strong>' + esc(pl.title) + ' <span class="status-tag ' + (pl.sleeping ? 'neutral' : 'ok') + '">' + (pl.sleeping ? '休眠中' : '進行中') + '</span></strong><small>專案：' + esc(pl.project) + ' · 步驟完成 ' + (pl.steps || []).filter(s => s.done).length + ' / ' + (pl.steps || []).length + '</small></div>' +
+              renderMilestones(pl, desk.references) +
               '<button type="button" class="btn-secondary" data-act="desk-sleep-plan" data-id="' + esc(pl.id) + '" data-next="' + (!pl.sleeping ? '1' : '0') + '">' + (pl.sleeping ? '喚醒' : '休眠') + '</button>' +
             '</div>'
           ).join('') || '<div class="flat-row"><small class="muted">尚無長期計畫。</small></div>') +
         '</div>' +
 
+        (desk.archive || []).map(a => '<details><summary>還原的成果 · ' + esc(a.title) + '</summary><p class="reading">' + esc(a.value) + '</p></details>').join('') +
+        (desk.pending || []).map(p => '<div class="decision-facts"><strong>' + esc(p.name || p.title || p.field) +
+          ' · 待授權</strong><p class="reading">' + esc(p.prompt || p.value) + '</p><small>' + esc(p.project || '個人') + ' · ' +
+          (p.schedule ? esc((p.schedule.type==='interval'?'每 '+p.schedule.intervalMinutes+' 分鐘':
+            (p.schedule.type==='weekly'?'每週'+p.schedule.daysOfWeek.map(i=>'日一二三四五六'[i]).join('、'):
+              p.schedule.type==='weekdays'?'週一到週五':'每日')+' '+p.schedule.time+' '+(p.schedule.timeZone ||
+              'UTC 偏移 '+p.schedule.timezoneOffsetMinutes+' 分鐘')) +
+            (p.schedule.prepareMinutes?' · 提前 '+p.schedule.prepareMinutes+' 分鐘開始':'') +
+            (p.schedule.freshMinutes?' · 資料時效 '+p.schedule.freshMinutes+' 分鐘':'') +
+            ' · 逾 '+(p.schedule.graceMinutes ?? 120)+' 分鐘略過') : fmtTime(p.expires) + ' 到期') + '</small>' +
+          (p.kind === 'routine' && !p.stopped ? '<p>舊端未鎖定，禁止啟用。</p>' : readyOwn.map(w =>
+            '<button class="btn-secondary" data-act="desk-accept" data-id="' + esc(p.id) + '" data-sole="' + (p.kind === 'routine'?'1':'0') +
+            '" data-worker="' + esc(w.id) + '" data-binding="' + esc(activeBinding(w.id)?.bindingId) + '">交由 ' + esc(workerLabel(w.id)) + ' 接手</button>').join('')) + '</div>').join('') +
         '<h3>5. 瀏覽器端加密備份與換機還原（PBKDF2 + AES-GCM）</h3>' +
         '<div class="decision-facts">' +
           '<p class="muted">密語至少 12 字且不送往主機；匯出排除授權憑證與待執行佇列。匯入僅限空白工作區，預設只讀、計畫休眠。</p>' +
+          '<details><summary>移機前管理執行端</summary><button class="btn-secondary" data-act="desk-freeze">停用並鎖定原機排程</button>' +
+          '<button class="btn-ghost" data-act="desk-cancel-freeze">取消移機，維持暫停</button></details>' +
           '<div class="search-input-bar mt-sm">' +
             '<input type="password" id="desk-backup-secret" class="text-input flex-grow-sm" placeholder="設定至少 12 字加密密語">' +
             '<button type="button" class="btn-primary" data-act="desk-export-backup">下載加密備份檔</button>' +
@@ -1557,7 +2038,7 @@ export function buildUiClientScript(labelsJson) {
     const pReady = isReadyBinding(pBind);
     const attnCount = activeDecisions().length + (state.summary?.attention?.blockers?.length || 0) + (state.summary?.attention?.pendingGrantApprovals?.length || 0);
     const unreadCount = allDeliveries().filter(d => !d.meta?.read).length;
-    const noticesCount = (state.library?.notices || []).length;
+    const noticesCount = noticeBadge(state.library?.notices || [],state.preferences.notifications);
     const anyOfflineOwn = ownWorkers().some(w => { const b = activeBinding(w.id); return isReadyBinding(b) && !isLiveBinding(b); });
 
     const navItems = [
@@ -1606,6 +2087,7 @@ export function buildUiClientScript(labelsJson) {
       else stageContent = renderMyMuse();
     }
 
+    state.renderedDeskRevision = state.summary?.desk?.revision;
     root.innerHTML = '<div class="app-shell">' +
       topbarHtml +
       navHtml +
@@ -1613,6 +2095,15 @@ export function buildUiClientScript(labelsJson) {
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       '<main class="stage-body">' + alertsHtml + stageContent + '</main>' +
     '</div>';
+    showLocalSuggestion();
+  }
+
+  function showLocalSuggestion() {
+    const box = document.getElementById('local-suggestion');
+    if (!box) return;
+    const suggestion = state.composer.verb==='dispatch' && suggestedAction(getDraft().text);
+    box.innerHTML = suggestion ? '<button class="btn-ghost" data-act="use-suggestion">' +
+      esc(suggestion.label) + ' · 不送出</button>' : '';
   }
 
   // ==================== ACTIONS ====================
@@ -1629,7 +2120,7 @@ export function buildUiClientScript(labelsJson) {
   async function startPairingFor(workerId, previousPairing) {
     try {
       const payload = { workerId };
-      if (previousPairing !== undefined) payload.previousPairing = previousPairing;
+      payload.previousPairing = previousPairing ?? null;
       const res = await api('/native/pair', { method: 'POST', body: payload });
       state.activePair = {
         workerId, workerLabel: workerLabel(workerId), bindingId: res.binding.bindingId,
@@ -1650,6 +2141,7 @@ export function buildUiClientScript(labelsJson) {
     if (state.composer.verb === 'search') {
       state.searchOpen = true;
       state.searchQuery = draft.text.trim();
+      state.searchFilters = {type:'all',recent7d:false,worker:'all'};
       render();
       const inp = document.getElementById('global-search-input');
       if (inp) inp.focus();
@@ -1666,15 +2158,21 @@ export function buildUiClientScript(labelsJson) {
       render();
       return;
     }
-    if (state.composer.submitting || document.getElementById('composer-submit-btn')?.disabled) return;
+    if (draft.needsConfirmation || state.composer.submitting || document.getElementById('composer-submit-btn')?.disabled) return;
     if (!draft.text.trim()) return;
-    if (!draft.requestId) draft.requestId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    let receiptKey;
+    const forgetReceipt = () => {
+      try {
+        if (receiptKey && sessionStorage.getItem(receiptKey)===draft.requestId) sessionStorage.removeItem(receiptKey);
+      } catch { /* no browser storage */ }
+    };
     state.composer.submitting = true;
     render();
     try {
       const body = {
         title: draft.text.trim().split(/\\r?\\n/)[0].slice(0, 64),
         prompt: draft.text.trim(),
+        priority: draft.priority || 'medium',
         project: draft.project.trim() || undefined,
         requestedTarget: info.mode === 'direct' ? info.workerId : primaryId(),
         expectedBindingId: info.bindingId || undefined,
@@ -1683,11 +2181,10 @@ export function buildUiClientScript(labelsJson) {
         requireReady: true,
         requireContact: info.mode === 'direct',
         live: true,
-        kind: 'background',
-        idempotencyKey: draft.requestId
+        kind: 'background'
       };
-      if (draft.once.trim() && (!state.composer.deskPreview || state.composer.deskPreviewKey !== previewKeyFor(draft))) {
-        return pushAlert('請先預覽本次限定做法', '確認後再送出，或清空本次做法。', 'warn');
+      if ((draft.once.trim() || draft.includeDecisions) && (!state.composer.deskPreview || state.composer.deskPreviewKey !== previewKeyFor(draft))) {
+        return pushAlert('請先預覽附加資料', '核對做法與決定後再送出。', 'warn');
       }
       if (info.mode !== 'direct') body.teamMode = info.mode;
       if (draft.reference.trim()) body.reference = draft.reference.trim();
@@ -1701,14 +2198,37 @@ export function buildUiClientScript(labelsJson) {
         body.allowSharing = false;
         body.workspace = {
           revision: preview.revision, sources: preview.sources,
-          field: draft.onceField, once: draft.once.trim() || null
+          includeDecisions: !!draft.includeDecisions, field: draft.onceField, once: draft.once.trim() || null
         };
       }
+      // Persist only opaque request IDs and fingerprints of the complete, scoped request.
+      // Keep an ambiguous receipt until it is actually recovered, including across a reload.
+      try {
+        const bytes = new TextEncoder().encode(JSON.stringify(body));
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+        receiptKey=REQ_KEY + ':' + Array.from(hash,x=>x.toString(16).padStart(2,'0')).join('');
+        const pending=sessionStorage.getItem(receiptKey);
+        if (pending) {
+          draft.requestId=pending;
+          draft.outcomeUnknown=true;
+        } else if (draft.outcomeUnknown && draft.receiptKey && draft.receiptKey!==receiptKey) {
+          return pushAlert('原請求結果仍待確認','請先核對任務回執，請勿以改寫內容重送。','warn');
+        }
+        draft.receiptKey=receiptKey;
+        draft.requestId ||= Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+        sessionStorage.setItem(receiptKey,draft.requestId);
+      } catch {
+        receiptKey=null;
+        draft.requestId ||= Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      }
+      body.idempotencyKey=draft.requestId;
       const res = await api('/tasks', { method: 'POST', body });
       if (!res?.task?.taskId) throw new Error('未收到可核對的工作編號，請先查看任務。');
+      forgetReceipt();
       if (draft.text.trim() === body.prompt) draft.text = '';
       if (pKey === previewKeyFor(draft)) {
         draft.once = '';
+        draft.includeDecisions = false;
         state.composer.deskPreview = null;
       }
       if (draft.reference.trim() === (body.reference || '')) draft.reference = '';
@@ -1716,16 +2236,17 @@ export function buildUiClientScript(labelsJson) {
       draft.outcomeUnknown = false;
       draft.sourceVersion = null;
       draft.contextBanner = '';
+      if (draft === getDraft()) state.derivedDraft = null;
       state.composer.lastNote = res.deduplicated ? '已找到同一請求回執，未重複建立任務。' : '已建立追蹤任務，可到「任務」查看即時進度。';
       state.selectedTaskId = res.task?.taskId || state.selectedTaskId;
       showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
       await refreshAll();
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500;
-      if (refused && !draft.outcomeUnknown) draft.requestId = '';
+      if (refused && !draft.outcomeUnknown) { forgetReceipt(); draft.requestId = ''; }
       if (!refused) draft.outcomeUnknown = true;
       pushAlert(refused ? '交辦未受理，草稿已保留' : '送出結果待確認，請先查看任務',
-        err.message + (refused ? '' : '。重試會沿用原請求編號。'), 'danger');
+        err.message + (refused ? '' : receiptKey ? '。同分頁重試相同內容會沿用原請求編號。' : '。請勿重新載入，僅本頁可沿用原請求編號。'), 'danger');
     } finally {
       state.composer.submitting = false;
       render();
@@ -1741,7 +2262,7 @@ export function buildUiClientScript(labelsJson) {
     const isDirect = info.mode === 'direct';
     const targetOffline = isDirect && !info.isLent && !isLiveBinding(info.binding);
     const targetNotReady = isDirect && !info.isLent && !isReadyBinding(info.binding);
-    btn.disabled = state.composer.submitting || !draft.text.trim() || paused || targetOffline || targetNotReady || info.isLent || (draft.privateOnly && (info.isLent || info.mode === 'project'));
+    btn.disabled = state.composer.submitting || draft.needsConfirmation || !draft.text.trim() || paused || targetOffline || targetNotReady || info.isLent || (draft.privateOnly && (info.isLent || info.mode === 'project'));
   }
 
   // Global delegated click handler (strict CSP, zero inline onclick)
@@ -1754,6 +2275,106 @@ export function buildUiClientScript(labelsJson) {
       state.theme = state.theme === 'light' ? 'dark' : 'light';
       try { localStorage.setItem(THEME_KEY, state.theme); } catch {}
       render();
+    } else if (['save-draft','list-drafts','load-draft','remove-draft'].includes(act)) {
+      const target=resolveComposerTarget(), draft=getDraft();
+      if (!draftShelf(target,draft) || state.composer.verb!=='dispatch') return;
+      const key=JSON.stringify([currentDraftKey(),draft.project.trim()]);
+      if (act==='remove-draft' && !confirm('從本人工作區移除這一份草稿？已填入的文字不受影響。')) return;
+      try {
+        const {drafts}=await api('/drafts',{method:'POST',body:{
+          workerId:target.workerId,bindingId:target.bindingId,project:draft.project.trim(),
+          ...(act==='save-draft'?{action:act,text:draft.text,privateOnly:draft.privateOnly}:
+              act==='remove-draft'?{action:act,id:el.dataset.id,confirm:true}:{action:'list'})
+        }});
+        if (key!==JSON.stringify([currentDraftKey(),getDraft().project.trim()])) return;
+        state.syncedDrafts={key,items:drafts};
+        if (act==='load-draft') {
+          const picked=drafts.find(d=>d.id===el.dataset.id);
+          if (!picked || draft.text || draft.once || draft.reference || draft.requestId || draft.includeDecisions ||
+              state.composer.deskPreview) return pushAlert('未覆蓋目前草稿','請核對已保存的版本，清空本頁輸入與附加資料後再填入。','warn');
+          draft.text=picked.text;
+          draft.privateOnly=draft.privateOnly || picked.privateOnly;
+        }
+        render();
+        const shelf=document.getElementById('draft-shelf');
+        if (shelf) {
+          document.getElementById('composer-preview-details').open=true;
+          shelf.open=true;
+        }
+        showToast(act==='load-draft'?'已填入，尚未送出':'可取回 ' + drafts.length + ' 份草稿');
+      } catch(err) {pushAlert('跨裝置草稿未更新',err.message,'warn');}
+    } else if (act==='save-notifications') {
+      const start=document.getElementById('quiet-from').value;
+      const end=document.getElementById('quiet-to').value;
+      const limit=document.getElementById('notice-limit').valueAsNumber;
+      if (!!start!==!!end || (start && start===end) || !Number.isInteger(limit) || limit<1 || limit>99)
+        return pushAlert('請確認時段與上限','起訖時間需成對且不同，件數上限為 1 到 99。','warn');
+      const density={};
+      for (const group of document.querySelectorAll('.notice-density'))
+        density[group.dataset.binding]=group.querySelector('input:checked').value;
+      state.preferences.notifications={start,end,limit,density,urgent:document.getElementById('quiet-urgent').checked};
+      try { localStorage.setItem('omnimuse-appearance',JSON.stringify(state.preferences)); }
+      catch { return pushAlert('通知設定僅此頁有效','瀏覽器未允許儲存。','warn'); }
+      render();
+      showToast('已儲存通知設定');
+    } else if (act==='use-suggestion') {
+      const draft=getDraft();
+      const suggestion=suggestedAction(draft.text);
+      if (!suggestion) return;
+      const {kind,value,field}=suggestion;
+      if (kind==='find' || kind==='edit') {
+        state.searchOpen=true;
+        state.searchQuery=value;
+        state.searchFilters={type:kind==='edit'?'artifacts':'all',recent7d:false,worker:'all'};
+        render();
+        document.getElementById('global-search-input').focus();
+      } else if (kind==='reminder') {
+        if (!state.reminderDraft.label && value.length<=160) state.reminderDraft.label=value;
+        else if (state.reminderDraft.label!==value) return pushAlert('未覆蓋提醒草稿','請核對原有內容與 160 字上限。','warn');
+        render();
+        const due=document.getElementById('rem-due');
+        due.closest('details').open=true;
+        due.focus();
+      } else if (kind==='routine') {
+        const rt=state.routineDraft;
+        if (rt.prompt && rt.prompt!==value) return pushAlert('已保留原排程草稿','請先到任務頁核對。','warn');
+        const target=resolveComposerTarget();
+        if (target.mode!=='direct' || target.isLent || !isReadyBinding(target.binding))
+          return pushAlert('請先指定一位已接入的自有助理','','warn');
+        Object.assign(rt,{prompt:value,cycle:/每週|每星期/.test(value)?'weekly':/平日/.test(value)?'weekdays':'daily',
+          target:target.workerId,targetBinding:target.bindingId});
+        state.sheet='new-routine';
+        render();
+      } else if (kind==='rule') {
+        if (state.deskForm.ruleValue && state.deskForm.ruleValue!==value)
+          return pushAlert('已保留原有偏好草稿','請先到設定核對。','warn');
+        const target=resolveComposerTarget();
+        if (target.mode!=='direct' || target.isLent || !isReadyBinding(target.binding))
+          return pushAlert('請先指定一位已接入的自有助理','','warn');
+        Object.assign(state.deskForm,{ruleWorker:target.workerId,ruleBinding:target.bindingId,ruleValue:value,
+          ruleField:field,ruleProject:draft.project,ruleScope:draft.project || /專案/.test(value)?'project':'assistant'});
+        state.sheet='desk';
+        render();
+        document.getElementById('desk-rule-val').focus();
+      }
+    } else if (act === 'appearance') {
+      const field = el.dataset.field;
+      if (!['accent','surface','art','greeting','digest','columns'].includes(field)) return;
+      state.preferences[field] = field==='greeting' ? document.getElementById('home-greeting').value.trim() :
+        field==='digest' ? !state.preferences.digest : el.dataset.val;
+      try {localStorage.setItem('omnimuse-appearance',JSON.stringify(state.preferences));}
+      catch {return pushAlert('瀏覽器未允許保存外觀','僅此頁有效。','warn');}
+      render();
+      const details = document.getElementById('home-greeting')?.closest('details');
+      if (details) details.open = true;
+    } else if (act === 'remind' || act === 'finish-reminder') {
+      try {
+        const body=act==='remind' ? {action:act,label:state.reminderDraft.label,due:Date.parse(state.reminderDraft.due)} :
+          {action:act,id:el.dataset.id};
+        await api('/library',{method:'POST',body});
+        if (act==='remind') state.reminderDraft={label:'',due:''};
+        await refreshAll();
+      } catch (err) {pushAlert('未更新提醒',err.message,'warn');}
     } else if (act === 'refresh') {
       await refreshAll();
       showToast('已更新工作區狀態');
@@ -1770,6 +2391,7 @@ export function buildUiClientScript(labelsJson) {
       window.scrollTo(0, 0);
     } else if (act === 'open-sheet') {
       const next = el.getAttribute('data-sheet');
+      if (next==='new-room') selectRoomDraft();
       state.sheet = state.sheet === next ? null : next;
       state.roomDraft.confirmShare = false;
       render();
@@ -1789,6 +2411,20 @@ export function buildUiClientScript(labelsJson) {
       }
     } else if (act === 'close-search') {
       state.searchOpen = false;
+      render();
+    } else if (act === 'search-open') {
+      state.searchOpen = false;
+      state.tab = 'muse';
+      state.sheet = el.dataset.kind === 'workers' ? null : 'desk';
+      render();
+      Array.from(document.querySelectorAll('[data-id],[data-worker]')).find(node =>
+        (node.dataset.id || node.dataset.worker) === el.dataset.id)?.closest('.flat-row,.artifact-workspace')?.scrollIntoView();
+    } else if (act === 'search-condition') {
+      const {field,val} = el.dataset;
+      if (field === 'tag') state.searchQuery = state.searchQuery.replace(/上星期|上禮拜/g,'上週').replace(val,'').trim();
+      else if (['type','project','worker'].includes(field)) {
+        state.searchFilters[field] = state.searchFilters[field] === val ? (field==='project'?'':'all') : val;
+      }
       render();
     } else if (act === 'search-filter-type') {
       state.searchFilters.type = el.getAttribute('data-val');
@@ -1817,6 +2453,7 @@ export function buildUiClientScript(labelsJson) {
       getDraft().text = '幫我比較兩份方案報價，保留原幣並標出缺漏條款，明天再看。';
       state.composer.lastNote = '已帶入範例草稿（尚未送出），確認後按送出交辦。';
       render();
+      document.getElementById('main-composer-input')?.focus();
     } else if (act === 'start-primary-pair') {
       state.choosingConnection = false;
       await startPairingFor(primaryId(), activeBinding(primaryId())?.bindingId);
@@ -1838,6 +2475,13 @@ export function buildUiClientScript(labelsJson) {
         : state.composer.verb === 'ask' ? '在原對話詢問，不建立背景任務。'
         : '交辦模式會建立可追蹤任務；切換對象保留各自草稿。';
       render();
+    } else if (act==='reconfirm-target') {
+      const target=resolveComposerTarget();
+      if (target.mode!=='direct' || target.bindingId!==el.dataset.binding || !isLiveBinding(target.binding))
+        return pushAlert('原連線已變更','請重新確認助理。','warn');
+      getDraft().needsConfirmation=false;
+      state.composer.lastNote='已確認原助理，尚未送出。';
+      render();
     } else if (act === 'set-target') {
       state.composer.target = el.getAttribute('data-val');
       state.composer.deskPreview = null;
@@ -1850,8 +2494,8 @@ export function buildUiClientScript(labelsJson) {
       state.composer.lastNote = '已填入草稿，尚未送出。';
       render();
     } else if (act === 'clear-context-banner') {
-      getDraft().contextBanner = '';
-      getDraft().sourceVersion = null;
+      state.derivedDraft = null;
+      state.composer.deskPreview = null;
       render();
     } else if (act === 'preview-desk') {
       const info = resolveComposerTarget();
@@ -1867,7 +2511,7 @@ export function buildUiClientScript(labelsJson) {
             workerId: info.workerId,
             bindingId: info.bindingId,
             project: d.project.trim(),
-            field: d.onceField, once: d.once.trim() || null
+            includeDecisions: !!d.includeDecisions, field: d.onceField, once: d.once.trim() || null
           }
         });
         if (previewKeyFor(getDraft()) !== previewKey) return;
@@ -1916,16 +2560,42 @@ export function buildUiClientScript(labelsJson) {
         await refreshAll();
       } catch (err) {
         state.replyDrafts[qKey] = { ...rd, conflict: err.message };
-        render();
+        await refreshAll();
       }
+    } else if (act === 'dismiss-draft') {
+      delete state.replyDrafts[el.dataset.key];
+      render();
     } else if (act === 'defer-q') {
       const qKey = el.getAttribute('data-qkey');
       const later = el.getAttribute('data-later') === '1';
+      const when = el.dataset.when;
+      const date = new Date();
+      if (when === 'tonight') date.setHours(20,0,0,0);
+      else if (when === 'tomorrow' || when === 'delivery') {
+        date.setDate(date.getDate() + 1);
+        date.setHours(9,0,0,0);
+      } else if (when === 'custom') date.setTime(Date.parse(document.getElementById('defer-time').value));
+      else date.setTime(Date.now() + 3600000);
+      if (!(date.getTime() > Date.now())) return pushAlert('請選擇未來的時間', '已保留待決問題。', 'warn');
       try {
-        await api('/library', { method: 'POST', body: { action: 'defer', question: qKey, later } });
-        showToast(later ? '已延後 1 小時（原限制不變）' : '已移回待決焦點');
+        await api('/library', { method: 'POST', body: { action: 'defer', question: qKey, later,
+          until: date.getTime(), condition: when === 'delivery' ? 'delivery' : undefined } });
+        showToast(later ? '已延後提醒，原限制不變' : '已移回待決焦點');
         await refreshAll();
       } catch (err) { pushAlert('操作失敗', err.message, 'danger'); }
+    } else if (act === 'send-supplement' || act === 'withdraw-supplement') {
+      const {task,attempt,binding,previous,id} = el.dataset;
+      const draft = state.supplements[attempt];
+      if (!id && !draft?.text.trim()) return pushAlert('請填寫補充要求','','warn');
+      try {
+        el.disabled=true;
+        await api('/tasks/'+encodeURIComponent(task)+'/supplement',{method:'POST',body:{
+          attemptId:attempt,bindingId:binding,previous:previous || null,...(id ? {id,withdraw:true}:draft)
+        }});
+        if (state.supplements[attempt] === draft) delete state.supplements[attempt];
+        await refreshAll();
+        showToast(id ? '已撤回，已讀取的副本無法追回' : '已記錄，等待原助理回覆');
+      } catch (err) { pushAlert('請核對補充紀錄',err.message,'warn'); }
     } else if (act === 'open-task' || act === 'select-task') {
       state.selectedTaskId = el.getAttribute('data-task');
       state.tab = 'tasks';
@@ -1942,7 +2612,46 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'task-filter') {
       state.taskFilter = el.getAttribute('data-val');
       render();
+    } else if (act === 'artifact-filter' || act === 'diff-mode') {
+      if (act === 'artifact-filter') {
+        state.artifactFilter = el.dataset.val;
+        state.selectedAttemptId = null;
+      } else state.compareMode = el.dataset.val;
+      render();
+    } else if (act === 'reading-focus') {
+      state.focusReading = !state.focusReading;
+      render();
+    } else if (act === 'find-next' || act === 'resume-position') {
+      const paragraphs = Array.from(document.querySelectorAll('.paragraph'));
+      const term = normSearch(document.getElementById('find-paragraph').value);
+      const hits = paragraphs.filter(p=>normSearch(p.querySelector('.reading')?.textContent).includes(term));
+      const previous = document.querySelector('.paragraph.located');
+      previous?.classList.remove('located');
+      const next = act === 'resume-position' ? document.querySelector('.paragraph.saved-position') || paragraphs[0] :
+        hits[(hits.indexOf(previous)+1) % hits.length];
+      if (!next) return showToast('這一版沒有符合的段落');
+      next.classList.add('located');
+      next.scrollIntoView({block:'center'});
+    } else if (act === 'download-text') {
+      const d = allDeliveries().find(d => d.attempt.attemptId === el.dataset.attempt);
+      if (!d) return pushAlert('找不到這一版','請重新整理後核對。','warn');
+      const link = document.createElement('a');
+      link.download = 'OmniMuse-v' + d.versionNum + '.txt';
+      link.href = URL.createObjectURL(new Blob([d.attempt.summary],{type:'text/plain;charset=utf-8'}));
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    } else if (act==='close-version') {
+      state.openedResults=state.openedResults.filter(id=>id!==el.dataset.version);
+      const items=allDeliveries();
+      if (items.find(d=>d.attempt.attemptId===state.selectedAttemptId)?.meta?.id===el.dataset.version) {
+        const next=items.find(d=>d.meta?.id===state.openedResults.at(-1));
+        state.selectedAttemptId=next?.attempt.attemptId || 'closed';
+        state.artifactSubView='read';
+      }
+      render();
     } else if (act === 'open-artifact' || act === 'select-artifact') {
+      if (act === 'open-artifact') state.artifactFilter = 'all';
+      state.focusReading = false;
       const aid = el.getAttribute('data-attempt');
       state.selectedAttemptId = aid;
       state.artifactSubView = 'read';
@@ -1951,8 +2660,11 @@ export function buildUiClientScript(labelsJson) {
       state.searchOpen = false;
       state.mobileDetail = 'artifact';
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
-      if (del?.meta?.id && !del.meta.read) {
-        api('/library', { method: 'POST', body: { action: 'read', version: del.meta.id, position: del.meta.position || 0 } }).then(() => refreshAll(true)).catch(() => {});
+      if (del?.meta?.id) {
+        if (!isPhone() && !state.openedResults.includes(del.meta.id)) state.openedResults.push(del.meta.id);
+        api('/library', { method: 'POST', body: { action: 'read', version: del.meta.id, position: del.meta.position || 0 } }).then(res => {
+          if (state.selectedAttemptId === aid) state.library = res.library;
+        }).catch(err => pushAlert('未同步閱讀位置',err.message,'warn'));
       }
       render();
     } else if (act === 'artifact-sub') {
@@ -1969,6 +2681,18 @@ export function buildUiClientScript(labelsJson) {
         await api('/library', { method: 'POST', body: { action: 'pin', version: el.getAttribute('data-ver'), pinned: el.getAttribute('data-next') === '1' } });
         await refreshAll();
       } catch (err) { pushAlert('釘選失敗', err.message, 'danger'); }
+    } else if (act === 'later-artifact' || act === 'complete-artifact') {
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate()+1);
+      tomorrow.setHours(9,0,0,0);
+      const undo = el.dataset.undo === '1';
+      const change = act === 'later-artifact' ? {action:'later',until:undo ? null : tomorrow.getTime()}
+        : {action:'complete',completed:!undo};
+      try {
+        await api('/library', {method:'POST', body:{...change, version:el.dataset.ver}});
+        await refreshAll();
+        showToast(undo ? '已復原' : '已更新接著做，可在成果庫復原');
+      } catch (err) { pushAlert('未更新閱讀進度',err.message,'warn'); }
     } else if (act === 'hide-artifact') {
       try {
         await api('/library', { method: 'POST', body: { action: 'hide', version: el.getAttribute('data-ver'), hidden: true } });
@@ -1977,16 +2701,27 @@ export function buildUiClientScript(labelsJson) {
       } catch (err) { pushAlert('隱藏失敗', err.message, 'danger'); }
     } else if (act === 'restore-hidden') {
       const hidden = allDeliveries().filter(d => d.meta?.hidden && d.meta?.id);
-      for (const d of hidden) {
-        await api('/library', { method: 'POST', body: { action: 'hide', version: d.meta.id, hidden: false } }).catch(() => {});
-      }
-      showToast('已復原首頁顯示');
+      const results=await Promise.allSettled(hidden.map(d=>api('/library',
+        {method:'POST',body:{action:'hide',version:d.meta.id,hidden:false}})));
+      const failures=results.filter(r=>r.status==='rejected');
+      if (failures.length) pushAlert('有 ' + failures.length + ' 份未復原',failures[0].reason.message,'warn');
+      else showToast('已復原首頁顯示');
       await refreshAll();
     } else if (act === 'adopt-lines') {
       const aid = el.getAttribute('data-attempt');
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
       const set = state.selectedSegments[aid] || new Set();
       if (!del?.meta?.id || !set.size) return pushAlert('請先勾選至少一個段落', '', 'warn');
+      if (el.dataset.version!==del.meta.id || el.dataset.current!==del.task.currentAttemptId ||
+          (el.dataset.approval || null)!==del.meta.adoptionKey)
+        return pushAlert('交件或採用紀錄已變更','請重新核對目前版本，勾選暫時保留。','warn');
+      if (del.meta.adoptionKey) {
+        const old=allDeliveries().find(d=>d.task.taskId===del.task.taskId && d.meta?.adopted);
+        const refs=(state.summary.desk?.references || []).filter(r=>r.taskId===del.task.taskId);
+        if (!confirm('將原本' + (old?' v'+old.versionNum:'') + ' 的採用決定改為 v' + del.versionNum +
+          ' 第 ' + [...set].sort((a,b)=>a-b).map(i=>i+1).join('、') + ' 段？保留原紀錄，不會自動合併未選段落。' +
+          (refs.length ? '有 ' + refs.length + ' 份正式參考需要重新核對。':''))) return;
+      }
       try {
         await api('/library', {
           method: 'POST',
@@ -2006,11 +2741,16 @@ export function buildUiClientScript(labelsJson) {
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
       const fb = (state.revisionDrafts[aid] || '').trim();
       if (!del || !fb) return pushAlert('請輸入修訂要求', '', 'warn');
+      if (!del.meta || del.meta.id !== el.dataset.version || !del.isCurrent)
+        return pushAlert('版本已變更','請開啟最新版重新定位，原稿保留在此。','warn');
+      const segments = [...(state.selectedSegments[aid] || [])].sort((a,b)=>a-b);
+      const feedback = (segments.length ? '僅修改 v' + del.versionNum + ' 第 ' + segments.map(i=>i+1).join('、') + ' 段，其餘內容及限制保留。\\n' : '') + fb;
+      if (feedback.length > 4000) return pushAlert('修訂要求過長','請縮短至 4000 字以內。','warn');
       try {
         await api('/tasks/' + encodeURIComponent(del.task.taskId) + '/revise', {
           method: 'POST',
           body: {
-            feedback: fb,
+            feedback, t3Allowed:false,
             baseAttemptId: del.attempt.attemptId,
             version: del.meta?.id,
             target: del.attempt.worker,
@@ -2024,30 +2764,39 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'artifact-modify') {
       state.selectedAttemptId = el.getAttribute('data-attempt');
       state.tab = 'artifacts';
+      state.artifactFilter = 'all';
+      state.sheet = null;
       state.artifactSubView = 'read';
       state.searchOpen = false;
       state.mobileDetail = 'artifact';
       render();
-    } else if (act === 'artifact-branch' || act === 'artifact-copy') {
+    } else if (['artifact-branch','artifact-copy','artifact-new'].includes(act)) {
       const aid = el.getAttribute('data-attempt');
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
-      if (!del) return;
+      if (!del?.meta || !del.attempt.bindingId || activeBinding(del.attempt.worker)?.bindingId !== del.attempt.bindingId ||
+          !ownWorkers().some(w=>w.id === del.attempt.worker)) return pushAlert('原連線已變更','請先核對助理，未帶入舊內容。','warn');
+      if (act === 'artifact-branch' && (del.attempt.grantId || del.task.team || del.attempt.uncertainExternalAction ||
+          del.attempt.progressShareable === false)) return pushAlert('此版本不可直接引用','可改為另開空白工作。','warn');
       state.tab = 'home';
       state.sheet = null;
       state.searchOpen = false;
       state.composer.verb = 'dispatch';
       state.composer.target = 'to:' + del.attempt.worker;
+      state.composer.deskPreview = null;
+      state.derivedDraft = {target:state.composer.target,binding:del.attempt.bindingId,key:act + ':' + del.meta.id};
       const d = getDraft();
-      d.project = del.task.project || '';
-      d.privateOnly = true;
-      if (act === 'artifact-branch') {
-        getDraft().sourceVersion = del.meta?.id || null;
-        getDraft().contextBanner = '另開新工作：將僅引用「' + del.task.title + '」v' + del.versionNum + ' 全文（不帶原私人委託）';
-      } else {
-        getDraft().sourceVersion = null;
-        getDraft().contextBanner = '複製設定：僅帶入指定對象與專案，不帶入原交件內容';
+      if (!d.contextBanner) {
+        d.privateOnly = true;
+        if (act === 'artifact-branch') {
+          d.sourceVersion = del.meta.id;
+          d.contextBanner = '另開新工作 · 引用「' + del.task.title + '」v' + del.versionNum + ' 全文，不含原委託';
+        } else if (act === 'artifact-copy') {
+          d.priority = del.task.priority;
+          d.contextBanner = '複製設定 · 僅沿用對象及優先級，不帶入內容、專案、記憶或授權';
+        } else d.contextBanner = '另開空白工作 · 不引用原件';
       }
       render();
+      document.getElementById('main-composer-input')?.focus();
     } else if (act === 'promote-ref') {
       const aid = el.getAttribute('data-attempt');
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
@@ -2057,7 +2806,7 @@ export function buildUiClientScript(labelsJson) {
         await api('/desk', {
           method: 'POST',
           body: {
-            action: 'add-ref',
+            action: 'reference', confirm: true, workerId: del.attempt.worker, bindingId: del.attempt.bindingId,
             version: del.meta.id,
             adoptionKey: del.meta.adoptionKey,
             project: proj,
@@ -2073,17 +2822,7 @@ export function buildUiClientScript(labelsJson) {
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
       const set = state.selectedSegments[aid] || new Set();
       if (!del?.meta?.id || !set.size) return pushAlert('請先勾選至少一個可分享段落', '', 'warn');
-      state.roomDraft = {
-        project: del.task.project || '共同審稿',
-        topic: '請審閱以下選定段落。',
-        host: primaryId(),
-        speakers: [],
-        guests: [],
-        budget: 5,
-        version: del.meta.id,
-        lines: [...set].sort((a, b) => a - b),
-        confirmShare: false
-      };
+      selectRoomDraft(del.meta.id,[...set].sort((a,b)=>a-b),del.task.project || '共同審稿');
       state.sheet = 'new-room';
       render();
       window.scrollTo(0, 0);
@@ -2129,6 +2868,23 @@ export function buildUiClientScript(labelsJson) {
       state.sheet = null;
       state.composer.lastNote = '已指定交給 ' + workerLabel(wid) + '，填寫需求後按「送出交辦」才會送出。';
       render();
+    } else if (act==='profile-sync') {
+      const enabled=el.dataset.enabled==='1';
+      if (!confirm(enabled?'允許下次接入時同步個人資料？目前仍須等待來源回應。':
+        '移除此連線已同步的名稱、頭像及個人資料並停止同步？保留連線、本機暱稱、工作歷史和備份，不修改原生帳號。')) return;
+      try {
+        await api('/native/profile-sync',{method:'POST',body:{workerId:el.dataset.id,bindingId:el.dataset.bid,
+          enabled,previous:el.dataset.previous || null,confirm:true}});
+        await refreshAll();
+      } catch (err) { pushAlert('同步設定未變更',err.message,'warn'); }
+    } else if (act === 'save-alias') {
+      const alias = el.closest('details').querySelector('.alias-input').value;
+      try {
+        await api('/native/alias',{method:'POST',body:{workerId:el.dataset.worker,bindingId:el.dataset.binding,
+          previous:el.dataset.previous,alias}});
+        await refreshAll();
+        showToast('已更新工作區暱稱');
+      } catch (err) { pushAlert('未變更暱稱', err.message, 'warn'); }
     } else if (act === 'toggle-team') {
       const pb = activeBinding(primaryId());
       if (!pb) return;
@@ -2144,6 +2900,13 @@ export function buildUiClientScript(labelsJson) {
         state.teamInstruction = res.instruction || '';
         render();
       } catch (err) { pushAlert('無法取得協作指令', err.message, 'danger'); }
+    } else if (act === 'reset-skills') {
+      if (!confirm('將這兩位助理的分工統計重新起算？舊工作保留，之後選人不再採計重設前的工作。')) return;
+      try {
+        await api('/native/reset-skills',{method:'POST',body:{workerId:el.dataset.worker,bindingId:el.dataset.bid,
+          primary:el.dataset.primary,revision:Number(el.dataset.revision),confirm:true}});
+        await refreshAll();
+      } catch(err) { pushAlert('未重設能力紀錄',err.message,'warn'); }
     } else if (act === 'toggle-auto') {
       try {
         await api('/native/automatic', {
@@ -2154,12 +2917,25 @@ export function buildUiClientScript(labelsJson) {
         await refreshAll();
       } catch (err) { pushAlert('變更失敗', err.message, 'danger'); }
     } else if (act === 'set-primary') {
+      const previousPrimary=primaryId();
+      const previousBinding=activeBinding(previousPrimary)?.bindingId ?? null;
+      const ongoing=ownRootTasks().filter(t=>!['done','failed','cancelled','stopped'].includes(t.status) &&
+        t.attempts.some(a=>a.attemptId===t.currentAttemptId && a.worker===previousPrimary));
+      const waiting=ongoing.filter(t=>t.status==='waiting_input').length;
+      const schedules=state.routines.filter(r=>r.requestedTarget===previousPrimary).length;
+      const automatic=state.routines.filter(r=>r.requestedTarget==='auto').length;
+      if (!confirm('將 ' + workerLabel(el.dataset.worker) + ' 設為新工作的主助理？' +
+        '\\n' + workerLabel(previousPrimary) + ' 保留 ' + ongoing.length + ' 件未完成工作（含 ' + waiting +
+        ' 件待回覆）與 ' + schedules + ' 項指定排程。另有 ' + automatic + ' 項自動選擇排程。' +
+        '\\n原草稿、明確指定、私人資料與授權都不移轉。')) return;
       try {
-        await api('/native/primary', { method: 'POST', body: { workerId: el.getAttribute('data-worker'), bindingId: el.getAttribute('data-bid') } });
+        await api('/native/primary', { method: 'POST', body: { workerId: el.dataset.worker, bindingId: el.dataset.bid,
+          previousPrimary,previousBinding } });
         showToast('已更換主助理（僅影響往後新工作）');
         await refreshAll();
       } catch (err) { pushAlert('無法更換主助理', err.message, 'danger'); }
     } else if (act === 'revoke-binding') {
+      if (!confirm('解除連接並撤銷存取？原連線將無法接續進行中的工作。歷史工作保留，原生帳號不變。解除後才能重新配對。')) return;
       try {
         await api('/native/bindings/' + encodeURIComponent(el.getAttribute('data-bid')) + '/revoke', { method: 'POST', body: { reason: 'operator-revoked' } });
         showToast('已撤銷該連線');
@@ -2181,6 +2957,9 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'grant-approve' || act === 'grant-revoke') {
       const id = el.getAttribute('data-id');
       const sub = act === 'grant-approve' ? 'approve' : 'revoke';
+      const grant = state.membersData.grants.find(g=>g.grantId===id);
+      if (sub === 'approve' && (!grant || !confirm('核准借用 ' + workerLabel(grant.workerId) + '？每日上限 ' +
+          grant.dailyTaskCap + ' 次。請先核對對象、期限及可用範圍。'))) return;
       try {
         await api('/grants/' + encodeURIComponent(id) + '/' + sub, { method: 'POST', body: {} });
         showToast(sub === 'approve' ? '已核准授權' : '已撤銷授權');
@@ -2188,26 +2967,41 @@ export function buildUiClientScript(labelsJson) {
       } catch (err) { pushAlert('授權操作失敗', err.message, 'danger'); }
     } else if (act === 'open-notice-ver') {
       const ver = el.getAttribute('data-ver');
-      const nid = el.getAttribute('data-nid');
       const del = allDeliveries().find(d => d.meta?.id === ver);
-      await api('/library', { method: 'POST', body: { action: 'dismiss', notice: nid } }).catch(() => {});
-      state.sheet = null;
-      if (del) { state.selectedAttemptId = del.attempt.attemptId; state.tab = 'artifacts'; state.mobileDetail = 'artifact'; }
-      await refreshAll();
-    } else if (act === 'open-notice-task') {
-      const tid = el.getAttribute('data-task');
-      const nid = el.getAttribute('data-nid');
-      await api('/library', { method: 'POST', body: { action: 'dismiss', notice: nid } }).catch(() => {});
-      state.sheet = null;
-      state.selectedTaskId = tid;
-      state.tab = 'tasks';
-      state.mobileDetail = 'task';
-      await refreshAll();
-    } else if (act === 'dismiss-notice') {
-      await api('/library', { method: 'POST', body: { action: 'dismiss', notice: el.getAttribute('data-nid') } }).catch(() => {});
-      await refreshAll();
+      if (!del) return pushAlert('原交件已變更','請到成果庫核對。','warn');
+      try {
+        await api('/library',{method:'POST',body:{action:'read',version:ver,position:del.meta.position || 0}});
+        state.sheet = null;
+        state.selectedAttemptId = del.attempt.attemptId;
+        state.artifactFilter='all';
+        state.artifactSubView='read';
+        state.tab = 'artifacts';
+        state.mobileDetail = 'artifact';
+        await refreshAll();
+      } catch (err) { pushAlert('無法開啟交件',err.message,'warn'); }
+    } else if (act === 'open-notice-task' || act === 'dismiss-notice') {
+      try {
+        await api('/library',{method:'POST',body:{action:'dismiss',notice:el.dataset.nid}});
+        if (act === 'open-notice-task') {
+          state.sheet = null;
+          state.selectedTaskId = el.dataset.task;
+          state.tab = 'tasks';
+          state.mobileDetail = 'task';
+        }
+        await refreshAll();
+      } catch (err) { pushAlert('通知狀態未更新',err.message,'warn'); }
+    } else if (act === 'rt-cycle') {
+      state.routineDraft.cycle = el.dataset.val;
+      render();
+    } else if (act === 'rt-day') {
+      const days = new Set(state.routineDraft.days || []);
+      const day = Number(el.dataset.val);
+      if (days.has(day)) days.delete(day); else days.add(day);
+      state.routineDraft.days = [...days].sort();
+      render();
     } else if (act === 'rt-target') {
       state.routineDraft.target = el.getAttribute('data-val');
+      state.routineDraft.targetBinding=activeBinding(state.routineDraft.target)?.bindingId;
       render();
     } else if (act === 'submit-routine') {
       const name = (document.getElementById('rt-name')?.value || '').trim();
@@ -2216,9 +3010,26 @@ export function buildUiClientScript(labelsJson) {
       const timeZone = (document.getElementById('rt-tz')?.value || 'Asia/Taipei').trim();
       if (!name || !prompt) return pushAlert('請填寫排程名稱與指示', '', 'warn');
       try {
+        const {cycle='daily',days=[]}=state.routineDraft;
+        const timing = {};
+        for (const field of ['prepareMinutes','freshMinutes','graceMinutes']) {
+          const input = document.getElementById('rt-' + field);
+          if (!input.value || !input.validity.valid) return pushAlert('請確認準備、補跑與資料時效分鐘數','','warn');
+          timing[field] = input.valueAsNumber;
+        }
+        const who = el.dataset.worker;
+        if (!el.dataset.binding || state.routineDraft.targetBinding!==el.dataset.binding || activeBinding(who)?.bindingId !== el.dataset.binding || !isReadyBinding(activeBinding(who)))
+          return pushAlert('請先確認自有助理連線','','warn');
+        if (cycle === 'weekly' && !days.length) return pushAlert('請選擇星期','','warn');
+        const label = cycle === 'daily' ? '每天' : cycle === 'weekdays' ? '平日' : '每週' + days.map(i => '日一二三四五六'[i]).join('、');
+        if (!confirm(name + ' · ' + workerLabel(who) + ' · ' + label + ' ' + time + ' ' + timeZone +
+          (timing.prepareMinutes ? ' 希望交付，提前 ' + timing.prepareMinutes + ' 分鐘開始' : ' 開始') +
+          '，錯過後 ' + timing.graceMinutes + ' 分鐘內可補跑一次' +
+          (timing.freshMinutes ? '，資料時效 ' + timing.freshMinutes + ' 分鐘' : '') +
+          '\\n' + prompt + '\\n本機定時交辦，不另建原生排程。對外操作須另行授權。')) return;
         await api('/routines', {
           method: 'POST',
-          body: { name, prompt, requestedTarget: state.routineDraft.target || primaryId(), schedule: { type: 'daily', time, timeZone } }
+          body: { name, prompt, requestedTarget: who, expectedBindingId:el.dataset.binding, schedule: { type:cycle, daysOfWeek:days, time, timeZone, ...timing } }
         });
         state.routineDraft = { name: '', prompt: '', target: '', time: '09:00', timeZone: 'Asia/Taipei' };
         state.sheet = null;
@@ -2230,24 +3041,44 @@ export function buildUiClientScript(labelsJson) {
         await api('/routines/' + encodeURIComponent(el.getAttribute('data-id')) + '/toggle', { method: 'POST', body: { enabled: el.getAttribute('data-next') === '1' } });
         await refreshAll();
       } catch (err) { pushAlert('切換失敗', err.message, 'danger'); }
-    } else if (act === 'routine-skip') {
+    } else if (act === 'routine-skip' || act === 'routine-pause-until') {
       try {
-        await api('/routines/' + encodeURIComponent(el.getAttribute('data-id')) + '/plan', { method: 'POST', body: { skipNext: true } });
-        showToast('已設定略過下一次執行');
+        const body = {previousPlan: el.dataset.plan || null};
+        if (act === 'routine-skip') body.skip = el.dataset.slot || null;
+        else body.pauseUntil = el.dataset.reset ? null : new Date(el.closest('details').querySelector('input').value).toISOString();
+        await api('/routines/' + encodeURIComponent(el.dataset.id) + '/plan', {method:'POST',body});
+        showToast('已更新下一次執行安排');
         await refreshAll();
       } catch (err) { pushAlert('略過失敗', err.message, 'danger'); }
     } else if (act === 'routine-run') {
       try {
-        const res = await api('/routines/' + encodeURIComponent(el.getAttribute('data-id')) + '/run', { method: 'POST', body: {} });
+        const id = el.dataset.id;
+        if (!confirm('確認現在執行一次？請先核對是否已有執行中的工作。')) return;
+        el.disabled = true;
+        const requestId = state.runRequests[id] ??= crypto.randomUUID();
+        const res = await api('/routines/' + encodeURIComponent(id) + '/run', { method: 'POST', body: {requestId} });
+        delete state.runRequests[id];
         showToast(res.triggered ? '已手動觸發排程' : ('未觸發：' + (res.reason || '受保護規則阻擋')));
         await refreshAll();
       } catch (err) { pushAlert('執行失敗', err.message, 'danger'); }
     } else if (act === 'routine-del') {
+      if (!confirm('刪除此排程？將停止後續排程，已交辦的工作不受影響。')) return;
       try {
         await api('/routines/' + encodeURIComponent(el.getAttribute('data-id')) + '/delete', { method: 'POST', body: {} });
         showToast('已刪除排程');
         await refreshAll();
       } catch (err) { pushAlert('刪除失敗', err.message, 'danger'); }
+    } else if (act === 'rm-reuse') {
+      const draft=state.roomDraft;
+      const room=state.summary.rooms.find(r=>r.project===draft.project.trim());
+      draft.confirmShare=false;
+      if (!room) return pushAlert('這個專案沒有可沿用的討論','請手動選擇主持與發言人。','warn');
+      if ([room.host,...room.speakers].some(p=>{
+        const b=activeBinding(p.workerId);
+        return !isReadyBinding(b) || b.bindingId!==p.bindingId;
+      })) return pushAlert('原助理已斷線或換綁','未改派，請逐一重新選擇。','warn');
+      Object.assign(draft,{host:room.host.workerId,speakers:room.speakers.map(p=>p.workerId),budget:room.budget,guests:[]});
+      render();
     } else if (act === 'rm-host') {
       const v = el.getAttribute('data-val');
       state.roomDraft.confirmShare = false;
@@ -2292,7 +3123,8 @@ export function buildUiClientScript(labelsJson) {
             confirmShare
           }
         });
-        state.roomDraft.confirmShare = false;
+        state.roomDrafts.delete(JSON.stringify([state.roomDraft.version,state.roomDraft.lines]));
+        state.roomDraft={project:'',topic:'',host:'',speakers:[],guests:[],budget:5,version:null,lines:[],confirmShare:false};
         state.selectedRoomId = res.id;
         state.sheet = null;
         state.tab = 'tasks';
@@ -2300,10 +3132,19 @@ export function buildUiClientScript(labelsJson) {
         showToast('已建立專案討論室');
         await refreshAll();
       } catch (err) { pushAlert('建立討論失敗', err.message, 'danger'); }
+    } else if (act === 'room-note' || act === 'room-revoke') {
+      const {id,rev,member} = el.dataset;
+      if (member && !confirm('撤回此人的審稿權？已下載的副本無法追回。')) return;
+      try {
+        await api('/rooms',{method:'POST',body:{id,revision:Number(rev),...(member ? {action:'revoke',memberId:member}
+          : {action:'note',note:state.roomNotes[id]})}});
+        if (!member) delete state.roomNotes[id];
+        await refreshAll();
+      } catch (err) { pushAlert('未更新討論',err.message,'warn'); }
     } else if (act === 'room-round' || act === 'room-integrate' || act === 'room-close') {
       const sub = act === 'room-round' ? 'round' : act === 'room-integrate' ? 'integrate' : 'close';
       try {
-        await api('/rooms', { method: 'POST', body: { action: sub, id: el.getAttribute('data-id'), revision: Number(el.getAttribute('data-rev')) } });
+        await api('/rooms', { method: 'POST', body: { action: sub, id: el.getAttribute('data-id'), revision: Number(el.getAttribute('data-rev')), speaker:el.dataset.speaker } });
         showToast('已更新討論室狀態');
         await refreshAll();
       } catch (err) { pushAlert('討論室操作失敗', err.message, 'danger'); }
@@ -2330,6 +3171,7 @@ export function buildUiClientScript(labelsJson) {
       } catch (err) { pushAlert('儲存失敗', err.message, 'danger'); }
     } else if (act === 'desk-rule-worker') {
       state.deskForm.ruleWorker = el.getAttribute('data-val');
+      state.deskForm.ruleBinding = activeBinding(state.deskForm.ruleWorker)?.bindingId;
       render();
     } else if (act === 'desk-rule-scope') {
       state.deskForm.ruleScope = el.getAttribute('data-val');
@@ -2337,31 +3179,74 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'desk-rule-field') {
       state.deskForm.ruleField = el.getAttribute('data-val');
       render();
+    } else if (act==='rule-once') {
+      const df=state.deskForm, target=resolveComposerTarget(), draft=getDraft();
+      if (target.mode!=='direct' || target.workerId!==df.ruleWorker || target.bindingId!==df.ruleBinding ||
+          !df.ruleValue.trim() || df.ruleValue.length>200 || draft.once || draft.sourceVersion ||
+          (df.ruleScope==='project' && (!df.ruleProject.trim() || df.ruleProject.trim()!==draft.project.trim())))
+        return pushAlert('未覆蓋交辦草稿','請核對接收助理、專案與原有的本次做法。','warn');
+      if (draft.text===df.ruleValue) draft.text='';
+      draft.once=df.ruleValue.trim();
+      draft.onceField=df.ruleField;
+      df.ruleValue='';
+      state.sheet=null;
+      state.tab='home';
+      state.composer.verb='dispatch';
+      state.composer.deskPreview=null;
+      render();
+      document.getElementById('composer-preview-details').open=true;
+      document.getElementById('main-composer-input').focus();
     } else if (act === 'desk-add-rule') {
       const wid = state.deskForm.ruleWorker;
       const b = activeBinding(wid);
       const val = (document.getElementById('desk-rule-val')?.value || '').trim();
       const proj = (document.getElementById('desk-rule-proj')?.value || '').trim();
-      if (!b || !val) return pushAlert('請選好已連線助理並輸入偏好內容', '', 'warn');
+      if (!b || b.bindingId!==state.deskForm.ruleBinding || !val) return pushAlert('請選好已連線助理並輸入偏好內容', '', 'warn');
       try {
         await api('/desk', {
           method: 'POST',
-          body: { action: 'add-rule', workerId: wid, bindingId: b.bindingId, scope: state.deskForm.ruleScope, project: proj, field: state.deskForm.ruleField, value: val, days: 30 }
+          body: { action: 'rule', confirm: true, workerId: wid, bindingId: b.bindingId, scope: state.deskForm.ruleScope, project: proj, field: state.deskForm.ruleField, value: val, days: 30 }
         });
         state.deskForm.ruleValue = '';
         showToast('已記住工作偏好');
         await refreshAll();
       } catch (err) { pushAlert('新增偏好失敗', err.message, 'danger'); }
-    } else if (act === 'desk-pause-rule' || act === 'desk-pause-ref' || act === 'desk-forget' || act === 'desk-track-ref' || act === 'desk-sleep-plan') {
-      const map = {
-        'desk-pause-rule': { action: 'pause', id: el.getAttribute('data-id'), paused: el.getAttribute('data-next') === '1' },
-        'desk-pause-ref': { action: 'pause', id: el.getAttribute('data-id'), paused: el.getAttribute('data-next') === '1' },
-        'desk-forget': { action: 'forget', id: el.getAttribute('data-id') },
-        'desk-track-ref': { action: 'track', id: el.getAttribute('data-id') },
-        'desk-sleep-plan': { action: 'sleep', id: el.getAttribute('data-id'), sleeping: el.getAttribute('data-next') === '1' }
-      };
+    } else if (act.startsWith('desk-') && !['desk-add-plan','desk-export-backup','desk-import-backup'].includes(act)) {
+      const id = el.dataset.id;
+      const pause = el.dataset.next === '1' ? 'pause' : 'resume';
+      const value = state.planNotes[id]?.trim();
+      const body = {
+        'desk-pause-rule': { action: pause, id }, 'desk-pause-ref': { action: pause, id },
+        'desk-forget': { action: 'forget', id, confirm: true },
+        'desk-reset': { action: 'reset', id, inherited: el.dataset.inherited },
+        'desk-disable': { action: 'disable', id },
+        'desk-track-ref': { action: 'track', ref: id, days: 30 },
+        'desk-track-task': { action: 'track', taskId: id, days: 30 },
+        'desk-ack': { action: 'ack', id, key: el.dataset.key },
+        'desk-toggle-track': { action: 'toggleTrack', id },
+        'desk-stop-track': { action: 'stopTrack', id },
+        'desk-sleep-plan': { action: 'sleep', id },
+        'desk-note': { action: 'decision', id, value, supersedes:el.hasAttribute('data-replaces') ? Number(el.dataset.replaces) : undefined },
+        'desk-step': { action: 'step', id, value, index:Number(el.dataset.index),ref:el.dataset.ref },
+        'desk-freeze': {action:'freeze',confirm:true},
+        'desk-cancel-freeze': {action:'cancelFreeze',confirm:true,sole:true},
+        'desk-accept': {action:'accept',confirm:true,id,workerId:el.dataset.worker,bindingId:el.dataset.binding,sole:el.dataset.sole==='1'}
+      }[act];
+      if (!body) return;
+      const warning = {
+        decision:body.supersedes===undefined ? null : '取代第 ' + (body.supersedes+1) + ' 筆並保留歷史？新決定為「' + (value || '') + '」',
+        forget:'移除本機內容並停止引用？任務歷史、原生記憶及舊備份仍保留。',
+        disable:'停止套用這個欄位？不會恢復舊偏好。',
+        reset:'移除此設定並恢復為「' + body.inherited + '」？',
+        freeze:'鎖定本機所有自有排程以移機？現有工作仍需另行確認停止。',
+        cancelFreeze:'已確認只有本機執行？解鎖後各排程仍維持暫停。',
+        accept:body.sole ? '確認舊端已停用且無待處理工作，只由本機執行？只會建立暫停排程。' : '確認內容、期限並授權這位助理接手？'
+      }[body.action];
+      if (warning && !confirm(warning)) return;
       try {
-        await api('/desk', { method: 'POST', body: map[act] });
+        const transfer = ['freeze','cancelFreeze','accept'].includes(body.action);
+        await api(transfer ? '/transfer' : '/desk', { method: 'POST', body });
+        if (act === 'desk-step' || act === 'desk-note') delete state.planNotes[id];
         showToast('已更新工作資料');
         await refreshAll();
       } catch (err) { pushAlert('更新失敗', err.message, 'danger'); }
@@ -2371,7 +3256,7 @@ export function buildUiClientScript(labelsJson) {
       const steps = (document.getElementById('desk-plan-steps')?.value || '').split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
       if (!project || !title || !steps.length) return pushAlert('請填寫專案、標題與至少一個步驟', '', 'warn');
       try {
-        await api('/desk', { method: 'POST', body: { action: 'add-plan', project, title, steps } });
+        await api('/desk', { method: 'POST', body: { action: 'plan', project, title, steps: steps.join('\\n') } });
         state.deskForm.planTitle = '';
         state.deskForm.planSteps = '';
         showToast('已建立長期計畫');
@@ -2381,7 +3266,7 @@ export function buildUiClientScript(labelsJson) {
       const secret = (document.getElementById('desk-backup-secret')?.value || '');
       try {
         const res = await api('/transfer', { method: 'POST', body: { action: 'export' } });
-        const blob = await portableFile(secret, res.bundle, false);
+        const blob = await portableFile(secret, res, false);
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -2394,11 +3279,12 @@ export function buildUiClientScript(labelsJson) {
       const fileInp = document.getElementById('desk-restore-file');
       const secret = (document.getElementById('desk-restore-secret')?.value || '');
       const file = fileInp?.files?.[0];
-      if (!file) return pushAlert('請先選擇備份檔', '', 'warn');
+      if (!file || file.size > 8*1024*1024) return pushAlert('請選擇 8 MiB 以內的備份檔', '', 'warn');
+      if (!confirm('確認還原到全新工作區？所有助理及排程均須重新確認。')) return;
       try {
         const buf = await file.arrayBuffer();
         const bundle = await portableFile(secret, buf, true);
-        await api('/transfer', { method: 'POST', body: { action: 'import', bundle } });
+        await api('/transfer', { method: 'POST', body: { action: 'restore', data: bundle, confirm: true } });
         showToast('已解密還原（預設只讀、計畫休眠、排程待確認）');
         await refreshAll();
       } catch (err) { pushAlert('還原失敗', err.message, 'danger'); }
@@ -2408,27 +3294,47 @@ export function buildUiClientScript(labelsJson) {
   // Delegated input/change handlers (never re-render full DOM while typing!)
   document.addEventListener('input', function(e) {
     const t = e.target;
-    if (t.id === 'rm-project' || t.id === 'rm-topic') {
+    const deskField = {'desk-rule-proj':'ruleProject','desk-rule-val':'ruleValue','desk-plan-proj':'planProject',
+      'desk-plan-title':'planTitle','desk-plan-steps':'planSteps'}[t.id];
+    const rtField = {'rt-prepareMinutes':'prepareMinutes','rt-freshMinutes':'freshMinutes','rt-graceMinutes':'graceMinutes','rt-name':'name','rt-time':'time','rt-tz':'timeZone','rt-prompt':'prompt'}[t.id];
+    if (t.id==='rem-label' || t.id==='rem-due') state.reminderDraft[t.id.slice(4)] = t.value;
+    else if (t.classList.contains('supplement-input')) state.supplements[t.dataset.attempt]={text:t.value,id:crypto.randomUUID()};
+    else if (t.classList.contains('room-note')) state.roomNotes[t.dataset.id]=t.value;
+    else if (deskField) state.deskForm[deskField] = t.value;
+    else if (rtField) state.routineDraft[rtField] = t.value;
+    else if (t.classList.contains('plan-note')) state.planNotes[t.dataset.id] = t.value;
+    else if (t.id === 'rm-project' || t.id === 'rm-topic') {
       state.roomDraft[t.id === 'rm-topic' ? 'topic' : 'project'] = t.value;
       state.roomDraft.confirmShare = false;
       document.getElementById('rm-confirm').checked = false;
       const topic = document.getElementById('preview-topic');
       if (topic) topic.textContent = state.roomDraft.topic;
     } else if (t.id === 'main-composer-input') {
+      const target=resolveComposerTarget();
       getDraft().text = t.value;
+      if (state.composer.verb==='dispatch' && target.mode==='direct' && !isLiveBinding(target.binding))
+        getDraft().needsConfirmation=true;
+      showLocalSuggestion();
       const note = document.getElementById('composer-status-note');
       if (note) note.textContent = '草稿已保存於本頁，尚未送出。';
       updateComposerButtonState();
-    } else if (t.id === 'composer-project') {
-      getDraft().project = t.value;
-      state.composer.deskPreview = null;
-    } else if (t.id === 'composer-once') {
-      getDraft().once = t.value;
+    } else if (['composer-project','composer-once','composer-decisions'].includes(t.id)) {
+      const draft = getDraft();
+      if (t.id==='composer-decisions') draft.includeDecisions = t.checked;
+      else if (t.id==='composer-project') {
+        draft.project=t.value;
+        state.syncedDrafts=null;
+        document.getElementById('draft-list')?.replaceChildren();
+      }
+      else draft.once = t.value;
+      const preview = document.getElementById('workspace-preview');
+      if (preview) preview.textContent = '範圍已變更，請重新預覽。';
       state.composer.deskPreview = null;
     } else if (t.id === 'composer-reference') {
       getDraft().reference = t.value;
     } else if (t.id === 'global-search-input') {
       state.searchQuery = t.value;
+      if (e.isComposing) return;
       const pos = t.selectionStart;
       render();
       const inp = document.getElementById('global-search-input');

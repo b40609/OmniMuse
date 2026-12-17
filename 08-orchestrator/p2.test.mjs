@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OwnerLibrary, versionOf } from './library.mjs';
 import { RoutineStore, normalizeSchedule, nextSlot, computeDueSlot } from './routines.mjs';
+import { suggestedAction, noticeBadge, searchOwnerRows } from './ui-app.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'omnimuse-p2-'));
@@ -124,4 +125,94 @@ test('P2 repeated manual run returns the existing receipt and stale controls can
   store.plan(r.routineId,{pauseUntil,previousPlan:null});
   assert.throws(()=>store.plan(r.routineId,{pauseUntil:null,previousPlan:null}),/新的排程設定/);
   assert.equal(store.get(r.routineId).pauseUntil,pauseUntil);
+});
+
+test('D13.01 同一時間提醒去重，重新啟動、已讀與完成狀態分開',()=>{
+  const dir=temp();
+  const change=body=>new OwnerLibrary(dir).change([],[],body,100);
+  const list=now=>new OwnerLibrary(dir).view([],[],undefined,now);
+  assert.throws(()=>change({action:'remind',label:'過去',due:100}));
+  for(let i=0;i<2;i++) change({action:'remind',label:'看報價',due:200});
+  assert.equal(list(199).notices.length,0);
+  assert.equal(list(200).reminders.length,1);
+  const [notice]=list(200).notices;
+  assert.equal(notice.level,1);
+  new OwnerLibrary(dir).change([],[],{action:'dismiss',notice:notice.id},201);
+  assert.equal(list(202).notices.length,0);
+  assert.equal(list(202).reminders.length,1);
+  change({action:'finish-reminder',id:notice.reminderId});
+  assert.equal(list(203).reminders.length,0);
+});
+
+test('D13.03 D13.04 週一收件可跨日提前，補跑窗口、時效和暫停不互相覆寫',async()=>{
+  const dir=temp();
+  const store=new RoutineStore(dir), ledger=new OrchestratorLedger(dir);
+  const start=Date.parse('2026-12-20T22:00Z');
+  const schedule={time:'00:15',type:'weekly',timeZone:'UTC',daysOfWeek:[1],
+    prepareMinutes:45,graceMinutes:5,freshMinutes:60};
+  for (const bad of [{prepareMinutes:-1},{graceMinutes:121},{freshMinutes:0.5}])
+    assert.throws(()=>normalizeSchedule({...schedule,...bad}));
+  const r=store.create({name:'週報',prompt:'整理',schedule},start);
+  const slot=nextSlot(r,start);
+  assert.deepEqual(slot,{key:'2026-12-21@00:15',due:Date.parse('2026-12-20T23:30Z'),deliverBy:Date.parse('2026-12-21T00:15Z')});
+  assert.equal(computeDueSlot(r,slot.due-1),null);
+  assert.equal(computeDueSlot(r,slot.due+300000),slot.key);
+  assert.equal(computeDueSlot(r,slot.due+300001),null);
+  assert.equal(computeDueSlot({...r,resumedAt:new Date(slot.due+1).toISOString()},slot.due+2),null);
+  const calls=[];
+  for(const nowMs of [slot.due,slot.due+1]) await store.tick({ledger,nowMs,submitAndWake:payload=>calls.push(payload)});
+  assert.equal(calls.length,1);
+  assert.match(calls[0].prompt,/整理.*2026-12-21T00:15.*60 分鐘/s);
+  assert.equal(nextSlot(store.get(r.routineId),slot.due).key,'2026-12-28@00:15');
+});
+
+test('D13.06 D13.07 跨夜安靜、例外、各連線密度與合併上限不清掉原件',()=>{
+  const list=[{id:'urgent',level:0},{id:'q',level:1,taskId:'a'},
+    {id:'v1',level:2,taskId:'b',bindingId:'one'},{id:'v2',level:2,taskId:'b',bindingId:'one'},
+    {id:'progress',level:3,taskId:'c',bindingId:'two'}];
+  const at=hour=>new Date(2026,1,5,hour);
+  const p={start:'22:00',end:'07:00'};
+  assert.equal(noticeBadge(list,p,at(22)),'');
+  assert.equal(noticeBadge(list,{...p,urgent:true},at(1)),'1');
+  assert.equal(noticeBadge(list,p,at(7)),'3');
+  assert.equal(noticeBadge(list,{density:{one:'decisions'}},at(12)),'2');
+  assert.equal(noticeBadge(list,{density:{two:'all'},limit:3},at(12)),'3+');
+  assert.equal(list.length,5);
+});
+
+test('D15.01 D15.02 以裝置日期、授權投影、兩字及正規化條件搜尋，其他動作僅產生建議',()=>{
+  const now=new Date(2026,11,18);
+  const rows=['甲','乙'].map((project,i)=>({project,worker:'w',kind:'artifacts',time:new Date(2026,11,10),
+    fields:{標題:'臺灣Ａ報價',助理:'小禾',交件:'表格'},content:'臺灣Ａ報價 小禾 表格',item:i}));
+  const find=query=>searchOwnerRows(rows,query,{type:'all',project:'甲',worker:'w'},now).matches.map(m=>m.item);
+  assert.deepEqual(find('報價'),[0]);
+  assert.deepEqual(find('上星期 台灣A 那份表格'),[0]);
+  assert.deepEqual(find('小禾上次整理的報價'),[0]);
+  assert.deepEqual(find('昨天報價'),[]);
+  assert.equal(suggestedAction('繼續修改上次的報告').value,'報告');
+  assert.equal(suggestedAction('以後請用繁體中文').field,'語言');
+  assert.equal(suggestedAction('明天提醒我核對').kind,'reminder');
+  assert.equal(suggestedAction('每週比價').kind,'routine');
+  assert.equal(suggestedAction('幫我找出報價').kind,'find');
+  assert.equal(suggestedAction('以後直接幫我付款'),null);
+});
+
+test('D14.07 核准綁定內容與段落，新版未核准，改選保留舊紀錄且舊請求無效',()=>{
+  const lib=new OwnerLibrary(temp()), task=root();
+  const view=()=>lib.view([task],[]).versions;
+  const old=view().first;
+  const adopt=(version,adoptionKey,at)=>lib.change([task],[],{action:'adopt',version,adoptionKey,
+    currentAttemptId:task.currentAttemptId,lines:[0]},at);
+  adopt(old.id,null,100);
+  task.attempts.push(output('new','第二版'));
+  task.currentAttemptId='new';
+  const next=view().new;
+  assert.equal(next.adopted,null);
+  assert.deepEqual(view().first.adopted,[0]);
+  adopt(next.id,next.adoptionKey,200);
+  assert.throws(()=>adopt(old.id,next.adoptionKey,300));
+  assert.deepEqual(view().first.previousApprovals,[{at:100,lines:[0]}]);
+  assert.equal(view().first.adopted,null);
+  task.attempts[0].summary='已變更';
+  assert.deepEqual(view().first.previousApprovals,[]);
 });

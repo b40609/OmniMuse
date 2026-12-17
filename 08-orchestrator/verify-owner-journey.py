@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 HARNESS = r"""
 import { createOrchestratorHandler } from './http.mjs';
@@ -26,7 +26,7 @@ store.confirmIdentity(bindingId,'fixture','test-owner',{name:'小禾',descriptio
 for await(const line of createInterface({input:process.stdin})) {
   const {url,method,body} = JSON.parse(line);
   if (url === 'profile') {
-    store.confirmIdentity(bindingId,'fixture','test-owner',{name:'小禾',avatar:body.avatar,description:'整理報價'});
+    store.confirmIdentity(bindingId,'fixture','test-owner',{name:'小禾',avatar:body.avatar,description:'整理報價',introduction:'我是小禾，擅長整理合約。'});
     console.log('{}');
     continue;
   }
@@ -83,13 +83,158 @@ for await(const line of createInterface({input:process.stdin})) {
     if (body.teamMode || body.requestedTarget !== 'omi' || body.includeMemory !== false) refuse();
     body.live=false;
   } else if(url.endsWith('/revise')) body.live=false;
-  else if(method!=='GET' && !['/operator/api/library','/operator/api/pause','/operator/api/resume'].includes(url) && !(url==='/operator/api/desk' && body.action==='preview')) refuse();
+  else if(method!=='GET' && !['/operator/api/drafts','/operator/api/library','/operator/api/pause','/operator/api/resume',
+      '/operator/api/native/alias','/operator/api/native/profile-sync','/operator/api/routines'].includes(url) &&
+      !/^\/operator\/api\/routines\/[a-z0-9_-]+\/plan$/.test(url) &&
+      !(url==='/operator/api/transfer' && body.action==='export') &&
+      !(url==='/operator/api/desk' && ['preview','rule','pause','resume','mode','reference','track','toggleTrack','plan','decision','step','sleep'].includes(body.action))) refuse();
   const req=Object.assign(Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]),{url,method,headers:{}});
   const res={writeHead(status,headers){this.status=status;this.headers=headers},end(data){this.data=data}};
   await h(req,res);
   console.log(JSON.stringify(res));
 }
 """
+
+
+def check_workspace(page, call, writes):
+    def click(act):
+        page.locator(f'[data-act="{act}"]').first.click()
+
+    def status():
+        return json.loads(call("/operator/api/status")["data"])["desk"]
+
+    def changed(act):
+        before = status()["revision"]
+        node = page.locator(f'[data-act="{act}"]').first.element_handle()
+        with page.expect_response("**/api/desk") as req:
+            node.click()
+        assert req.value.ok, req.value.text()
+        node.wait_for_element_state("hidden")
+        assert status()["revision"] == before + 1
+
+    original = page.input_value("#main-composer-input")
+    count = len(writes)
+    page.fill("#main-composer-input", "以後用繁體中文")
+    click("use-suggestion")
+    assert page.input_value("#desk-rule-val") == "以後用繁體中文"
+    assert (
+        page.locator('[data-act="desk-rule-field"][aria-pressed="true"]').inner_text()
+        == "語言"
+    )
+    click("rule-once")
+    assert page.input_value("#composer-once") == "以後用繁體中文"
+    page.fill("#composer-once", "")
+    page.fill("#main-composer-input", "找出報價")
+    click("use-suggestion")
+    assert page.input_value("#global-search-input") == "報價"
+    click("close-search")
+    page.fill("#main-composer-input", original)
+    page.click('header [data-sheet="notif"]')
+    page.locator("summary").filter(has_text="此裝置的提醒").click()
+    page.fill("#quiet-from", "22:00")
+    page.fill("#quiet-to", "07:00")
+    page.fill("#notice-limit", "4")
+    click("save-notifications")
+    assert page.input_value("#notice-limit") == "4"
+    assert len(writes) == count
+    click("close-sheet")
+    page.click('.nav-item[data-tab="muse"]')
+    page.locator("summary").filter(has_text="工作區暱稱").first.click()
+    page.locator(".alias-input").first.fill("報價助理")
+    click("save-alias")
+    page.locator("main strong").filter(has_text="報價助理").first.wait_for()
+    page.click('header [data-sheet="desk"]')
+    page.locator("summary").filter(has_text="外觀與每日摘要").click()
+    page.click('[data-field="accent"][data-val="mint"]')
+    page.click('[data-field="art"][data-val="hills"]')
+    page.click('[data-field="digest"]')
+    assert page.locator("html").get_attribute("data-accent") == "mint"
+    page.fill("#desk-rule-val", "先列結論")
+    page.click('[data-act="desk-rule-field"][data-val="格式"]')
+    assert page.input_value("#desk-rule-val") == "先列結論"
+    changed("desk-add-rule")
+    assert status()["rules"][0]["value"] == "先列結論"
+    changed("desk-pause-rule")
+    assert status()["rules"][0]["paused"]
+    changed("desk-pause-rule")
+    assert not status()["rules"][0]["paused"]
+    for mode in ("read", "project", "fresh", "normal"):
+        page.click(f'[data-act="desk-mode-pick"][data-val="{mode}"]')
+        changed("desk-save-mode")
+        assert status()["mode"] == mode
+    page.fill("#desk-plan-proj", "測試案")
+    page.fill("#desk-plan-title", "議價")
+    page.fill("#desk-plan-steps", "確認週期\n核對來源")
+    changed("desk-add-plan")
+    page.fill(".plan-note", "採用按月")
+    changed("desk-note")
+    page.fill(".plan-note", "改用季費")
+    page.once("dialog", lambda dialog: dialog.accept())
+    changed("desk-note")
+    assert status()["plans"][0]["notes"][1]["supersedes"] == 0
+    assert page.locator(".decision-facts s").inner_text() == "採用按月"
+    click("close-sheet")
+    page.click('.nav-item[data-tab="home"]')
+    page.click("#composer-preview-details summary")
+    page.fill("#composer-project", "測試案")
+    page.check("#composer-decisions")
+    click("preview-desk")
+    page.wait_for_selector("#workspace-preview")
+    preview = page.locator("#workspace-preview").inner_text()
+    assert "改用季費" in preview and "採用按月" not in preview
+    page.uncheck("#composer-decisions")
+    assert "請重新預覽" in page.locator("#workspace-preview").inner_text()
+    page.fill("#composer-project", "")
+    page.click('header [data-sheet="desk"]')
+    page.fill(".plan-note", "已確認月數")
+    changed("desk-step")
+    assert status()["plans"][0]["steps"][0]["decision"] == "已確認月數"
+    changed("desk-sleep-plan")
+    assert status()["plans"][0]["sleeping"]
+    click("close-sheet")
+    page.click('.nav-item[data-tab="tasks"]')
+    page.click('[data-sheet="new-routine"]')
+    page.fill("#rt-name", "只測下一時段")
+    page.fill("#rt-prompt", "整理測試案")
+    page.click('[data-act="rt-cycle"][data-val="weekly"]')
+    page.click('[data-act="rt-day"][data-val="2"]')
+    assert page.input_value("#rt-prompt") == "整理測試案"
+    page.locator("summary").filter(has_text="交付時間、資料時效").click()
+    page.fill("#rt-prepareMinutes", "30")
+    page.fill("#rt-graceMinutes", "10")
+    page.fill("#rt-freshMinutes", "60")
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("submit-routine")
+    page.wait_for_selector('[data-act="routine-skip"]')
+
+    def routine():
+        return json.loads(call("/operator/api/routines")["data"])["routines"][0]
+
+    timing = routine()
+    assert timing["next"]["deliverBy"] - timing["next"]["due"] == 1800000
+    assert timing["schedule"]["graceMinutes"] == 10
+    assert timing["schedule"]["freshMinutes"] == 60
+    slot = timing["next"]["key"]
+    click("routine-skip")
+    page.get_by_text("取消略過", exact=True).wait_for()
+    assert routine()["skipSlot"] == slot and routine()["next"]["key"] != slot
+    click("routine-skip")
+    page.get_by_text("略過一次", exact=True).wait_for()
+    assert routine()["next"]["key"] == slot and routine()["runCount"] == 0
+    assert not any(path.endswith("/run") for path, _ in writes)
+    page.click('.nav-item[data-tab="home"]')
+    page.wait_for_selector(".home-landscape")
+    assert any(
+        s in page.inner_text("main") for s in ("晨間簡報", "晚間回顧", "本日工作摘要")
+    )
+    page.locator("summary").filter(has_text="新增一次性提醒").click()
+    page.fill("#rem-label", "查看議價結果")
+    page.fill("#rem-due", "2099-02-01T12:34")
+    click("remind")
+    page.get_by_text("查看議價結果", exact=True).wait_for()
+    click("finish-reminder")
+    page.get_by_text("查看議價結果", exact=True).wait_for(state="detached")
+    assert not json.loads(call("/operator/api/tasks")["data"])["library"]["reminders"]
 
 
 def measure():
@@ -115,6 +260,7 @@ def measure():
             return json.loads(proc.stdout.readline())
 
         posted = []
+        writes = []
         stage = "new"
         errors = []
         browser = pw.webkit.launch(headless=True)
@@ -150,6 +296,8 @@ def measure():
                     }
                 )
                 return
+            if body:
+                writes.append((path, body))
             result = call(path, req.method, body)
             if path == "/operator/api/status" and stage != "ready":
                 status = json.loads(result["data"])
@@ -199,6 +347,7 @@ def measure():
             page.click('[data-act="refresh"]')
             page.wait_for_selector('[data-act="finish-onboarding"]')
             assert "小禾" in page.locator("h1").inner_text()
+            assert page.inner_text(".native-intro") == "我是小禾，擅長整理合約。"
             page.click('[data-act="finish-onboarding"]')
             page.wait_for_selector("#main-composer-input")
             out = {}
@@ -288,6 +437,9 @@ def measure():
             assert not posted
             call("wake")
             page.locator('[data-act="refresh"]').first.evaluate("e=>e.click()")
+            page.wait_for_selector('[data-act="reconfirm-target"]')
+            assert page.is_disabled("#composer-submit-btn")
+            page.click('[data-act="reconfirm-target"]')
             page.wait_for_selector("#composer-submit-btn:enabled")
             page.click("#composer-preview-details summary")
             page.fill("#composer-once", "保留原幣")
@@ -324,23 +476,95 @@ def measure():
                         "es=>es.some(e=>e.getBoundingClientRect().top<innerHeight-140)"
                     ),
                 )
+                page.click(".decision-spotlight summary")
+                page.click('[data-when="delivery"]')
+                page.wait_for_selector('[data-later="0"]')
+                assert "新交件時" in page.locator("main").inner_text()
+                assert (
+                    json.loads(call("/operator/api/tasks")["data"])["tasks"][0][
+                        "status"
+                    ]
+                    == "waiting_input"
+                )
+                page.click('[data-later="0"]')
+                desk = browser.new_page(viewport={"width": 1280, "height": 850})
+                desk.on("pageerror", lambda e: errors.append(str(e)))
+                desk.on(
+                    "console",
+                    lambda msg: (
+                        errors.append(msg.text) if msg.type == "error" else None
+                    ),
+                )
+                desk.route("**/*", route)
+                desk.set_default_timeout(6500)
+                desk.goto("https://fixture.invalid/operator/orchestrator")
+                desk.fill(".reply-input", "保留桌面草稿")
                 page.locator('[data-act="pick-q-opt"]').first.click()
                 assert page.input_value(".reply-input") == "按月"
                 with page.expect_response("**/answer"):
                     page.click('[data-act="answer-q"]')
                 page.wait_for_selector(".decision-spotlight", state="detached")
+                desk.locator('[data-act="refresh"]').first.click()
+                desk.wait_for_selector(".stale-reply")
+                assert "按月" in desk.locator(".stale-reply").inner_text()
+                assert "保留桌面草稿" in desk.locator(".stale-reply").inner_text()
+                assert not desk.locator('[data-act="answer-q"]').count()
+                assert sum(path.endswith("/answer") for path, _ in writes) == 1
+                page.fill("#main-composer-input", "手機草稿")
+                for tab in (page, desk):
+                    tab.locator("#composer-preview-details summary").first.click()
+                    tab.click("#draft-shelf summary")
+                page.click('[data-act="save-draft"]')
+                page.wait_for_selector("#draft-list button")
+                desk.fill("#main-composer-input", "桌面獨立草稿")
+                desk.click('[data-act="save-draft"]')
+                desk.wait_for_selector('#draft-list .reading:has-text("手機草稿")')
+                assert desk.input_value("#main-composer-input") == "桌面獨立草稿"
+                page.click('[data-act="list-drafts"]')
+                page.wait_for_selector('#draft-list .reading:has-text("桌面獨立草稿")')
+                assert page.input_value("#main-composer-input") == "手機草稿"
+                page.fill("#main-composer-input", "")
+                page.locator("#draft-list .decision-facts").filter(
+                    has_text="桌面獨立草稿"
+                ).locator('[data-act="load-draft"]').click()
+                expect(page.locator("#main-composer-input")).to_have_value(
+                    "桌面獨立草稿"
+                )
+                assert len(posted) == 1
+                desk.close()
                 call("done")
                 page.reload()
                 page.locator('[data-act="open-artifact"]').first.click()
                 page.wait_for_selector(".rev-input")
                 page.wait_for_timeout(350)
+                page.locator(".seg-chk").first.check()
                 page.fill(".rev-input", "全部按月，保留原幣")
                 with page.expect_response("**/revise"):
                     page.click('[data-act="submit-revise"]')
-                page.wait_for_timeout(250)
+                assert "僅修改 v1 第 1 段" in next(
+                    body["feedback"]
+                    for path, body in writes
+                    if path.endswith("/revise")
+                )
+                page.wait_for_selector('[data-act="submit-revise"]:disabled')
                 call("done")
                 page.reload()
                 page.click('[data-act="toggle-search"]')
+                page.fill("#global-search-input", "找今天的報價")
+                assert (
+                    page.locator('.search-panel [data-act="open-artifact"]').count()
+                    == 2
+                )
+                page.fill("#global-search-input", "找上週的報價")
+                assert (
+                    page.locator('.search-panel [data-act="open-artifact"]').count()
+                    == 0
+                )
+                page.click('.search-panel [data-val="上週"]')
+                assert (
+                    page.locator('.search-panel [data-act="open-artifact"]').count()
+                    == 2
+                )
                 page.fill("#global-search-input", "報價")
                 assert (
                     page.locator('.search-panel [data-act="open-artifact"]').count()
@@ -352,7 +576,54 @@ def measure():
                 page.click('[data-act="artifact-sub"][data-val="diff"]')
                 assert "72000" in page.locator(".diff-del").inner_text()
                 assert "6000" in page.locator(".diff-add").inner_text()
+                page.click('[data-act="diff-mode"][data-val="side"]')
+                assert page.locator(".diff-pair").count() == 2
+                page.click('[data-act="diff-mode"][data-val="summary"]')
+                assert page.locator(".diff-item").count() == 1
                 page.click('[data-act="artifact-sub"][data-val="read"]')
+                page.fill("#find-paragraph", "稅額")
+                page.click('[data-act="find-next"]')
+                assert page.locator(".located").get_attribute("data-pos") == "1"
+                page.locator('[data-act="mark-read-pos"]').last.click()
+                page.wait_for_selector('.saved-position[data-pos="1"]')
+                page.click('[data-act="pin-artifact"]')
+                page.wait_for_selector('[data-act="pin-artifact"][data-next="0"]')
+                tomorrow = browser.new_page(viewport={"width": 1280, "height": 850})
+                tomorrow.on("pageerror", lambda e: errors.append(str(e)))
+                tomorrow.on(
+                    "console",
+                    lambda m: errors.append(m.text) if m.type == "error" else None,
+                )
+                tomorrow.set_default_timeout(6500)
+                tomorrow.route("**/*", route)
+                next_day_ms = page.evaluate("Date.now()+86400000")
+                tomorrow.clock.set_fixed_time(next_day_ms / 1000)
+                tomorrow.goto("https://fixture.invalid/operator/orchestrator")
+                assert tomorrow.evaluate("Date.now()") == next_day_ms
+                badge = (
+                    tomorrow.locator(".flat-row")
+                    .filter(has_text="已釘選")
+                    .filter(has_text="v2 · 第 2 段")
+                )
+                badge.locator('[data-act="open-artifact"]').click()
+                tomorrow.wait_for_selector('.saved-position[data-pos="1"]')
+                tomorrow.keyboard.press("Control+k")
+                tomorrow.fill("#global-search-input", "昨天報價")
+                expect(
+                    tomorrow.locator('.search-panel [data-act="open-artifact"]')
+                ).to_have_count(2)
+                tomorrow.locator(
+                    '.search-panel [data-act="open-artifact"]'
+                ).last.click()
+                expect(tomorrow.locator(".open-version")).to_have_count(2)
+                tomorrow.locator(".desktop-layout summary").click()
+                tomorrow.click('[data-field="columns"][data-val="wide"]')
+                assert tomorrow.locator("html").get_attribute("data-columns") == "wide"
+                tomorrow.locator(
+                    '.open-version [data-act="close-version"]'
+                ).last.click()
+                expect(tomorrow.locator(".open-version")).to_have_count(1)
+                tomorrow.close()
                 assert page.locator(".seg-chk:checked").count() == 0
                 page.locator(".seg-chk").first.check()
                 with page.expect_response("**/library"):
@@ -370,9 +641,22 @@ def measure():
                 page.click('[data-act="start-review-from-artifact"]')
                 assert page.locator('[data-act="submit-room"]').is_disabled()
                 assert not page.locator("#room-preview").count()
+                page.click('[data-act="close-sheet"]')
+                page.click('.nav-item[data-tab="home"]')
+                page.fill("#main-composer-input", "完全獨立的私人草稿")
+                page.click('[data-act="toggle-search"]')
+                page.fill("#global-search-input", "報價")
+                page.locator('.search-panel [data-act="artifact-copy"]').first.click()
+                assert page.input_value("#main-composer-input") == ""
+                assert "不帶入內容" in page.locator("main").inner_text()
+                page.click('[data-act="clear-context-banner"]')
+                assert page.input_value("#main-composer-input") == "完全獨立的私人草稿"
+                assert len(posted) == 1
                 call("public-result")
                 page.reload()
-                page.locator('[data-act="open-artifact"]').first.click()
+                page.locator(".flat-row").filter(has_text="私人標題").locator(
+                    '[data-act="open-artifact"]'
+                ).first.click()
                 page.wait_for_selector(".seg-chk")
                 page.wait_for_timeout(300)
                 page.locator(".seg-chk").first.check()
@@ -388,6 +672,16 @@ def measure():
                 assert not page.is_checked("#rm-confirm")
                 assert "請重新核對" in page.locator("#room-preview").inner_text()
                 page.click('[data-act="close-sheet"]')
+                page.click('.nav-item[data-tab="home"]')
+                check_workspace(page, call, writes)
+                page.click('.nav-item[data-tab="muse"]')
+                page.locator("summary").filter(has_text="原生資料 ·").first.click()
+                page.once("dialog", lambda d: d.accept())
+                page.click('[data-act="profile-sync"][data-enabled="0"]')
+                page.wait_for_selector('[data-act="profile-sync"][data-enabled="1"]')
+                assert "已停止同步此連線" in page.inner_text("main")
+                assert "報價助理" in page.inner_text("main")
+                assert not page.locator("main img").count()
                 page.click('.nav-item[data-tab="home"]')
                 page.fill("#main-composer-input", "僅交給小禾的私人草稿")
                 call("rebind")

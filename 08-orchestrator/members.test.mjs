@@ -1847,3 +1847,107 @@ test('P4 移轉排程禁止暫停時補做，啟用與送出都要重新核對�
   assert.equal(routines.get(r.routineId).enabled,false);
   assert.deepEqual(ledger.listTasks(),[]);
 });
+
+test('D04.03 補充只回到原接單者，採用與拒絕保留理由，重送與舊畫面不覆寫', async t => {
+  const {owner,pair} = await teamFixture(t);
+  const worker = await pair({workerId:'omi'});
+  const other = await pair({workerLabel:'另一位',automatic:false});
+  const root = (await owner('tasks',{requestedTarget:'omi',expectedBindingId:worker.bindingId,
+    title:'合成研究',prompt:'只核對原表',allowSharing:false,includeMemory:false,kind:'background',live:false})).json;
+  const ids = {taskId:root.task.taskId,attemptId:root.attempt.attemptId};
+  const path='tasks/'+ids.taskId+'/supplement';
+  const request={...ids,id:crypto.randomUUID(),text:'核對原幣',previous:null,bindingId:worker.bindingId};
+  assert.equal((await owner(path,request)).status,409);
+  assert.equal((await worker.cmd('task.claim',ids)).status,200);
+  assert.equal((await owner(path,{...request,bindingId:other.bindingId})).status,409);
+  for (let i=0;i<2;i++) assert.equal((await owner(path,request)).status,200);
+  assert.equal((await owner(path,{...request,text:'更動'})).status,409);
+  assert.equal((await owner(path,{...request,id:crypto.randomUUID()})).status,409);
+  assert.equal(JSON.stringify(await other.poll()).includes('核對原幣'),false);
+  const [resume]=(await worker.poll()).resumedTasks;
+  assert.deepEqual(resume.supplements.map(s=>s.text),['核對原幣']);
+  assert.equal((await worker.cmd('task.complete',{...ids,summary:'提前完成'})).status,409);
+  const decision={...ids,supplement:{id:request.id,status:'accepted',reason:'保留原欄'}};
+  assert.equal((await other.cmd('task.progress',decision)).status,403);
+  assert.equal((await worker.cmd('task.progress',decision)).status,200);
+  assert.equal((await worker.cmd('task.progress',decision)).status,409);
+  assert.equal((await owner(path,{...request,withdraw:true})).status,409);
+  const second={...request,id:crypto.randomUUID(),previous:request.id,text:'找出額外來源'};
+  assert.equal((await owner(path,second)).status,200);
+  assert.equal((await worker.cmd('task.progress',{...ids,supplement:{id:second.id,status:'declined',reason:'沒有授權'}})).status,200);
+  const third={...request,id:crypto.randomUUID(),previous:second.id,text:'額外說明'};
+  assert.equal((await owner(path,third)).status,200);
+  assert.equal((await owner(path,{...third,withdraw:true})).status,200);
+  assert.equal((await worker.poll()).resumedTasks.length,0);
+  assert.equal((await worker.cmd('task.complete',{...ids,summary:'已保留原欄'})).status,200);
+  const [task]=(await owner('tasks')).json.tasks;
+  assert.equal(task.prompt,'只核對原表');
+  assert.deepEqual(task.attempts[0].supplements.map(s=>s.status),['accepted','declined','withdrawn']);
+  assert.equal((await owner(path,third)).status,409);
+});
+
+test('D09.06 同步草稿維持兩端版本，隔離專案、助理、換綁與一般查詢',async t=>{
+  const {owner,pair}=await teamFixture(t);
+  const {bindingId}=await pair({workerId:'omi'});
+  const draft={workerId:'omi',bindingId,project:'甲',action:'save-draft',text:'手機未完成',privateOnly:true};
+  const save=patch=>owner('drafts',{...draft,...patch});
+  const first=await save({});
+  assert.equal(first.status,200);
+  const id=first.json.drafts[0].id;
+  assert.equal((await save({})).json.drafts.length,1);
+  assert.equal((await save({text:'桌機未完成'})).json.drafts.length,2);
+  assert.deepEqual((await save({action:'list',project:'乙'})).json.drafts,[]);
+  assert.equal((await save({workerId:'muse-trial'})).status,409);
+  assert.equal((await owner('library',draft)).status,409);
+  assert.doesNotMatch(JSON.stringify((await owner('tasks')).json),/未完成/);
+  assert.equal((await save({action:'remove-draft',id})).status,409);
+  assert.deepEqual((await save({action:'remove-draft',id,confirm:true})).json.drafts.map(d=>d.text),['桌機未完成']);
+  const fresh=await pair({workerId:'omi'});
+  assert.equal((await save({action:'list'})).status,409);
+  assert.deepEqual((await save({bindingId:fresh.bindingId,action:'list'})).json.drafts,[]);
+});
+
+test('D10.09 D11.06 同步資料由本人控制，舊畫面不能清除新資料或改選主助理',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const store=srv.handler.nativeStore;
+  const {workerId,bindingId}=await pair({workerId:'omi'});
+  const sync=()=>store.confirmIdentity(bindingId,'fixture','first',{name:'合成助理',description:'私人簡介'});
+  sync();
+  const profile=()=>store.ownerProfiles()[bindingId];
+  const previous=profile().syncedAt;
+  const request={workerId,bindingId,previous,enabled:false,confirm:true};
+  assert.equal((await owner('native/profile-sync',{...request,previous:'stale'})).status,409);
+  assert.equal((await owner('native/profile-sync',{...request,confirm:false})).status,409);
+  assert.equal(profile().description,'私人簡介');
+  assert.ok(store.setOwnerAlias(bindingId,'本機名稱',''));
+  assert.equal((await owner('native/profile-sync',request)).status,200);
+  sync();
+  assert.deepEqual(profile(),{alias:'本機名稱'});
+  assert.equal(store.getBinding(bindingId).status,'ready');
+  assert.equal((await owner('native/profile-sync',{...request,previous:null,enabled:true})).status,200);
+  assert.equal(profile().name,undefined);
+  sync();
+  assert.equal(profile().name,'合成助理');
+  const other=await pair({workerLabel:'新助理',automatic:false});
+  const choose={workerId:other.workerId,bindingId:other.bindingId,previousPrimary:workerId};
+  assert.equal((await owner('native/primary',{...choose,previousBinding:'stale'})).status,409);
+  assert.equal((await owner('native/primary',{...choose,previousBinding:bindingId})).status,200);
+  assert.equal((await owner('native/primary',{...choose,previousBinding:bindingId})).status,409);
+});
+
+test('D10.07 空白工作區首位自有且未出借的助理成為主助理，後續接入與重連不搶角色',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const first=await pair({workerLabel:'首位連接',automatic:false});
+  const view=async()=> (await owner('status')).json;
+  const initial=await view();
+  assert.equal(initial.primaryWorkerId,first.workerId);
+  assert.equal(initial.workers[first.workerId].personalContextAllowed,false);
+  assert.equal(initial.workers[first.workerId].lendable,false);
+  assert.ok(!initial.nativeBindings.find(b=>b.bindingId===first.bindingId).automatic);
+  const second=await pair({workerId:'omi',automatic:false});
+  assert.equal((await view()).primaryWorkerId,first.workerId);
+  assert.equal((await owner('native/primary',{workerId:second.workerId,bindingId:second.bindingId})).status,200);
+  srv.handler.nativeStore.revokeBinding(second.bindingId);
+  await pair({workerLabel:'後續接入',automatic:false});
+  assert.equal((await view()).primaryWorkerId,second.workerId);
+});

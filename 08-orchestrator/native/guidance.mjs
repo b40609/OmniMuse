@@ -58,6 +58,10 @@ function matchGoal(goal) {
   return catalog.find(s => s.intent.test(goal));
 }
 
+export function skillTitle(id) {
+  return catalog.find(skill => skill.id === id)?.title || '其他專長';
+}
+
 export function skillFor(goal, parentGoal = '') {
   if (skip.test(goal) || skip.test(parentGoal)) return null;
   const skill = matchGoal(goal) || matchGoal(parentGoal);

@@ -85,6 +85,17 @@ function rulesFor(ctx,workerId,bindingId,project,omit=null) {
   return [...chosen.values()];
 }
 
+// Only a deliberate preview can pin a decision. Never substitute new text on a later poll.
+function activeDecisions(desk,project) {
+  if (!project || desk.mode==='fresh') return [];
+  return desk.plans.filter(p=>p.project===project && !p.sleeping).flatMap(p=>{
+    const replaced = new Set(p.notes.map(n=>n.supersedes));
+    return p.notes.flatMap((note,i)=>replaced.has(i) ? [] : [{
+      id:'decision:'+p.id+':'+i, scope:'decision', field:p.title+' · 已確認事項 '+(i+1), value:note.value
+    }]);
+  });
+}
+
 export function resolveRequest(ctx,body) {
   const {state}=ctx;
   const {workerId,bindingId}=body;
@@ -94,10 +105,13 @@ export function resolveRequest(ctx,body) {
   const rules=rulesFor(ctx,workerId,bindingId,project).filter(r=>r.field!==once?.field);
   const refs=project ? state.desk.references.filter(r=>r.bindingId===bindingId && r.project===project)
     .map(r=>({...r,...resolveRef(ctx,r)})).filter(r=>!r.issue) : [];
-  const sources=[...rules,...refs].map(r=>r.id);
-  if (refs.reduce((n,r)=>n+r.value.length,0)>8000) refuse('正式參考超過 8000 字，請先暫停不需要的項目。');
+  const decisions=body.includeDecisions===true ? activeDecisions(state.desk,project) : [];
+  if (body.includeDecisions===true && !decisions.length) refuse('此專案沒有可使用的已確認事項，請核對專案、休眠狀態與記憶模式。');
+  const sources=[...rules,...refs,...decisions].map(r=>r.id);
+  if ([...refs,...decisions].reduce((n,r)=>n+r.value.length+(r.field?.length ?? 0),0)>8000) refuse('正式參考與決定超過 8000 字，請先暫停不需要的項目。');
   return {project,workerId,bindingId,once,sources,revision:state.desk.revision,
-    preview:[...rules,...(once?[once]:[]),...refs].map(r=>({field:r.field||r.title,scope:r.scope||'reference',value:r.value}))};
+    ...(decisions.length ? {includeDecisions:true} : {}),
+    preview:[...rules,...(once?[once]:[]),...refs,...decisions].map(r=>({field:r.field||r.title,scope:r.scope||'reference',value:r.value}))};
 }
 
 export function pinRequest(ctx,body) {
@@ -123,6 +137,10 @@ export function attachment(ctx,task,attempt) {
   if (pin.once) lines.push('本次 · '+pin.once.field+'　'+pin.once.value);
   for (const rule of rulesFor(ctx,pin.workerId,pin.bindingId,pin.project))
     if (pin.sources.includes(rule.id)) lines.push(rule.field+'　'+rule.value);
+  if (pin.includeDecisions) {
+    for (const note of activeDecisions(ctx.state.desk,pin.project))
+      if (pin.sources.includes(note.id)) lines.push(note.field+'　'+note.value);
+  }
   for (const ref of ctx.state.desk.references) {
     if (!pin.sources.includes(ref.id) || ref.project!==pin.project || ref.bindingId!==pin.bindingId) continue;
     const {issue,value}=resolveRef(ctx,ref);
@@ -238,7 +256,16 @@ export function changeDesk(ctx,body) {
     const p=find(d.plans);
     if (action==='sleep') p.sleeping=!p.sleeping;
     else if (p.sleeping) refuse('請先喚醒計畫。');
-    else if (action==='decision') p.notes.push({at:now,value:text(body.value,400)});
+    else if (action==='decision') {
+      const note = {at:now,value:text(body.value,400)};
+      if (body.supersedes !== undefined) {
+        const index = body.supersedes;
+        if (!Number.isInteger(index) || !p.notes[index] || p.notes.some(n=>n.supersedes===index))
+          refuse('此決定已變更，請確認目前生效的版本。');
+        note.supersedes = index;
+      }
+      p.notes.push(note);
+    }
     else {
       const i=p.steps.findIndex(s=>!s.done);
       if (i<0 || i!==body.index) refuse('請先完成前一個里程碑。');

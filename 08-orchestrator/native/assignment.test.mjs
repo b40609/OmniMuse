@@ -67,3 +67,23 @@ test('P3 whole-plan assignment reserves scarce skills, pinned workers and daily 
   assert.deepEqual(plan([{}, {skill}, {workerId:'a'}]).map(x=>x.target.id), ['b','a','a']);
   assert.equal(plan([{workerId:'offline'}]), undefined);
 });
+
+test('D05.06 私人能力統計與派工共用樣本和重設範圍，排除其他連線和借用',async()=>{
+  const {reviewedSkills}=await import('./assignment.mjs');
+  const tasks=reviewed(1);
+  tasks[1].createdAt='2026-01-01T00:00Z';
+  tasks[1].attempts[0].updatedAt='2026-01-01T00:03Z';
+  const desk={mode:'normal'};
+  const view=()=>reviewedSkills({tasks,desk},{workerId:'omi',bindingId:'primary'},['helper-b']);
+  assert.deepEqual(view()['helper-b'],[{skill:'比較費用',first:1,total:1,averageMinutes:3}]);
+  desk.mode='project';
+  assert.deepEqual(view(),{});
+  desk.mode='normal';
+  desk.skillResets={primary:{'helper-b':Date.parse('2026-01-02T00:00Z')}};
+  assert.deepEqual(view(),{});
+  assert.equal(pick(tasks,{resets:desk.skillResets}).target.id,'a');
+  tasks[1].createdAt='2026-01-03T00:00Z';
+  assert.equal(pick(tasks,{resets:desk.skillResets}).target.id,'b');
+  tasks[1].grantId='grant';
+  assert.deepEqual(view(),{});
+});

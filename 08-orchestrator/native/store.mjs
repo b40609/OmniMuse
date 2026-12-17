@@ -174,7 +174,7 @@ export class NativeProtocolStore {
       b.identityKey = key;
       // Only an authenticated adapter can supply these optional display fields.
       // A new binding never inherits profile data from a previous occupant.
-      if (profile !== undefined && b.ownerMemberId === 'owner') {
+      if (profile !== undefined && b.ownerMemberId === 'owner' && !b.profileDisabled) {
         const display = { syncedAt: new Date().toISOString() };
         for (const field of ['name', 'description', 'appearance', 'language', 'tone', 'personality', 'introduction']) {
           const value = profile?.[field];
@@ -194,9 +194,37 @@ export class NativeProtocolStore {
   }
 
   ownerProfiles() {
-    return Object.fromEntries(Object.values(this.load().bindings)
-      .filter(b => b.ownerMemberId === 'owner' && b.status === 'ready' && b.identityKey && b.ownerProfile)
-      .map(b => [b.bindingId, b.ownerProfile]));
+    const {bindings, ownerAliases = {}} = this.load();
+    return Object.fromEntries(Object.values(bindings)
+      .filter(b => b.ownerMemberId === 'owner' && b.status === 'ready' && b.identityKey &&
+        (b.ownerProfile || ownerAliases[b.identityKey]))
+      .map(b => [b.bindingId, { ...b.ownerProfile, ...(ownerAliases[b.identityKey] ?
+        { alias:ownerAliases[b.identityKey] } : {}) } ]));
+  }
+
+  setProfileSync(bindingId, enabled, previous) {
+    return this.mutate(state=>{
+      const b=state.bindings[bindingId];
+      if (b?.ownerMemberId!=='owner' || b.status!=='ready' || !b.identityKey ||
+          typeof enabled!=='boolean' || enabled!==!!b.profileDisabled ||
+          previous!==(b.ownerProfile?.syncedAt ?? null)) return false;
+      b.profileDisabled=!enabled;
+      if (!enabled) delete b.ownerProfile;
+      return true;
+    });
+  }
+
+  setOwnerAlias(bindingId, alias, previous) {
+    return this.mutate(state => {
+      const b = state.bindings[bindingId];
+      if (b?.ownerMemberId !== 'owner' || b.status !== 'ready' || !b.identityKey ||
+          typeof alias !== 'string' || alias.length > 80 || /[\x00-\x1f]/u.test(alias) ||
+          (state.ownerAliases?.[b.identityKey] || '') !== previous) return false;
+      state.ownerAliases ??= {};
+      if (alias.trim()) state.ownerAliases[b.identityKey] = alias.trim();
+      else delete state.ownerAliases[b.identityKey];
+      return true;
+    });
   }
 
   publicBinding(b) {

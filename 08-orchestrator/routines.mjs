@@ -69,7 +69,9 @@ function calendarSlot(schedule, day) {
     const due = wall - offset;
     const check = wallTime(due, schedule);
     if (check.dateKey === lp.dateKey && check.minuteOfDay === target.minuteOfDay)
-      return { key: lp.dateKey + '@' + target.text, due };
+      return { key: lp.dateKey + '@' + target.text,
+        due: due - (schedule.prepareMinutes || 0) * 60000,
+        ...(schedule.prepareMinutes ? { deliverBy: due } : {}) };
   }
   return null;
 }
@@ -113,6 +115,15 @@ export function normalizeSchedule(raw = {}) {
     ? Math.max(-720, Math.min(840, raw.timezoneOffsetMinutes))
     : DEFAULT_TZ_OFFSET_MIN;
 
+  const timing = {};
+  for (const [name,max] of [['graceMinutes',120],['prepareMinutes',720],['freshMinutes',10080]]) {
+    if (raw[name] === undefined) continue;
+    if (!Number.isInteger(raw[name]) || raw[name] < (name==='graceMinutes' ? 1 : 0) || raw[name]>max)
+      throw new PolicyError('invalid-time', '請確認準備、補跑與資料時效分鐘數。');
+    timing[name]=raw[name];
+  }
+  if (type==='interval' && timing.prepareMinutes)
+    throw new PolicyError('invalid-time','間隔排程不支援預定交付。');
   const zone = raw.timeZone ? { timeZone: String(raw.timeZone).trim() } : {};
   if (zone.timeZone) wallTime(Date.now(), zone);
   if (type === 'interval') {
@@ -120,7 +131,7 @@ export function normalizeSchedule(raw = {}) {
     if (!Number.isInteger(intervalMinutes) || intervalMinutes < 15 || intervalMinutes > 10_080) {
       throw new PolicyError('invalid-interval', 'intervalMinutes must be an integer between 15 and 10080');
     }
-    return { type, intervalMinutes, timezoneOffsetMinutes: tzOffsetMinutes, ...zone };
+    return { type, intervalMinutes, timezoneOffsetMinutes: tzOffsetMinutes, ...zone, ...timing };
   }
 
   const parsedTime = parseTimeHHMM(raw.time || '08:30');
@@ -131,15 +142,15 @@ export function normalizeSchedule(raw = {}) {
     if (!days.length) {
       throw new PolicyError('invalid-days-of-week', 'Weekly schedule requires at least one day (0=Sun..6=Sat)');
     }
-    return { type, time: parsedTime.text, daysOfWeek: days, timezoneOffsetMinutes: tzOffsetMinutes, ...zone };
+    return { type, time: parsedTime.text, daysOfWeek: days, timezoneOffsetMinutes: tzOffsetMinutes, ...zone, ...timing };
   }
 
-  return { type, time: parsedTime.text, timezoneOffsetMinutes: tzOffsetMinutes, ...zone };
+  return { type, time: parsedTime.text, timezoneOffsetMinutes: tzOffsetMinutes, ...zone, ...timing };
 }
 
 // Skip missed slots on resume. A late wake has a bounded grace period.
 export function computeDueSlot(routine, nowMs, globalResume = null) {
-  const eligible = due => nowMs - due <= 120 * 60_000 &&
+  const eligible = due => nowMs - due <= (sched.graceMinutes ?? 120) * 60_000 &&
     ![routine.resumedAt, routine.pauseUntil, globalResume].some(at => Date.parse(at) > due);
   const sched = routine.schedule;
   if (!sched) return null;
@@ -155,7 +166,7 @@ export function computeDueSlot(routine, nowMs, globalResume = null) {
   }
 
   const today = Date.parse(wallTime(nowMs, sched).dateKey);
-  for (const day of [today, today - 86400000]) {
+  for (const day of [today + 86400000, today, today - 86400000]) {
     const slot = calendarSlot(sched, day);
     if (!slot || slot.due > nowMs || !eligible(slot.due)) continue;
     if (slot.key === routine.skipSlot || slot.key <= (routine.lastTriggeredSlot || '')) return null;
@@ -171,12 +182,13 @@ export function formatScheduleLabel(sched) {
       ? `每 ${sched.intervalMinutes / 60} 小時`
       : `每 ${sched.intervalMinutes} 分鐘`;
   }
-  if (sched.type === 'daily') return `每日 ${sched.time}`;
-  if (sched.type === 'weekdays') return `平日（週一～五）${sched.time}`;
+  const when = sched.prepareMinutes ? sched.time + ' 希望交付 · 提前 ' + sched.prepareMinutes + ' 分鐘開始' : sched.time;
+  if (sched.type === 'daily') return `每日 ${when}`;
+  if (sched.type === 'weekdays') return `平日（週一～五）${when}`;
   if (sched.type === 'weekly') {
     const names = ['日', '一', '二', '三', '四', '五', '六'];
     const label = (sched.daysOfWeek || []).map(d => '週' + names[d]).join('、');
-    return `每週 ${label} ${sched.time}`;
+    return `每週 ${label} ${when}`;
   }
   return sched.type;
 }
@@ -257,6 +269,8 @@ export class RoutineStore {
       intervalMinutes: input.intervalMinutes ? Number(input.intervalMinutes) : undefined,
     });
 
+    if ((schedule.prepareMinutes || schedule.freshMinutes) && prompt.length>3800)
+      throw new PolicyError('invalid-schedule','設定時效的排程請將指示限制在 3800 字內。');
     const ts = nowIso(nowMs);
     const routine = {
       ...(transferId ? {transferId} : {}),
@@ -288,7 +302,7 @@ export class RoutineStore {
       routine.resumedAt = ts;
       const lp = wallTime(nowMs, schedule);
       const target = parseTimeHHMM(schedule.time);
-      if (lp.minuteOfDay >= target.minuteOfDay) {
+      if (!schedule.prepareMinutes && lp.minuteOfDay >= target.minuteOfDay) {
         routine.lastTriggeredSlot = `${lp.dateKey}@${target.text}`;
       }
     }
@@ -422,9 +436,17 @@ export class RoutineStore {
       }
     }
 
+    const instructions = [];
+    if (!manual && r.schedule.prepareMinutes) {
+      const slot = calendarSlot(r.schedule, Date.parse(slotKey.split('@')[0]));
+      if (!slot || slot.key!==slotKey) throw new PolicyError('invalid-time','交付時段已變更');
+      instructions.push('希望交付時間 '+nowIso(slot.deliverBy)+'。若延遲，請列明進度及缺漏。');
+    }
+    if (r.schedule.freshMinutes)
+      instructions.push('請使用最近 '+r.schedule.freshMinutes+' 分鐘內的資料，標明來源時間，無法確認請列為缺漏。');
     const payload = {
       title: `[例行] ${r.name}`,
-      prompt: r.prompt,
+      prompt: [r.prompt,...instructions].join('\n'),
       kind: r.kind,
       requestedTarget: r.requestedTarget,
       expectedBindingId: r.expectedBindingId,

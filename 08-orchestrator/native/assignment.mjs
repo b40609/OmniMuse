@@ -1,5 +1,5 @@
 import { OWNER_MEMBER_ID, sharingAllowed } from '../policy.mjs';
-import { skillFor } from './guidance.mjs';
+import { skillFor, skillTitle } from './guidance.mjs';
 import { requirementsFor } from './requirements.mjs';
 
 // Advice for Omi only. Never create tasks, weaken a requested check or transmit the goal.
@@ -29,7 +29,7 @@ const privateDone = task => task.ownerMemberId === OWNER_MEMBER_ID && task.execu
 
 // Count only reviewed work from this Omi and assistant connection. A revision is
 // a signal of effort, not a correctness label. Never return historical content.
-function history(tasks, bindingId, skillId, primaryWorkerId) {
+function history(tasks, bindingId, skillId, primaryWorkerId, resets) {
   const roots = new Map(tasks.filter(t => privateDone(t) && t.team?.bindingId === bindingId &&
     current(t)?.worker === primaryWorkerId).map(t => [t.taskId, t]));
   const stats = new Map();
@@ -40,20 +40,40 @@ function history(tasks, bindingId, skillId, primaryWorkerId) {
     const attempt = current(child);
     const id = attempt?.externalRef?.bindingId;
     if (!id || !root || !current(root).review?.some(r => r.attemptId === child.currentAttemptId)) continue;
-    const record = stats.get(id) || { first: 0, total: 0 };
+    const reset = resets?.[bindingId]?.[id];
+    if (reset && !(Date.parse(child.createdAt) > reset)) continue;
+    const record = stats.get(id) || { first: 0, total: 0, elapsed: 0, timed: 0 };
     if (record.total >= 10) continue;
     record.total++;
+    const ms = Date.parse(attempt.updatedAt) - Date.parse(child.createdAt);
+    if (ms >= 0) { record.elapsed += ms; record.timed++; }
     if (child.attempts.length === 1) record.first++;
     stats.set(id, record);
   }
   return stats;
 }
 
-export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId = 'omi', skill, requested, assigned, reserved, statsBySkill }) {
+// Same sample and exclusions as selection. No titles, excerpts, or other people's work.
+export function reviewedSkills(state,primary,helpers) {
+  if (!primary || ['fresh','project'].includes(state.desk?.mode)) return {};
+  const result = {};
+  for (const skill of new Set(state.tasks.map(t=>t.assignmentSkill).filter(Boolean))) {
+    const stats = history(state.tasks,primary.bindingId,skill,primary.workerId,state.desk?.skillResets);
+    for (const id of helpers) {
+      const stat = stats.get(id);
+      if (!stat) continue;
+      const {first,total,timed,elapsed}=stat;
+      (result[id] ??= []).push({skill:skillTitle(skill),first,total,averageMinutes:timed ? Math.ceil(elapsed/timed/60000) : null});
+    }
+  }
+  return result;
+}
+
+export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId = 'omi', skill, requested, assigned, reserved, statsBySkill, resets }) {
   if (requested) return { target: candidates.find(w => w.id === requested), reason: '依分工計畫指定' };
   const pool = candidates.filter(w => w.id !== reserved);
   const unused = pool.filter(w => !assigned.has(w.id));
-  const stats = skill ? statsBySkill?.get(skill.id) ?? history(tasks, bindingId, skill.id, primaryWorkerId) : new Map();
+  const stats = skill ? statsBySkill?.get(skill.id) ?? history(tasks, bindingId, skill.id, primaryWorkerId, resets) : new Map();
   if (skill) statsBySkill?.set(skill.id, stats);
   const ranked = (unused.length ? unused : pool).map(w => {
     const match = skill && (w.specialty?.includes(skill.title) || skillFor(w.specialty || '')?.id === skill.id);

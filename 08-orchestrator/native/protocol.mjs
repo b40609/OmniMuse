@@ -105,6 +105,14 @@ function resumeAnswers(task, cur, binding, memberStore, nowMs) {
   return task.answeredQuestions.filter(q => q.attemptId === cur.attemptId && !q.consumedAt);
 }
 
+function pendingSupplements(task, cur, binding) {
+  if (task.ownerMemberId !== OWNER_MEMBER_ID || binding.ownerMemberId !== OWNER_MEMBER_ID ||
+      task.grantId || task.team || task.teamRoot || task.roomId || task.roomReview || cur.grantId || cur.automatic ||
+      cur.status !== 'in_progress' || cur.stopState !== 'none' || cur.externalRef?.bindingId !== binding.bindingId ||
+      cur.externalRef.generation !== binding.generation) return [];
+  return (cur.supplements || []).filter(s=>s.status === 'pending');
+}
+
 function nativePrompt(task, attempt) {
   const prompt = buildTaskPromptBody(task, attempt);
   if (/翻譯|翻成|潤飾|改寫|改錯字|逐字抄/u.test(task.prompt)) return prompt;
@@ -149,6 +157,8 @@ function computeSignalReference({ binding, state, memberStore = null, nowMs = Da
     } else if (task === head) {
       tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(cur.createdAt)}`);
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
+      for (const change of pendingSupplements(task,cur,binding))
+        tokens.push('supplement:' + change.id + ':' + retry(change.at));
       const answer = resumeAnswers(task, cur, binding, memberStore, nowMs).at(-1);
       if (answer) {
         tokens.push(`resume:${task.taskId}:${cur.attemptId}:${answer.requestId}:${answer.answeredAt}:${retry(answer.answeredAt)}`);
@@ -323,7 +333,8 @@ export function createNativeMuseProtocol({
         });
       } else {
         const unconsumed = resumeAnswers(task, cur, binding, memberStore, nowMs);
-        if (unconsumed.length > 0) {
+        const supplements = pendingSupplements(task,cur,binding);
+        if (unconsumed.length > 0 || supplements.length) {
           resumedTasks.push({
             taskId: task.taskId,
             attemptId: cur.attemptId,
@@ -333,6 +344,7 @@ export function createNativeMuseProtocol({
             // Restore the brief for this claim, without re-sending memory slices.
             promptBody: delivery({ ...task, contextSlice: null }, cur, nowMs),
             answeredQuestions: unconsumed,
+            ...(supplements.length ? {supplements} : {}),
           });
         }
       }
@@ -429,6 +441,22 @@ export function createNativeMuseProtocol({
         b.revision += 1;
         b.updatedAt = nowIso;
       });
+      // A clean workspace can start from a newly added owner account. Never
+      // promote borrowed, lendable or automatic workers, or replace a prior choice.
+      if (binding.ownerMemberId===OWNER_MEMBER_ID && !binding.automatic && !binding.lastVerifiedReplyAt &&
+          !store.listBindings({ownerMemberId:OWNER_MEMBER_ID}).some(b=>b.bindingId!==binding.bindingId &&
+            (b.backgroundReplyVerified || b.lastVerifiedReplyAt))) {
+        const state=ledger.load();
+        const first=state.workers[binding.workerId];
+        if (state.primaryWorkerId==='omi' && first && !first.primary && first.enabled && !first.revoked &&
+            first.ownerMemberId===OWNER_MEMBER_ID && first.channel!=='t3' && !first.lendable &&
+            !state.tasks.some(t=>t.ownerMemberId===OWNER_MEMBER_ID) &&
+            !memberStore?.listGrants().some(g=>g.workerId===first.id && (g.effectiveActive || g.status.startsWith('proposed_')))) {
+          state.primaryWorkerId=first.id;
+          ledger.save(state);
+          ledger.appendEvent('primary-selected',{workerId:first.id,bindingId:binding.bindingId,initial:true},nowMs);
+        }
+      }
       ledger.appendEvent('native-readiness-verified', {
         bindingId: auth.bindingId,
         worker: auth.workerId,
@@ -553,6 +581,22 @@ export function createNativeMuseProtocol({
       return saveAndReturn(200, { ok: true, command, taskId, attemptId, status: 'waiting_input', question: asked.question });
     }
 
+    if (command === 'task.progress' && body.supplement) {
+      const state = ledger.load();
+      const live = state.tasks.find(t=>t.taskId===taskId);
+      const cur = live.attempts.find(a=>a.attemptId===attemptId);
+      const record = pendingSupplements(live,cur,binding).find(s=>s.id===body.supplement.id);
+      const {status,reason} = body.supplement;
+      if (state.paused.active || !record || !['accepted','declined'].includes(status) ||
+          typeof reason!=='string' || !reason.trim() || reason.length>400)
+        return {status:409,payload:{error:'invalid-supplement-response'}};
+      const at = new Date(nowMs).toISOString();
+      Object.assign(record,{status,reason:reason.trim(),respondedAt:at});
+      live.updatedAt = cur.updatedAt = at;
+      ledger.save(state);
+      ledger.appendEvent('supplement-'+status,{taskId,attemptId},nowMs);
+      return saveAndReturn(200,{ok:true,command,taskId,attemptId,status:'in_progress'});
+    }
     if (command === 'task.progress') {
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
         status: 'in_progress',
@@ -566,6 +610,8 @@ export function createNativeMuseProtocol({
         return { status: 409, payload: { ok: false, error: 'pending-question-must-be-answered-first' } };
       }
       const disposition = body.disposition === 'blocked' ? 'blocked' : 'done';
+      if (disposition === 'done' && pendingSupplements(task,attempt,binding).length)
+        return {status:409,payload:{error:'supplement-response-required',message:'請先回報補充要求的處理結果和影響。'}};
       let review;
       if ((task.team || task.teamRoot || task.roomId) && disposition === 'done') {
         if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 4000) {
