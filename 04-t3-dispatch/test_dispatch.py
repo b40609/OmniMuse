@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import runpy
 import sqlite3
 import subprocess
@@ -68,6 +69,36 @@ class DispatchTests(unittest.TestCase):
               contextlib.redirect_stdout(Output()) as out, contextlib.suppress(SystemExit)):
             runpy.run_path(str(worker), run_name="__main__")
         return json.loads(out.getvalue())
+
+    def test_transient_checkpoint_failure_does_not_repeat_dispatch(self):
+        replace = os.replace
+        failures = []
+
+        def busy_once(src, dest):
+            if "result" in json.loads(src.read_text(encoding="utf-8")) and not failures:
+                failures.append(src)
+                exc = PermissionError("busy")
+                exc.winerror = 5
+                raise exc
+            return replace(src, dest)
+
+        with patch("os.replace", busy_once):
+            result = self.run_helper(START, show())
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(self.calls.count("start"), 1)
+        self.assertEqual(self.run_helper(resume=True), result)
+        self.assertEqual(self.calls.count("start"), 1)
+
+    def test_persistent_checkpoint_failure_stops_and_releases_worker_lock(self):
+        exc = PermissionError("busy")
+        exc.winerror = 32
+        with patch("os.replace", side_effect=exc) as replace:
+            with self.assertRaises(PermissionError):
+                self.run_helper(START, show())
+            self.assertEqual(replace.call_count, 5)
+        self.assertFalse(self.calls)
+        self.assertTrue(self.run_helper(START, show())["ok"])
 
     def test_stable_wait_is_pending(self):
         for state in ("waiting", "idle", "awaiting_input"):

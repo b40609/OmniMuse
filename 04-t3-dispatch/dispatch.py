@@ -297,7 +297,16 @@ def inspect_run(job, timeout):
 def checkpoint(data):
     temp = journal.with_suffix(".tmp")
     temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, journal)
+    # Windows can briefly hold the destination open. Retry the atomic
+    # rename under the worker lock, never the dispatch that preceded it.
+    for attempt in range(5):
+        try:
+            os.replace(temp, journal)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 4:
+                raise
+            time.sleep(0.025 * (2 ** attempt))
 
 
 def dispatch_task():
@@ -377,17 +386,20 @@ if sys.platform == "win32":
     try:
         msvcrt.locking(worker_lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
+        worker_lock.close()
         print(json.dumps({"ok": False, "pending": True, "status": "worker_busy", "attempts": []}))
         sys.exit(0)
 
-if sys.argv[2:] == ["--resume"]:
-    result = resume()
-else:
-    result = dispatch_task()
-    if not result.get("pending") and not result.get("watch"):
-        checkpoint({"result": result})
-if sys.platform == "win32":
-    worker_lock.close()
+try:
+    if sys.argv[2:] == ["--resume"]:
+        result = resume()
+    else:
+        result = dispatch_task()
+        if not result.get("pending") and not result.get("watch"):
+            checkpoint({"result": result})
+finally:
+    if sys.platform == "win32":
+        worker_lock.close()
 print(json.dumps(result, ensure_ascii=False))
 '''
 
