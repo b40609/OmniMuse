@@ -11,7 +11,7 @@ export function planningAdvice(task, available) {
   }
   if (/不要分工|不用分工|別分工|不必分工|自己處理|只給你|不要轉交/.test(goal) ||
       skillFor(goal)?.id.startsWith('muse-')) {
-    return { action: 'solo', reason: '由 Omi 直接回答，不轉交。' };
+    return { action: 'solo', reason: '由主助理直接回答，不轉交。' };
   }
   if (/(?:獨立|交叉|兩人|雙人)(?:查證|複核|核對|驗證)/.test(goal) && !/(?:不用|不要|不需|不必|免).{0,4}(?:獨立|交叉|兩人|雙人)/.test(goal)) {
     return { action: available >= 2 ? 'suggest-project' : 'wait',
@@ -19,8 +19,8 @@ export function planningAdvice(task, available) {
   }
   const complex = /分工|另一位|分別|找反例|查漏|風險|多方案|調研/.test(goal) || requirementsFor(task).length >= 3;
   return complex && available
-    ? { action: 'delegate', reason: '可把能獨立完成的部分交給助手，保留原始限制並由 Omi 驗收。' }
-    : { action: 'solo', reason: available ? '簡單工作由 Omi 直接完成。' : '目前只有 Omi 可處理，需要分工請先告知缺口。' };
+    ? { action: 'delegate', reason: '可把能獨立完成的部分交給助手，保留原始限制並由主助理驗收。' }
+    : { action: 'solo', reason: available ? '簡單工作由主助理直接完成。' : '目前只有主助理可處理，需要分工請先告知缺口。' };
 }
 
 const current = task => task.attempts.find(a => a.attemptId === task.currentAttemptId);

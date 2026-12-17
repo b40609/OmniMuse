@@ -71,6 +71,9 @@ server.listen(0, '127.0.0.1', () => {
     memberAllowedOrigins: [origin],
     routineTickMs: 0,
   });
+  const legacy = handler.ledger.load();
+  legacy.workers['muse-trial'].label = '非主力麻糬';
+  handler.ledger.save(legacy);
   handler.ledger.registerWorker({ id: 'fixture-second', label: '松子', lendable: false });
   for (const workerId of ['muse-trial', 'omi', 'fixture-second']) {
     const { binding } = handler.nativeStore.createPairing({ workerId });
@@ -169,7 +172,8 @@ def main():
                 assert check_viewport_metrics(page)['overflow'] <= 0
                 page.click('#pick-person')
                 assert '指定 松子' in page.inner_text('#mode-name')
-                assert page.input_value('#goal') == '保留原本寫的內容'
+                assert page.input_value('#goal') == ''
+                page.fill('#goal', '只給松子')
                 assert not page.request.get(origin + '/operator/api/tasks').json()['tasks']
                 page.click('#use-team')
                 page.click('#people [data-person="omi"]')
@@ -213,12 +217,13 @@ def main():
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.fill('#goal', '保留我正在寫的目標')
                 page.click('#direct-omi')
+                assert page.input_value('#goal') == ''
                 assert page.is_enabled('#quick-submit')
                 page.unroute("**/operator/api/status", solo_fixture)
                 page.click('#refresh-btn')
                 page.click('#use-team')
                 assert page.input_value('#goal') == '保留我正在寫的目標'
-                assert 'Omi 智慧分工' in page.inner_text('#mode-name')
+                assert '主助理 智慧分工' in page.inner_text('#mode-name')
                 page.fill('#goal', '')
                 page.fill('#goal', '試派不可夾帶的原草稿')
                 page.click('#home-add')
@@ -287,7 +292,7 @@ def main():
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.click('#quick-submit')
                 page.wait_for_selector('#tasks .step-track')
-                assert '等待 Omi' in page.inner_text('#tasks .step-track')
+                assert '等待 主助理' in page.inner_text('#tasks .step-track')
                 assert '還沒接單' in page.inner_text('#tasks .queue-note')
                 def compare_fixture(route):
                     data = route.fetch().json()
@@ -316,8 +321,8 @@ def main():
                 assert lesson.input_value() == "加上設定費"
                 lesson.fill("先列出一次性費用")
                 assert check_viewport_metrics(page)["overflow"] <= 0
-                page.click('#tasks button:has-text("讓 Omi 記住")')
-                page.click('#tasks summary:has-text("Omi 已記住")')
+                page.click('#tasks button:has-text("讓 主助理 記住")')
+                page.click('#tasks summary:has-text("主助理 已記住")')
                 assert '先列出一次性費用' in page.inner_text('#tasks')
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.click('#tasks button:has-text("撤回並回到")')
@@ -330,7 +335,8 @@ def main():
 
                 # Dispatch
                 phase[0] = "owner-dispatch"
-                page.click('.mob-nav [data-tab="more"]')
+                page.click('.mob-nav [data-tab="workers"]')
+                page.click('#more-tools')
                 page.click('#open-dispatch')
                 page.wait_for_selector('#panel-dispatch:not([hidden])')
                 m_dispatch = check_viewport_metrics(page)
@@ -390,7 +396,8 @@ def main():
 
                 # Routines
                 phase[0] = "owner-routines"
-                page.click('.mob-nav [data-tab="more"]')
+                page.click('.mob-nav [data-tab="workers"]')
+                page.click('#more-tools')
                 page.click('#open-routines')
                 page.wait_for_selector('#panel-routines:not([hidden])')
                 m_routines = check_viewport_metrics(page)
@@ -400,7 +407,8 @@ def main():
 
                 # Members: create one-time invite link
                 phase[0] = "owner-members"
-                page.click('.mob-nav [data-tab="more"]')
+                page.click('.mob-nav [data-tab="workers"]')
+                page.click('#more-tools')
                 page.click('#open-members')
                 page.wait_for_selector('#panel-members:not([hidden])')
                 m_members = check_viewport_metrics(page)
@@ -540,7 +548,8 @@ def main():
 
                 # Owner proposes lending muse-trial to 小明
                 phase[0] = "owner-lend"
-                page.click('.mob-nav [data-tab="more"]')
+                page.click('.mob-nav [data-tab="workers"]')
+                page.click('#more-tools')
                 page.click('#open-members')
                 page.click('#refresh-btn')
                 page.wait_for_selector('#owner-lend-form:not(.hidden)')
@@ -557,6 +566,7 @@ def main():
                 fpage.wait_for_selector('#panel-dispatch:not([hidden])')
                 assert fpage.input_value('#dispatch-target-track input:checked') == 'muse-trial'
                 assert '非主力麻糬' not in fpage.inner_text('#dispatch-target-track')
+                assert '麻糬（獲借）' in fpage.inner_text('#dispatch-target-track')
                 m_f_dispatch = check_viewport_metrics(fpage)
                 assert m_f_dispatch["overflow"] <= 0, m_f_dispatch
                 assert m_f_dispatch["minInputFont"] >= 16.0, m_f_dispatch

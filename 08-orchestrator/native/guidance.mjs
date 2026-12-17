@@ -30,11 +30,11 @@ const catalog = [
 
 const addMuse = {
   id: 'muse-add', title: '新增 Muse',
-  guide: '直接回答步驟，不重述題目。首頁「＋ 新增 Muse」→ 取名 →「取得連接指令」→ 貼到新帳號私人對話，點 Connect → 等背景測試顯示「已連接」。想試用就按「試派第一件事」指定它，再按「交辦」送出。',
+  guide: '直接回答步驟，不重述題目。首次從首頁連接正在使用的 Muse，單人可直接交辦。要加第二位，首頁「＋ 新增 Muse」→ 取名 →「取得連接指令」→ 貼到新帳號私人對話，點 Connect → 等背景測試顯示「已連接」。想試用就按「試派第一件事」指定它，再按「交辦」送出。',
 };
 const teamHelp = {
-  id: 'muse-team', title: '請 Omi 分工',
-  guide: '只教操作，不派工。先給能照說的例句「在 Omi 私人對話說『比較兩份報價，請另一位查漏項，再給我結論』」。再補首次設定才需的步驟「首頁設定 Omi → 連接並通過背景測試 → 啟用智慧分工 → 貼協作指令到 Omi 私人對話 → 等可用名單」。',
+  id: 'muse-team', title: '請主助理分工',
+  guide: '只教操作，不派工。先給能照說的例句「在主助理私人對話說『比較兩份報價，請另一位查漏項，再給我結論』」。再補首次設定才需的步驟「我的 Muse → 連接並通過背景測試 → 啟用智慧分工 → 貼協作指令到主助理私人對話 → 等可用名單」。',
 };
 const uxGuide = '先查現有入口和同類成熟方案，評估重用或整合，附一手依據或標待查。驗收摘要只用一行短語。前段寫要查的現有入口、對照產品及取捨（約30字）。後段寫新手驗收「首頁→按鈕→具體填選→執行→成功後看見的結果」（約45字），保留原目標、數量、時間。';
 const redesign = /改善|改進|優化|重做|重構|設計|開發|競品|業界|調研|比較同類/u;
@@ -43,7 +43,7 @@ const howTo = /怎[麼樣]|如何|哪[裡裏邊]|從哪|找不到|不知道|教�
 const adding = /(?:新增|加入?|連接|接入|綁定)\s*(?:更多|另|再|第)?[一二三兩\d]*[個位台]?\s*Muse(?:\s*的?帳[號戶])?(?=\s*(?:$|[，。？、,?!！]|進來|要|呢|怎|在哪|的?(?:入口|按鈕)))/iu;
 const connect = /\bMuse\b\s*(?:帳[號戶])?[，, ]*(?:另一個|第二個)?(?:怎麼|如何)?(?:加進來|加進去|綁定|接上?|連接)(?=\s*(?:$|[，。？、,?!！]))/iu;
 const account = /\b(?:Omni)?Muse\b.{0,12}(?:新增|加入?|連接)\s*(?:更多|另|再|第)?[一二三兩\d]*個?帳[號戶]/iu;
-const coordinator = /\bOmi\b|主\s*Muse|主助手|OmniMuse/iu;
+const coordinator = /\bOmi\b|主\s*Muse|主助手|主助理|OmniMuse/iu;
 const delegation = /派[工任單]|派發|指派|分工|交辦|下指令|交給|(?:找|請)其[他它](?:助手|人|Muse)一起/iu;
 
 function matchGoal(goal) {
@@ -133,7 +133,7 @@ export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) 
   const state = ledger.load();
   const task = state.tasks.find(t => t.taskId === taskId);
   const view = task && lessonView(state, task, nowMs);
-  if (!view) throw new PolicyError('task-forbidden', '只能管理自己的 Omi 協作任務');
+  if (!view) throw new PolicyError('task-forbidden', '只能管理自己的主助理協作任務');
   const at = new Date(nowMs).toISOString();
   let version;
   const field = body.field ?? 'default';
@@ -154,7 +154,7 @@ export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) 
     if (body.action !== 'approve' || task.status !== 'done' || !current(task).revisionFeedback || current(task).referenceRetry ||
         view.versions.some(l => !l.action && l.attemptId === task.currentAttemptId && fieldOf(l) === field) || body.attemptId !== task.currentAttemptId ||
         body.latest !== view.latest || !guidance(state, task, binding, nowMs)) {
-      throw new PolicyError('revision-refused', '請確認 Omi 已連線，並重新檢查最新一次交件與修正紀錄');
+      throw new PolicyError('revision-refused', '請確認主助理已連線，並重新檢查最新一次交件與修正紀錄');
     }
     const text = typeof body.text === 'string' ? body.text.trim() : '';
     if (!text || text.length > 200 || /[\u0000-\u001f]/u.test(text)) {

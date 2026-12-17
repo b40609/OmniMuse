@@ -506,7 +506,7 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   assert.equal((await a.cmd('team.prepare', setup)).status, 403);
   assert.match((await omi.cmd('team.prepare', setup)).json.guidance.guide, /新帳號私人對話.*Connect/);
   const help = await omi.cmd('team.prepare', { goal: '怎麼請主 Muse 分工？' });
-  assert.match(help.json.guidance.guide, /Omi 私人對話.*請另一位.*首次設定/);
+  assert.match(help.json.guidance.guide, /主助理私人對話.*請另一位.*首次設定/);
   assert.match((await omi.poll()).team.workflow, /操作問題只說明/);
   assert.match((await omi.poll()).team.workflow, /team\.plan/);
   const roster = (await omi.poll()).team.roster;
@@ -1506,4 +1506,41 @@ test('R3 R5 R6 原生實收、斷線重送、跨頁回答、修訂與排程資�
   assert.equal((await owner(blockedPath + '/revise', { feedback: '重做', baseAttemptId: file.attemptId })).status, 409);
   assert.equal(ledger.getTask(file.taskId).attempts.length, 1);
   assert.doesNotMatch(JSON.stringify(await helper.poll()), /PDF/);
+});
+
+test('P1 單人首派鎖定連線與回應，輪詢、追問、接續與交件共用一筆工作', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const worker = await pair({ workerId: 'omi', previousPairing: null });
+  const { nativeStore, ledger } = srv.handler;
+  const { bindingId } = worker;
+  for (const previousPairing of [null, bindingId]) {
+    assert.equal((await owner('native/pair', { workerId: 'omi', previousPairing })).status, 409);
+    assert.equal(nativeStore.getActiveBindingForWorker('omi').bindingId, bindingId);
+  }
+  const body = { requestedTarget: 'omi', expectedBindingId: bindingId, kind: 'background',
+    requireReady: true, requireContact: true, allowSharing: false, includeMemory: false,
+    title: '比較兩份報價', prompt: '甲每月 USD 50，乙每年 JPY 72000，保留原幣' };
+  nativeStore.mutate(s => Object.assign(s.bindings[bindingId], {
+    lastSignalAt: null, lastVerifiedReplyAt: null, lastPollAt: null,
+  }));
+  assert.equal((await owner('tasks', body)).status, 409);
+  assert.equal(ledger.listTasks().length, 0);
+  await worker.poll();
+  const sent = (await owner('tasks', body)).json;
+  assert.equal(sent.attempt.worker, 'omi');
+  assert.ok(!sent.task.team);
+  assert.equal(sent.task.allowSharing, false);
+  const ids = { taskId: sent.task.taskId, attemptId: sent.attempt.attemptId };
+  const [queued] = (await worker.poll()).queuedTasks;
+  const claim = await worker.cmd('task.claim', ids);
+  assert.equal(claim.json.promptBody, queued.promptBody);
+  assert.match(queued.promptBody, /JPY 72000，保留原幣/);
+  assert.equal((await worker.cmd('task.ask', { ...ids, requestId: 'period', question: '按年或按月？' })).status, 200);
+  assert.equal((await owner('tasks/' + ids.taskId + '/answer', { requestId: 'period', answer: '按年比較' })).status, 200);
+  assert.match(JSON.stringify(await worker.poll()), /按年比較/);
+  const summary = '甲 USD 600，乙 JPY 72000，未計稅額';
+  assert.equal((await worker.cmd('task.complete', { ...ids, summary })).json.status, 'done');
+  const { tasks } = (await owner('tasks')).json;
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].attempts[0].summary, summary);
 });

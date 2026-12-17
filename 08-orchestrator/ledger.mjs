@@ -956,7 +956,7 @@ export class OrchestratorLedger {
     }
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
-    if (task.team || task.teamRoot) throw new PolicyError('handoff-refused', '團隊任務請交由 Omi 協調修訂');
+    if (task.team || task.teamRoot) throw new PolicyError('handoff-refused', '團隊任務請交由主助理協調修訂');
     const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
     if (actorMemberId && actorMemberId !== taskOwner) {
       throw new PolicyError('task-forbidden', 'Only the task owner can hand off this task');

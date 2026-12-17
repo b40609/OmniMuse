@@ -525,7 +525,7 @@ export function createOrchestratorHandler({
       if (req.method === 'GET' && sub === '/native/team') {
         const primary = nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker());
         if (!isReady(primary, OWNER_MEMBER_ID) || !primary.teamEnabled) {
-          throw new PolicyError('team-offline', '請先啟用 Omi 協作');
+          throw new PolicyError('team-offline', '請先啟用主助理協作');
         }
         sendJson(res, 200, { bindingId: primary.bindingId, instruction: coordinatorInstructions(primary.bindingId) });
         return true;
@@ -535,12 +535,12 @@ export function createOrchestratorHandler({
         const body = await readJsonBody(req);
         const primary = nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker());
         if (!isReady(primary, OWNER_MEMBER_ID) || body.bindingId !== primary.bindingId) {
-          throw new PolicyError('primary-not-ready', '請先連接 Omi 並等待背景測試成功');
+          throw new PolicyError('primary-not-ready', '請先連接主助理並等待背景測試成功');
         }
         const enabled = body.enabled === true;
         if (enabled && (ledger.load().workers[primary.workerId].lendable || memberStore.listGrants().some(g =>
           g.workerId === primary.workerId && (g.effectiveActive || g.status.startsWith('proposed_'))))) {
-          throw new PolicyError('primary-shared', '請先關閉 Omi 的出借設定，並撤回尚有效的借用或申請');
+          throw new PolicyError('primary-shared', '請先關閉主助理的出借設定，並撤回尚有效的借用或申請');
         }
         nativeStore.mutate(s => {
           const b = s.bindings[primary.bindingId];
@@ -570,6 +570,13 @@ export function createOrchestratorHandler({
           ledger.registerWorker({ id: workerId, label, specialty: body.specialty, lendable: false });
         } else if (state.workers[workerId]?.ownerMemberId !== OWNER_MEMBER_ID || workerId === 't3') {
           throw new PolicyError('unknown-worker', '請選擇自己的 Muse');
+        }
+        if (!add && Object.hasOwn(body, 'previousPairing')) {
+          const current = nativeStore.getActiveBindingForWorker(workerId);
+          if ((current?.bindingId ?? null) !== body.previousPairing ||
+              (current && (current.status !== 'pairing' || current.paired))) {
+            throw new PolicyError('route-refused', '連線狀態已變更，請重新整理確認，未替換原連線');
+          }
         }
         const workerLabel = add ? label : state.workers[workerId].label;
         const { binding, ticket } = nativeStore.createPairing({
@@ -720,6 +727,15 @@ export function createOrchestratorHandler({
         if (body.requireReady && preview.target !== 't3' &&
             !isReady(nativeStore.getActiveBindingForWorker(preview.target), targetWorker?.ownerMemberId)) {
           throw new PolicyError('route-refused', '這位 Muse 還沒連線，請到「我的 Muse」確認');
+        }
+        // Quick dispatch must still have a responsive, explicitly pinned recipient.
+        // Advanced dispatch keeps its explicit queue-for-later option.
+        if (body.requireContact) {
+          const binding = nativeStore.getActiveBindingForWorker(preview.target);
+          if (!binding || binding.bindingId !== body.expectedBindingId ||
+              !canAutoAssign(binding, OWNER_MEMBER_ID, state, Date.now())) {
+            throw new PolicyError('route-refused', '指定對象已變更或未回應，請等候或重新選擇');
+          }
         }
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
         const contextSlice = team || isCrossMember || body.includeMemory === false ? null : sliceMemory({
@@ -916,7 +932,7 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && workerQuotaMatch) {
         const body = await readJsonBody(req);
         if (workerQuotaMatch[1] === nativeStore.primaryWorker() && body.lendable === true && nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker())?.teamEnabled) {
-          throw new PolicyError('primary-coordinator', '請先停用 Omi 的智慧分工，避免與朋友共用帶隊權限');
+          throw new PolicyError('primary-coordinator', '請先停用主助理的智慧分工，避免與朋友共用帶隊權限');
         }
         const worker = ledger.setWorkerQuota(workerQuotaMatch[1], body.status, {
           reason: body.reason,

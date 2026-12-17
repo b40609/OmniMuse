@@ -56,7 +56,7 @@ test('product help uses labels present in the owner interface in action order', 
   const ui = readFileSync(new URL('../ui.mjs', import.meta.url), 'utf8');
   for (const [goal, labels] of [
     ['怎麼新增 Muse？', ['＋ 新增 Muse', '取得連接指令', 'Connect', '已連接', '試派第一件事', '交辦']],
-    ['怎麼請 Omi 分工？', ['設定 Omi', '啟用智慧分工', '協作指令', '可用名單']],
+    ['怎麼請 Omi 分工？', ['我的 Muse', '啟用智慧分工', '協作指令', '可用名單']],
   ]) {
     const { guide } = skillFor(goal);
     let start = 0;

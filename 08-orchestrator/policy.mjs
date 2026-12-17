@@ -19,7 +19,7 @@ export const WORKER_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 export const DEFAULT_WORKER_PROFILES = Object.freeze({
   omi: Object.freeze({
     id: 'omi',
-    label: '主力 Omi',
+    label: '主助理',
     channel: 'paperclip',
     ownerMemberId: OWNER_MEMBER_ID,
     builtin: true,
@@ -35,7 +35,7 @@ export const DEFAULT_WORKER_PROFILES = Object.freeze({
   }),
   'muse-trial': Object.freeze({
     id: 'muse-trial',
-    label: '非主力麻糬',
+    label: '協作助理',
     channel: 'paperclip',
     ownerMemberId: OWNER_MEMBER_ID,
     builtin: true,
