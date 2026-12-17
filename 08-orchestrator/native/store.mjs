@@ -164,7 +164,7 @@ export class NativeProtocolStore {
 
   // Called only by a trusted identity verifier. Pairing requests, labels and
   // self-reported client fields never establish continuity.
-  confirmIdentity(bindingId, issuer, subject) {
+  confirmIdentity(bindingId, issuer, subject, profile) {
     if (![issuer, subject].every(v => typeof v === 'string' && v.trim())) throw new Error('missing-identity');
     return this.mutate(state => {
       const b = state.bindings[bindingId];
@@ -172,8 +172,31 @@ export class NativeProtocolStore {
       const key = sha256Hex(JSON.stringify([b.ownerMemberId, issuer, subject]));
       if (b.identityKey && b.identityKey !== key) throw new Error('identity-changed');
       b.identityKey = key;
+      // Only an authenticated adapter can supply these optional display fields.
+      // A new binding never inherits profile data from a previous occupant.
+      if (profile !== undefined && b.ownerMemberId === 'owner') {
+        const display = { syncedAt: new Date().toISOString() };
+        for (const field of ['name', 'description', 'appearance', 'language', 'tone', 'personality', 'introduction']) {
+          const value = profile?.[field];
+          if (typeof value === 'string' && value.trim()) {
+            display[field] = value.trim().slice(0, field === 'name' ? 80 : 400);
+          }
+        }
+        const avatar = profile?.avatar;
+        if (typeof avatar === 'string' && avatar.length <= 256000 &&
+            /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar)) {
+          display.avatar = avatar;
+        }
+        b.ownerProfile = display;
+      }
       return this.publicBinding(b);
     });
+  }
+
+  ownerProfiles() {
+    return Object.fromEntries(Object.values(this.load().bindings)
+      .filter(b => b.ownerMemberId === 'owner' && b.status === 'ready' && b.identityKey && b.ownerProfile)
+      .map(b => [b.bindingId, b.ownerProfile]));
   }
 
   publicBinding(b) {
@@ -185,6 +208,7 @@ export class NativeProtocolStore {
       copy.ownerMemberId = 'owner';
     }
     copy.isPrimary = copy.workerId === (this.primaryWorker?.() || 'omi');
+    delete copy.ownerProfile;
     delete copy.ticketHash;
     return copy;
   }

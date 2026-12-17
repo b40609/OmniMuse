@@ -543,6 +543,10 @@ export function createNativeMuseProtocol({
       const asked = ledger.askQuestion(taskId, attemptId, {
         requestId: body.requestId,
         question: body.question,
+        reason: body.reason,
+        recommendation: body.recommendation,
+        impact: body.impact,
+        delayCost: body.delayCost,
         options: body.options || [],
       }, nowMs);
       if (task.teamRoot) maybeRingDoorbell(ledger.load().primaryWorkerId, task.teamRoot).catch(() => {});

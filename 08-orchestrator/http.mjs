@@ -243,6 +243,7 @@ export function createOrchestratorHandler({
         summary.primaryWorkerId = state.primaryWorkerId;
         summary.desk = deskView(context(state,nowMs));
         summary.rooms = roomsForOwner(state,nativeStore);
+        summary.ownerProfiles = nativeStore.ownerProfiles();
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&

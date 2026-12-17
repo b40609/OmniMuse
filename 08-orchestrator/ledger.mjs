@@ -304,6 +304,7 @@ export class OrchestratorLedger {
           title: task.title,
           requestId: task.pendingQuestion.requestId,
           question: task.pendingQuestion.question,
+          context: task.pendingQuestion.context || {},
           options: task.pendingQuestion.options || [],
           askedAt: task.pendingQuestion.askedAt,
         });
@@ -781,7 +782,7 @@ export class OrchestratorLedger {
   }
 
   // Structured ask/resume on the same task & attempt
-  askQuestion(taskId, attemptId, { requestId, question, options = [] } = {}, nowMs = Date.now()) {
+  askQuestion(taskId, attemptId, { requestId, question, options = [], reason, recommendation, impact, delayCost } = {}, nowMs = Date.now()) {
     const cleanReqId = String(requestId || '').trim();
     const cleanQuestion = String(question || '').trim();
     if (!cleanReqId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$/.test(cleanReqId)) {
@@ -808,6 +809,9 @@ export class OrchestratorLedger {
       externalRequestId: cleanReqId,
       attemptId,
       question: cleanQuestion.slice(0, 2000),
+      context: Object.fromEntries(Object.entries({ reason, recommendation, impact, delayCost })
+        .filter(([, value]) => typeof value === 'string' && value.trim())
+        .map(([field, value]) => [field, value.trim().slice(0, 500)])),
       options: cleanOptions,
       askedAt: ts,
     };
