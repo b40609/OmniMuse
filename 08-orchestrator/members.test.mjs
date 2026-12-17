@@ -203,6 +203,72 @@ test('resume restores the brief only to the original claim without memory or ans
   assert.deepEqual(await resume(), []);
 });
 
+test('team.answer consumes root answers only after last waiting child, retains job history and clarifies mustInclude 409', async t => {
+  const { owner, pair, srv, publicHost } = await teamFixture(t);
+  const omi = await pair({ workerId: 'omi' });
+  const a = await pair({ workerId: 'muse-trial' });
+  const b = await pair({ workerLabel: '小乙' });
+  await owner('native/team', { bindingId: omi.bindingId, enabled: true });
+  assert.equal((await omi.cmd('team.connect')).status, 200);
+  const signal = async () => (await reqJson(srv.publicPort, 'GET', '/api/omnimuse/v1/signal', {
+    host: publicHost, headers: { 'x-omnimuse-binding': omi.bindingId },
+  })).json.signal;
+  assert.match((await omi.poll()).team.workflow, /mustInclude.*待查/);
+
+  const { task, attempt } = (await owner('tasks', { title: '分工', prompt: '雙子項', teamMode: 'smart' })).json;
+  const root = { taskId: task.taskId, attemptId: attempt.attemptId };
+  assert.equal((await omi.cmd('task.claim', root)).status, 200);
+  assert.equal((await omi.cmd('team.plan', { ...root, steps: [
+    { workerId: a.workerId, prompt: '算甲', criterion: '交甲', mustInclude: ['總額'] },
+    { workerId: b.workerId, prompt: '算乙', criterion: '交乙' },
+  ] })).status, 200);
+  const claim = async w => {
+    const job = (await w.poll()).queuedTasks[0];
+    const ids = { taskId: job.taskId, attemptId: job.attemptId };
+    assert.equal((await w.cmd('task.claim', ids)).status, 200);
+    return ids;
+  };
+  const x = await claim(a);
+  const y = await claim(b);
+  assert.equal((await a.cmd('task.ask', { ...x, requestId: 'qa', question: '甲人數？' })).status, 200);
+  assert.equal((await b.cmd('task.ask', { ...y, requestId: 'qb', question: '乙人數？' })).status, 200);
+  assert.equal((await omi.cmd('task.ask', { ...root, requestId: 'qr1', question: '甲乙人數？' })).status, 200);
+  assert.equal((await owner('tasks/' + task.taskId + '/answer', { requestId: 'qr1', answer: '甲3乙2，附精簡摘要' })).status, 200);
+  const state = srv.handler.ledger.load();
+  state.tasks.find(item => item.taskId === task.taskId).answeredQuestions.unshift({ attemptId: 'old', requestId: 'qold', question: '舊', answer: '舊答案', answeredAt: '2026-01-01T00:00:00Z' });
+  srv.handler.ledger.save(state);
+
+  // Answering the first of two waiting children keeps root answer unconsumed.
+  assert.equal((await omi.cmd('team.answer', { ...root, childTaskId: x.taskId, childAttemptId: x.attemptId, requestId: 'qa', answer: '3' })).status, 200);
+  assert.ok(await signal());
+  assert.equal((await omi.poll()).resumedTasks.length, 1);
+
+  // Answering the last waiting child consumes root answer, quiets signal, and keeps current-attempt history in team.jobs[].answers.
+  assert.equal((await omi.cmd('team.answer', { ...root, childTaskId: y.taskId, childAttemptId: y.attemptId, requestId: 'qb', answer: '2' })).status, 200);
+  assert.equal(await signal(), null);
+  const inbox = await omi.poll();
+  assert.deepEqual(inbox.resumedTasks, []);
+  const answers = inbox.team.jobs[0].answers;
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].answer, '甲3乙2，附精簡摘要');
+  assert.equal(Object.hasOwn(answers[0], 'consumedAt'), false);
+  assert.doesNotMatch(JSON.stringify(answers), /舊答案/);
+  assert.doesNotMatch(JSON.stringify(await a.poll()), /附精簡摘要|舊答案/);
+
+  // Placeholder on mustInclude still fails with 409 and explains why.
+  const rejected = await a.cmd('task.complete', { ...x, summary: '總額：待查' });
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.json.error, 'missing-required-fields');
+  assert.deepEqual(rejected.json.missing, ['總額']);
+  assert.match(rejected.json.message, /mustInclude.*待查/);
+
+  // A subsequent root question on the same attempt still triggers a fresh resume signal.
+  assert.equal((await omi.cmd('task.ask', { ...root, requestId: 'qr2', question: '要列稅嗎？' })).status, 200);
+  assert.equal((await owner('tasks/' + task.taskId + '/answer', { requestId: 'qr2', answer: '不用' })).status, 200);
+  assert.ok(await signal());
+  assert.equal((await omi.poll()).resumedTasks[0].answeredQuestions[0].answer, '不用');
+});
+
 test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
   const { owner, pair, srv, publicHost } = await teamFixture(t);
   const worker = await pair({ workerId: 'omi' });

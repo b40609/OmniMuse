@@ -190,7 +190,10 @@ export function teamInbox(state, binding, store, nowMs) {
       taskId: t.taskId, attemptId: t.currentAttemptId, goal: t.prompt, mode: t.team.mode, origin: t.team.origin || 'web',
       guidance: guidance(state, t, binding, nowMs), requirements: requirementsFor(t),
       ...(!t.team.steps ? { planning: planningAdvice(t, available.length) } : {}),
-      status: t.status, comparison: comparison(state, t), steps: t.team.steps?.map(s => {
+      status: t.status,
+      answers: (t.answeredQuestions || []).filter(q => q.attemptId === t.currentAttemptId)
+        .map(({ requestId, question, answer, answeredAt }) => ({ requestId, question, answer, answeredAt })),
+      comparison: comparison(state, t), steps: t.team.steps?.map(s => {
         const child = state.tasks.find(c => c.taskId === s.taskId && c.teamRoot === t.taskId);
         return { ...s, attemptId: child?.currentAttemptId, status: child?.status, question: child?.pendingQuestion };
       }) ?? null,
@@ -200,7 +203,7 @@ export function teamInbox(state, binding, store, nowMs) {
   };
 }
 
-const teamWorkflow = `日常直接回答簡單問題。先看 planning 建議和 poll.team.roster，使用者未點名時省略 workerId，主機依專長、同類採用紀錄及負載選人。點名必須匹配，找不到或同名先問。需要獨立核對用 project 拆 2–5 項，缺人或模式不符先詢問，勿自行降級。每項訂可驗收條件，明確欄位填 mustInclude，僅提供該人所需的公開資訊。
+const teamWorkflow = `日常直接回答簡單問題。先看 planning 建議和 poll.team.roster，使用者未點名時省略 workerId，主機依專長、同類採用紀錄及負載選人。點名必須匹配，找不到或同名先問。需要獨立核對用 project 拆 2–5 項，缺人或模式不符先詢問，勿自行降級。每項訂可驗收條件，僅將必須有具體實值才能算完成的欄位填進 mustInclude（空白或「待查」等佔位詞會被主機拒收 done）；題內未載明、允許標「待查」的欄位寫在 prompt 與 criterion 即可，勿填進 mustInclude。僅提供該人所需的公開資訊。
 私人對話遇到改善產品、行程、比價、會議、查證或詢問怎麼新增 Muse、請 Omi 分工，先送 {"command":"team.prepare","goal":"目標"} 取得 guidance。操作問題只說明，不實際派工。網頁接單時會直接附上。ownerNote 是私人偏好，只供你整理成果時參考，不得轉傳、委派或用來擴大權限。簡單工作不要湊分工。
 project 必填 check，讓兩位不同助手獨立回答原件可直接查到的關鍵事實，例如「基本版月費，單位元，只填整數」。兩份 prompt 都要包含核對所需的公開材料。比較結果見 team.jobs[].comparison。只有 match 才能結案，總結須寫明核對值與條件。unverified 請使用者在任務卡補一行原件。衝突、缺證或待查時追查假設與來源，禁止暗示答案。仍有缺口就用 disposition 為 blocked 的 task.complete，summary 寫明雙方依據及缺口。
 對話發起格式 {"command":"team.start","goal":"目標","mode":"smart","steps":[{"workerId":"名單中的 id","prompt":"工作","criterion":"交件條件","mustInclude":["來源"]}]}。自己處理可用空 steps。網頁任務先 task.claim，若 team.jobs 的 steps 為 null 改送 team.plan 加 taskId、attemptId、steps，大型任務也要附 check。只在回執成功後說已排隊，接單後才說開工。

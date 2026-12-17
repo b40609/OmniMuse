@@ -413,6 +413,22 @@ export function createNativeMuseProtocol({
       if (command === 'team.start' || command === 'team.plan') result = planTeam(context);
       else if (command === 'team.revise' || command === 'team.answer') result = followUp(context);
       else return { status: 400, payload: { error: 'unknown-team-command' } };
+      if (command === 'team.answer') {
+        const s = ledger.load();
+        const rootRef = s.tasks.find(t => t.taskId === body.taskId);
+        const hasWaitingChild = rootRef && s.tasks.some(t => t.teamRoot === rootRef.taskId && t.status === 'waiting_input');
+        if (rootRef && !hasWaitingChild && Array.isArray(rootRef.answeredQuestions)) {
+          const ts = new Date(nowMs).toISOString();
+          let changed = false;
+          for (const q of rootRef.answeredQuestions) {
+            if (q.attemptId === body.attemptId && !q.consumedAt && (!q.answeredAt || Date.parse(q.answeredAt) <= nowMs)) {
+              q.consumedAt = ts;
+              changed = true;
+            }
+          }
+          if (changed) ledger.save(s);
+        }
+      }
       const receipt = saveAndReturn(200, { ok: true, command, ...result });
       for (const job of result.steps || [result]) maybeRingDoorbell(job.workerId, job.taskId).catch(() => {});
       return receipt;
@@ -501,7 +517,10 @@ export function createNativeMuseProtocol({
           return { status: 409, payload: { error: 'summary-required-1-to-4000' } };
         }
         const missing = missingFields(task.requiredFields, body.summary);
-        if (missing?.length) return { status: 409, payload: { error: 'missing-required-fields', missing } };
+        if (missing?.length) {
+          return { status: 409, payload: { error: 'missing-required-fields', missing,
+            message: '必填欄位（mustInclude）缺少具體實值（不可為空白或「待查」等佔位詞）：' + missing.join('、') + '。若題內確實未載明，請以 blocked 回報並註明原因。' } };
+        }
         if (task.check && !checkValue(body.summary)) {
           return { status: 409, payload: { error: 'check-value-required', message: '最後一行請寫「核對值：答案」，最多 100 字' } };
         }
