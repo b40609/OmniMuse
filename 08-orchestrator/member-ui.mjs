@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // isolated workspace (tasks, private notes, own native Muse pairing, mutual lending grants, break-glass consent & audit).
 
+import { coast, coastCss, mark, personScript, portraits } from './coast.mjs';
 import { createHash } from 'node:crypto';
 
 const css = `
@@ -267,9 +268,40 @@ const css = `
   }
   #toast.show { opacity: 1; }
   @media (min-width: 760px) { #toast { bottom: 24px; } }
+  ${coastCss}
+  #logout-btn { border: none; color: var(--ink-2); background: transparent; }
+  #header-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 195px; }
+  .auth-wrap { margin: clamp(0px, 5vh, 52px) auto 0; max-width: 460px; min-width: 0; }
+  .auth-wrap .section { border-radius: 20px; box-shadow: none; min-width: 0; }
+  .auth-wrap .sec-body { padding: clamp(16px, 4vw, 28px); }
+  .invite-top { display: flex; gap: 8px; align-items: center; justify-content: space-between;
+    background: #e0f2eb; color: #133c40; padding: 22px clamp(16px, 4vw, 28px); }
+  .invite-top h1 { font-size: clamp(21px, 5vw, 26px); margin: 6px 0 0; line-height: 1.3; }
+  .invite-top svg { flex: none; width: 22%; }
+  .invite-privacy { font-size: 14px; line-height: 1.65; color: var(--ink-2); margin: 0; }
+  #redeem-btn { border-radius: 12px; min-height: 48px; }
+  #welcome { display: grid; gap: 12px; min-width: 0; }
+  #welcome-choices { display: grid; gap: 4px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 246px), 1fr)); }
+  #welcome-choices button { width: 100%; padding: 10px; border-bottom: 1px solid var(--border); }
+  #welcome-choices button::after { content: '›'; margin-left: auto; font-size: 22px; color: var(--accent-ink); }
+  #welcome-note { margin: 0; line-height: 1.6; font-size: 14px; color: var(--ink-2); }
+  #panel-inbox .stat-strip { order: 4; }
+  #panel-inbox, #app-shell, .main { min-width: 0; overflow-wrap: anywhere; }
+  #borrow-form, #worker-create-form, #grants-list { scroll-margin-top: 120px; }
+  @media (min-width: 960px) and (max-width: 1080px) {
+    .app-header .desk-tab { padding-inline: 7px; font-size: 13px; }
+  }
+  @media (max-width: 520px) {
+    .app-header .brand-sub { display: none; }
+    .app-header .header-tools { gap: 0; }
+    .app-header .brand { gap: 5px; }
+    .app-header .brand-title { font-size: 17px; }
+    .app-header .brand-mark { width: 26px; }
+  }
 `;
 
 const js = `
+  ${personScript}
   const $ = id => document.getElementById(id);
   const state = {
     tab: 'inbox',
@@ -384,6 +416,7 @@ const js = `
 
   function switchTab(name) {
     state.tab = name;
+    window.scrollTo(0, 0);
     for (const b of document.querySelectorAll('[data-tab]')) {
       b.setAttribute('aria-selected', b.dataset.tab === name ? 'true' : 'false');
     }
@@ -405,15 +438,65 @@ const js = `
     $('refresh-btn').classList.toggle('hidden', !loggedIn);
   }
 
+  function renderWelcome(me, ready) {
+    const own = me.accessibleWorkers.filter(w => w.ownership === 'own');
+    const pending = me.grants.filter(g => g.borrowerMemberId === me.member.memberId &&
+      ['proposed_by_lender', 'proposed_by_borrower'].includes(g.status));
+    const choices = $('welcome-choices');
+    choices.replaceChildren();
+    $('welcome-title').textContent = ready ? '今天想交給誰？' : '從第一位 Muse 開始';
+    $('welcome-sub').textContent = ready ? '選一位 Muse，寫好任務再送出。'
+      : pending.length ? '下方可以查看借用進度與邀請。'
+      : me.lendableDirectory.length ? '連接自己的帳號，或向朋友借用助手。'
+      : own.length ? '在「管理我的 Muse」完成連接與背景測試。' : '先連接自己的帳號，就能開始交辦。';
+    const goTo = id => {
+      switchTab('access');
+      $(id).scrollIntoView({ block: 'start' });
+    };
+    for (const w of me.accessibleWorkers.filter(w => w.ready)) {
+      choices.append(person(w.id, w.label, w.ownership === 'own' ? '我的 Muse · 可接單' : '借用中 · 可接單', () => {
+        const target = [...$('dispatch-target-track').querySelectorAll('input')].find(r => r.value === w.id);
+        if (!target) return;
+        target.checked = true;
+        switchTab('dispatch');
+        $('dispatch-form').elements.title.focus();
+      }));
+    }
+    if (!ready) {
+      for (const grant of pending) {
+        const approve = grant.status === 'proposed_by_lender';
+        choices.append(person(grant.workerId, grant.workerLabel, approve ? '朋友已邀請，查看授權' : '等待朋友同意，不必重送', () => {
+          if (approve) $('inbox-list').scrollIntoView({ block: 'center' });
+          else goTo('grants-list');
+        }));
+      }
+      for (const w of me.lendableDirectory) {
+        if (pending.some(g => g.workerId === w.workerId) || me.accessibleWorkers.some(a => a.id === w.workerId)) continue;
+        choices.append(person(w.workerId, w.label, '向 ' + w.ownerName + ' 申請借用', () => {
+          const option = [...$('borrow-worker-track').querySelectorAll('input')].find(r => r.value === w.workerId);
+          if (!option) return;
+          option.checked = true;
+          goTo('borrow-form');
+        }));
+      }
+      choices.append(person('personal', own.length ? '管理我的 Muse' : '連接自己的 Muse',
+        own.length ? '查看連接與背景測試' : '預設只供自己使用', () => {
+          goTo(own.length ? 'own-workers-list' : 'worker-create-form');
+          if (!own.length) $('worker-create-form').elements.slug.focus();
+        }));
+    }
+    $('welcome-note').textContent = me.paused?.active ? '主機已暫停派工。' : ready ?
+      '進度、追問和成果都在「任務」。' : pending.length || me.lendableDirectory.length ?
+      '借用要經雙方同意。你的任務與筆記預設只有你能看見。' : '連接後由你決定是否開放借用。';
+  }
+
   function renderAll() {
     const me = state.me;
     if (!me) return;
-    $('header-sub').textContent = me.member.displayName + ' · 獨立隔離空間';
+    $('header-sub').textContent = me.member.displayName + ' 的私人空間';
     const badgeN = me.attention?.totalItems || 0;
     const ready = me.accessibleWorkers?.filter(w => w.ready).length || 0;
-    $('first-action').textContent = ready ? '交辦第一件事' : '連接自己的 Muse 或申請借用';
-    $('first-action').onclick = () => switchTab(ready ? 'dispatch' : 'access');
-    $('first-action').hidden = Boolean(ready && me.tasks?.length);
+    renderWelcome(me, ready);
     for (const b of document.querySelectorAll('.inbox-badge')) {
       b.textContent = String(badgeN);
       b.classList.toggle('hidden', badgeN === 0);
@@ -495,7 +578,7 @@ const js = `
       top.className = 'row-top';
       const t = document.createElement('div');
       t.className = 'row-title';
-      t.textContent = '雙向借用確認：' + g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+      t.textContent = '雙向借用確認：' + museName(g.workerId, g.workerLabel) + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
       const p = document.createElement('span');
       p.className = 'pill accent';
       p.textContent = '待你同意';
@@ -579,7 +662,7 @@ const js = `
       { value: 'auto', label: '自動選擇（優先自有 Muse）' },
       ...(state.me.accessibleWorkers || []).filter(w => w.ready).map(w => ({
         value: w.id,
-        label: w.label + '（' + (w.ownership === 'own' ? '自有' : '獲借') + '）',
+        label: museName(w.id, w.label) + '（' + (w.ownership === 'own' ? '自有' : '獲借') + '）',
       })),
     ];
     for (const opt of options) {
@@ -601,7 +684,7 @@ const js = `
     }
     const available = state.me.accessibleWorkers.some(w => w.ready);
     $('no-worker-hint').classList.toggle('hidden', available);
-    $('dispatch-btn').disabled = !available;
+    $('dispatch-btn').disabled = !available || !!state.me.paused?.active;
     $('find-muse').onclick = () => switchTab('access');
   }
 
@@ -806,7 +889,7 @@ const js = `
     if (!ownWorkers.length) {
       const e = document.createElement('div');
       e.className = 'empty-state';
-      e.textContent = '尚未建立自己的 Muse 工作者。你可以在下方新增並接上自己的 Muse。';
+      e.textContent = '還沒連接自己的 Muse。先填寫下方的代號和名稱。';
       wBox.append(e);
     } else {
       for (const w of ownWorkers) {
@@ -824,7 +907,7 @@ const js = `
 
         const meta = document.createElement('div');
         meta.className = 'row-meta';
-        meta.textContent = '每日上限 ' + w.dailyTaskCap + ' 次 · 雙向出借：' + (w.lendable ? '開放申請' : '僅自己使用');
+        meta.textContent = '每日上限 ' + w.dailyTaskCap + ' 次 · ' + (w.lendable ? '開放申請' : '僅自己使用');
 
         const actions = document.createElement('div');
         actions.className = 'actions-row';
@@ -901,7 +984,7 @@ const js = `
       r.type = 'radio'; r.name = 'workerId'; r.value = d.workerId;
       if (prevDir ? prevDir === d.workerId : idx === 0) r.checked = true;
       const sp = document.createElement('span');
-      sp.textContent = d.label + '（' + d.ownerName + '）';
+      sp.textContent = museName(d.workerId, d.label) + '（' + d.ownerName + '）';
       lbl.append(r, sp);
       dirTrack.append(lbl);
     });
@@ -925,7 +1008,7 @@ const js = `
         top.className = 'row-top';
         const title = document.createElement('div');
         title.className = 'row-title';
-        title.textContent = g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+        title.textContent = museName(g.workerId, g.workerLabel) + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
         const pill = document.createElement('span');
         pill.className = pillClass(g.status);
         pill.textContent = statusLabel(g.status);
@@ -1114,7 +1197,7 @@ const js = `
       switchTab('tasks');
     } catch (err) {
       pushAlert('派單失敗：' + err.message);
-    } finally { btn.disabled = !state.me?.accessibleWorkers.some(w => w.ready); }
+    } finally { btn.disabled = !!state.me?.paused?.active || !state.me?.accessibleWorkers.some(w => w.ready); }
   });
 
   $('note-form').addEventListener('submit', async ev => {
@@ -1172,8 +1255,9 @@ const js = `
         note: f.elements.note.value.trim(),
       });
       f.reset();
-      showToast('已送出借用申請，待對方同意後生效');
       await refresh();
+      switchTab('inbox');
+      showToast('已送出借用申請，待對方同意後生效');
     } catch (err) { pushAlert('送出失敗：' + err.message); }
   });
 
@@ -1203,27 +1287,28 @@ export const MEMBER_UI_HTML = `<!doctype html>
 <style>${css}</style>
 </head>
 <body>
+${portraits}
 <header class="app-header">
   <div class="header-inner">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-      </div>
+      <div class="brand-mark" aria-hidden="true">${mark}</div>
       <div>
         <div class="brand-title">OmniMuse</div>
         <div class="brand-sub"><span class="dot"></span><span id="header-sub">私人邀請制協作空間</span></div>
       </div>
     </div>
     <div class="header-tools">
-      <button id="refresh-btn" type="button" class="sm hidden">刷新</button>
-      <button id="logout-btn" type="button" class="danger-ghost sm hidden">登出</button>
+      <button id="refresh-btn" type="button" class="icon-btn sm hidden" aria-label="重新整理" title="重新整理">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+      </button>
+      <button id="logout-btn" type="button" class="sm hidden">登出</button>
       <button id="theme-btn" type="button" class="icon-btn sm" aria-label="切換深淺主題" title="切換主題">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
       </button>
     </div>
   </div>
   <nav id="desk-tabs" class="desk-tabs hidden" role="tablist" aria-label="成員分頁">
-    <button class="desk-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">待決 <span class="badge inbox-badge hidden">0</span></button>
+    <button class="desk-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">首頁 <span class="badge inbox-badge hidden">0</span></button>
     <button class="desk-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">派單</button>
     <button class="desk-tab" type="button" role="tab" data-tab="tasks" aria-selected="false">任務</button>
     <button class="desk-tab" type="button" role="tab" data-tab="notes" aria-selected="false">筆記</button>
@@ -1237,12 +1322,19 @@ export const MEMBER_UI_HTML = `<!doctype html>
   <!-- INVITE REDEMPTION SCREEN -->
   <section id="auth-screen" class="auth-wrap">
     <div class="section">
-      <div class="sec-head">
-        <h1 class="sec-title">輸入私人邀請碼加入 OmniMuse</h1>
-        <span class="sec-sub">一次性邀請 · 獨立資料隔離</span>
+      <div class="invite-top">
+        <div><small>OmniMuse　/　私人邀請</small><h1>歡迎來到你的空間</h1></div>
+        <svg viewBox="0 0 88 76" aria-hidden="true">
+          <path fill="#227e79" d="M8 32 42 7l34 25v35H8Z"/>
+          <path fill="#fffdf4" d="M16 16h52v40H16Z"/>
+          <circle cx="42" cy="32" r="9" fill="#f58b55"/>
+          <path fill="#3ba898" d="M8 32 42 54l34-22v35H8Z"/>
+          <path fill="#14716e" d="m8 67 34-23 34 23Z"/>
+          <path fill="#fa9664" d="m76 3 3 9 8 3-8 3-3 9-3-9-8-3 8-3Z"/>
+        </svg>
       </div>
       <div class="sec-body">
-        <div class="banner info"><span>你的任務、檔案與筆記完全隔離存放；擁有者平時不讀內容，任何例外查閱皆須事前告知並留下不可竄改稽核紀錄。</span></div>
+        <p class="invite-privacy">你的任務、檔案和筆記會分開保存。管理者若需例外查閱，會先通知你，並留下查閱紀錄。</p>
         <form id="redeem-form" class="form-stack">
           <label class="field">一次性邀請碼（或重登碼）
             <input type="text" name="code" placeholder="om_inv_..." required autocomplete="off">
@@ -1250,7 +1342,7 @@ export const MEMBER_UI_HTML = `<!doctype html>
           <label class="field">你的顯示名稱
             <input type="text" name="displayName" placeholder="例如：小明" required maxlength="40">
           </label>
-          <button id="redeem-btn" type="submit" class="primary full">啟用並進入我的隔離空間</button>
+          <button id="redeem-btn" type="submit" class="primary full">進入我的空間 →</button>
         </form>
       </div>
     </div>
@@ -1261,11 +1353,20 @@ export const MEMBER_UI_HTML = `<!doctype html>
     <section id="panel-inbox" class="panel" role="tabpanel">
       <div class="stat-strip">
         <div class="stat-cell"><span class="stat-label">待處理</span><span id="kpi-attention" class="stat-val">0</span></div>
-        <div class="stat-cell"><span class="stat-label">可接單的 Muse</span><span id="kpi-workers" class="stat-val">0 台</span></div>
+        <div class="stat-cell"><span class="stat-label">可接單的 Muse</span><span id="kpi-workers" class="stat-val">0 位</span></div>
         <div class="stat-cell"><span class="stat-label">我的任務</span><span id="kpi-tasks" class="stat-val">0</span></div>
         <div class="stat-cell"><span class="stat-label">查閱紀錄</span><span id="kpi-audit" class="stat-val">完整</span></div>
       </div>
-      <button type="button" class="primary" id="first-action"></button>
+      <div id="welcome">
+        <div class="coast">
+          ${coast}
+          <small>我的私人空間</small>
+          <h1 id="welcome-title">歡迎加入</h1>
+          <p id="welcome-sub"></p>
+        </div>
+        <div id="welcome-choices" class="people"></div>
+        <p id="welcome-note"></p>
+      </div>
       <div class="section">
         <div class="sec-head"><h2 class="sec-title">需要你處理</h2><span class="sec-sub">例外查閱告知 · 雙向授權 · 任務提問</span></div>
         <div id="inbox-list" class="row-list"></div>
@@ -1274,14 +1375,14 @@ export const MEMBER_UI_HTML = `<!doctype html>
 
     <section id="panel-dispatch" class="panel" role="tabpanel" hidden>
       <div class="section">
-        <div class="sec-head"><h2 class="sec-title">派發任務</h2><span class="sec-sub">僅限自有與雙向核准借用之工作者</span></div>
+        <div class="sec-head"><h2 class="sec-title">派發任務</h2><span class="sec-sub">選自己的 Muse，或朋友已同意借用的 Muse。</span></div>
         <div class="sec-body">
           <div id="no-worker-hint" class="banner warn hidden"><span>目前沒有能接單的 Muse。若已連接，請確認背景測試、最近連線和額度。也可以向朋友申請借用。</span><button type="button" id="find-muse">連接或借用 Muse</button></div>
           <form id="dispatch-form" class="form-stack">
             <label class="field">任務標題<input type="text" name="title" placeholder="例如：整理這份主題重點" required maxlength="160"></label>
             <label class="field">任務指示<textarea name="prompt" placeholder="描述你想完成的目標與交付格式" required></textarea></label>
             <fieldset class="seg">
-              <legend>指派工作者</legend>
+              <legend>交給哪位 Muse？</legend>
               <div id="dispatch-target-track" class="seg-track"></div>
             </fieldset>
             <fieldset class="seg">
@@ -1321,7 +1422,7 @@ export const MEMBER_UI_HTML = `<!doctype html>
 
     <section id="panel-access" class="panel" role="tabpanel" hidden>
       <div class="section">
-        <div class="sec-head"><h2 class="sec-title">我的 Muse 工作者</h2><span class="sec-sub">新增帳號後取得連接指令，再貼到 Muse 的私人對話。</span></div>
+        <div class="sec-head"><h2 class="sec-title">我的 Muse 帳號</h2><span class="sec-sub">新增帳號後取得連接指令，再貼到 Muse 的私人對話。</span></div>
         <div id="pair-box" class="pair-box hidden">
           <strong id="pair-title">連接 Muse</strong>
           <p id="pair-help" aria-live="polite"></p>
@@ -1335,17 +1436,17 @@ export const MEMBER_UI_HTML = `<!doctype html>
           <form id="worker-create-form" class="form-stack">
             <label class="field">代號（小寫英文／數字）<input type="text" name="slug" placeholder="例如：muse1" required maxlength="20"></label>
             <label class="field">顯示名稱<input type="text" name="label" placeholder="例如：我的主力小助手" required maxlength="60"></label>
-            <label class="check-row"><input type="checkbox" name="lendable" checked><span>允許其他成員申請雙向借用（仍須我親手點同意）</span></label>
-            <button type="submit" class="primary">新增我的 Muse 工作者</button>
+            <label class="check-row"><input type="checkbox" name="lendable"><span>允許其他成員申請雙向借用（仍須我親手點同意）</span></label>
+            <button type="submit" class="primary">新增 Muse 帳號</button>
           </form>
         </div>
       </div>
 
       <div class="section">
-        <div class="sec-head"><h2 class="sec-title">跨成員雙向借用</h2><span class="sec-sub">雙方點同意才生效 · 隨時一鍵撤銷停工</span></div>
+        <div class="sec-head"><h2 class="sec-title">向朋友借用 Muse</h2><span class="sec-sub">雙方點同意才生效 · 隨時一鍵撤銷停工</span></div>
         <div id="grants-list" class="row-list"></div>
         <div class="sec-body">
-          <div id="borrow-empty" class="row-meta">目前沒有其他成員開放申請借用的工作者。</div>
+          <div id="borrow-empty" class="row-meta">目前沒有朋友開放借用。</div>
           <form id="borrow-form" class="form-stack hidden">
             <fieldset class="seg">
               <legend>向其他成員申請借用</legend>
@@ -1370,7 +1471,7 @@ export const MEMBER_UI_HTML = `<!doctype html>
 <nav id="mob-nav" class="mob-nav hidden" role="tablist" aria-label="行動導覽">
   <button class="mob-tab" type="button" role="tab" data-tab="inbox" aria-selected="true">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
-    <span>待決</span><span class="badge inbox-badge hidden">0</span>
+    <span>首頁</span><span class="badge inbox-badge hidden">0</span>
   </button>
   <button class="mob-tab" type="button" role="tab" data-tab="dispatch" aria-selected="false">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>

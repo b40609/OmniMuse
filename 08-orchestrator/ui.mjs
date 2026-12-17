@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // tabbed navigation, one-tap clipboard copy with iOS fallback, live 3-step pairing tracker, light/dark themes.
 
+import { coast, coastCss, mark, personScript, portraits } from './coast.mjs';
 import { createHash } from 'node:crypto';
 
 const css = `
@@ -819,7 +820,38 @@ const css = `
   .team-note button { justify-self: start; white-space: normal; }
   #add-muse, #pair-wizard, #team-setup, #tasks article, #attention-list { scroll-margin-top: 140px; }
   .goal-box .actions-row { gap: 8px; }
-  #home-add { background: var(--accent-ink); color: var(--surface); flex-shrink: 0; }
+  .team-path.connected-team span:not(:last-child), .team-path.connected-team::before, .team-path.connected-team::after { display: none; }
+  .team-path.connected-team span:last-child { font-size: 13px; font-weight: 500; }
+  .team-intro { display: grid; gap: 10px; min-width: 0; grid-column: 1 / -1; }
+  .team-intro .coast small { color: #2a625e; }
+  @media (max-width: 540px) { #team-count { display: none; } }
+  @media (max-width: 380px) { .app-header .brand-title { font-size: 15px; } }
+  #workers-list article { scroll-margin-top: 120px; }
+  #home-add, #quick-submit { background: #08645f; border: 0; color: #fff; flex-shrink: 0; border-radius: 12px; }
+  #home-add:hover, #quick-submit:hover:not(:disabled) { background: #064e4a; }
+  .team-intro .coast h1 { max-width: 60%; font-size: clamp(22px, 3vw, 32px); line-height: 1.28; text-wrap: balance; letter-spacing: -.03em; }
+  .team-intro .coast { padding: clamp(16px, 3vw, 32px); }
+  .team-intro #people { padding-bottom: 4px; }
+  #panel-inbox .stat-strip { border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  @media (max-width: 420px) {
+    .app-header #home-add { padding-inline: 8px; }
+    .app-header .header-tools { gap: 0; }
+  }
+  #profile { display: grid; gap: 8px; border-radius: 0 12px 12px 0; }
+  #profile .actions-row { flex-wrap: wrap; }
+  .speak-title { font-size: 20px; font-weight: 700; }
+  #quick-form { background: none; border: none; box-shadow: none; padding: 0; gap: 10px; }
+  #goal { min-height: 76px; }
+  .composer { border-radius: 18px; box-shadow: none; }
+  .compose-bar { padding: 8px 12px 12px; }
+  #mode summary { font-size: 14px; line-height: 1.45; }
+  @media (max-width: 420px) {
+    .compose-bar { flex-wrap: wrap; gap: 4px; }
+    #mode { flex-basis: 100%; }
+    #quick-submit { width: 100%; }
+    .team-intro .coast p { max-width: 61%; line-height: 1.55; }
+    .team-path { flex-wrap: wrap; gap: 5px; font-size: 12px; }
+  }
   #attention-jump { width: 100%; justify-content: space-between; text-align: left;
     background: var(--warn-soft); color: var(--warn); border-color: currentColor;
     padding: 12px 16px; white-space: normal; line-height: 1.5; overflow-wrap: anywhere; }
@@ -831,8 +863,11 @@ const css = `
   @media (min-width: 960px) {
     #panel-inbox:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
     #paused-banner, #attention-jump { grid-column: 1 / -1; }
-    #quick-form { grid-column: 1; grid-row: span 3; }
+    #quick-form { grid-column: 1; grid-row: span 3; padding-right: 16px; }
     #panel-inbox > .section, #panel-inbox > .stat-strip { grid-column: 2; }
+    #panel-inbox .stat-strip { grid-template-columns: repeat(4, 1fr); }
+    #panel-inbox .stat-label { font-size: 12px; }
+    #panel-inbox .stat-cell { text-align: left; }
   }
   .seg-opt span { overflow-wrap: anywhere; white-space: normal; }
   .panel > .back-link { justify-self: start; }
@@ -842,9 +877,11 @@ const css = `
     .goal-box .actions-row button { flex-grow: 1; }
     #quick-submit { padding-inline: 12px; }
   }
+  ${coastCss}
 `;
 
 const js = `
+  ${personScript}
   const $ = id => document.getElementById(id);
   const state = {
     tab: 'inbox',
@@ -990,6 +1027,12 @@ const js = `
   // Tab switching
   function switchTab(name) {
     state.tab = name;
+    $('toast').classList.remove('show');
+    $('home-add').hidden = name !== 'inbox';
+    if (name !== 'inbox' && state.person) {
+      state.person = null;
+      renderPeople();
+    }
     window.scrollTo(0, 0);
     const tab = ['dispatch', 'routines', 'members'].includes(name) ? 'more' : name;
     for (const btn of document.querySelectorAll('[data-tab]')) {
@@ -1010,7 +1053,7 @@ const js = `
     const awakeCount = bindings.filter(b => b.status === 'ready' && b.lastSignalAt && (Date.now() - Date.parse(b.lastSignalAt)) < 60000).length;
     const readyCount = bindings.filter(b => b.status === 'ready').length;
 
-    $('status-dot').className = paused ? 'dot paused' : 'dot live';
+    $('status-dot').className = paused ? 'dot paused' : awakeCount ? 'dot live' : 'dot warn';
     $('header-status-text').textContent = paused
       ? '派工已暫停'
       : (readyCount > 0 ? '已連接 ' + readyCount + ' 位 · ' + awakeCount + ' 位最近在線' : '尚未連接 Muse');
@@ -1043,6 +1086,7 @@ const js = `
     const first = attention.pendingGrantApprovals?.[0]?.workerLabel || attention.questions?.[0]?.title ||
       attention.stopConfirmations?.[0]?.title || '檢查額度與待辦';
     $('attention-jump').hidden = !attention.totalItems;
+    $('attention-list').closest('.section').hidden = !attention.totalItems;
     $('attention-jump').textContent = '有 ' + attention.totalItems + ' 件事等你處理　' + first.slice(0, 35) + '　查看 ↓';
     $('attention-jump').onclick = () => go('attention-list');
 
@@ -1535,7 +1579,9 @@ const js = `
     const isPaired = Boolean(live?.paired);
     const isReady = Boolean(live?.status === 'ready' && live?.backgroundReplyVerified);
 
-    $('pair-title').textContent = state.activePair.workerLabel + (isReady ? ' 已連接' : ' · 等待連接');
+    $('pair-title').textContent = state.activePair.workerLabel + (isReady ? ' 已連接' : isPaired ? ' · 正在確認能否接單' : ' · 等待連接');
+    $('pair-help').textContent = isPaired ? '已授權，等待背景回應。若一直沒回應，請在新帳號的私人對話確認安裝與背景測試，再按重新整理。'
+      : '把指令貼到新帳號的私人對話，確認帳號後點 Connect 授權。等背景測試通過，再回來試派第一件事。';
     $('try-muse').hidden = !isReady;
     $('pair-team').hidden = !isReady;
     $('pair-team').textContent = teamOnline() ? '交給 Omi 帶隊' : '繼續設定 Omi 帶隊';
@@ -1566,6 +1612,7 @@ const js = `
       $('pair-countdown').textContent = '背景就緒已確認 ✅';
       return;
     }
+    if (live?.paired) { $('pair-countdown').textContent = '等待背景測試'; return; }
     const remSec = Math.max(0, Math.floor((Date.parse(state.activePair.expiresAt) - Date.now()) / 1000));
     const m = Math.floor(remSec / 60);
     const s = String(remSec % 60).padStart(2, '0');
@@ -1590,6 +1637,7 @@ const js = `
 
       const top = document.createElement('div');
       top.className = 'row-top';
+      item.id = 'worker-' + cfg.id;
       const nameWrap = document.createElement('div');
       nameWrap.className = 'row-title';
       const dot = document.createElement('span');
@@ -1598,7 +1646,7 @@ const js = `
       icon.className = 'muse-icon';
       icon.setAttribute('aria-hidden', 'true');
       icon.textContent = cfg.id === 'omi' ? 'O' : cfg.id === 't3' ? 'T3' : Array.from(w.label)[0];
-      nameWrap.append(icon, document.createTextNode(w.label + ' '), dot);
+      nameWrap.append(cfg.supportsNative ? portrait(cfg.id) : icon, document.createTextNode(museName(cfg.id, w.label) + ' '), dot);
 
       const pills = document.createElement('div');
       pills.className = 'actions-row';
@@ -2256,7 +2304,7 @@ const js = `
 
   const ready = b => b?.status === 'ready' && b.backgroundReplyVerified;
   const active = id => state.summary?.nativeBindings.find(b => b.workerId === id && b.status !== 'revoked');
-  const displayName = id => state.summary?.workers[id]?.label || id || '尚未指派';
+  const displayName = id => museName(id, state.summary?.workers[id]?.label);
   const eligibleIds = () => (state.summary?.accessibleWorkerIds || []).filter(id => {
     const w = state.summary.workers[id];
     return w?.enabled && w.grantActive && !w.revoked && w.providerQuota.status !== 'exhausted' &&
@@ -2278,9 +2326,14 @@ const js = `
   function renderGoal() {
     const mode = state.mode || 'smart';
     const direct = mode.startsWith('to:');
-    $('mode-name').textContent = direct ? '指定 ' + displayName(mode.slice(3)) : mode === 'project' ? '拆解與驗證' : 'Omi 智慧分工';
+    $('mode-name').textContent = direct ? '指定 ' + displayName(mode.slice(3)) : mode === 'project' ? '拆解與驗證' : 'Omi 智慧分工 · 換人';
     for (const btn of $('choices').children) btn.setAttribute('aria-pressed', String(btn.value === mode));
+    renderPeople();
     const target = mode.slice(3);
+    $('speak-title').textContent = direct ? '交給 ' + displayName(target) + ' 的任務'
+      : mode === 'project' ? '想讓兩位助手核對什麼？' : '交辦新任務';
+    $('goal').placeholder = mode === 'project' ? '比較兩份報價，分別核對第一年總費用。' : '例如，幫我規劃台南半日遊，從火車站出發，下午四點前回來。';
+    $('quick-submit').textContent = state.sending ? '送出中…' : '送出交辦 ↗';
     const connected = teamOnline();
     const ids = eligibleIds();
     const helpers = state.summary?.teamHelperIds || [];
@@ -2288,7 +2341,7 @@ const js = `
     $('source-option').hidden = mode !== 'project';
     const allowed = direct ? ids.includes(target) : connected && ids.includes('omi') && !needsHelp;
     const linked = ready(active('omi'));
-    $('primary-status').textContent = connected ? 'Omi · 已啟用分工' : linked ? 'Omi · 已連接' : 'Omi · 尚未連接';
+    $('primary-status').textContent = connected ? '分工已啟用' : linked ? 'Omi 已連接' : 'Omi 尚未連接';
     $('path-link').classList.toggle('met', !!linked);
     $('path-team').classList.toggle('met', !!connected);
     $('path-helpers').classList.toggle('met', !!helpers.length);
@@ -2308,10 +2361,11 @@ const js = `
     $('setup-link').textContent = linked ? '設定 Omi 分工' : '連接 Omi';
     $('direct-omi').hidden = !!connected || !ids.includes('omi') || mode === 'to:omi';
     $('use-team').hidden = !connected || (!direct && !needsHelp);
-    $('copy-goal').hidden = !!direct;
+    $('copy-goal').hidden = !teamOnline() || (direct && !ids.includes(target));
     $('quick-submit').disabled = !allowed || state.summary?.paused?.active || !!state.sending;
     const selected = active(direct ? target : 'omi');
-    $('goal-help').textContent = allowed && selected?.recentContact === false
+    $('path-link').closest('.team-path').classList.toggle('connected-team', !!connected);
+    $('goal-help').textContent = allowed && (selected?.recentContact === false || selected?.waitingForPoll)
       ? displayName(selected.workerId) + ' 最近沒有回應。交辦後會先排隊，等它醒來查收。'
       : direct
       ? (allowed ? '只交給 ' + displayName(target) + '，不附加主機記憶，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
@@ -2319,9 +2373,69 @@ const js = `
       : !ids.includes('omi') ? 'Omi 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
       : needsHelp ? '需要兩位可接單的助手。可先選「Omi 智慧分工」，或到「我的 Muse」新增助手。'
       : mode === 'project' ? '兩位助手會分別查同一個關鍵事實。若缺少原文，Omi 會等你補上再結案。'
-      : !helpers.length ? '目前由 Omi 自己處理。助手可接單後就能一起分工。'
-      : 'Omi 可自行處理，或依專長、過往交件與忙碌程度選人。需要兩人獨立核對，請選「拆解與驗證」。';
+      : !helpers.length ? '目前由 Omi 自己處理。送出後到「任務」查看進度。'
+      : '送出後可在「任務」查看接單、追問和成果。';
   }
+
+  function renderPeople() {
+    const box = $('people');
+    const ids = Object.values(state.summary.workers)
+      .filter(w => w.ownerMemberId === 'owner' && w.channel !== 't3' && (w.id === 'omi' || active(w.id)))
+      .map(w => w.id).sort((a,b) => Number(b === 'omi') - Number(a === 'omi'));
+    const helpers = state.summary.teamHelperIds || [];
+    const connected = ids.filter(id => ready(active(id))).length;
+    $('team-count').textContent = connected + ' 位已連接　/　';
+    $('team-intro-text').textContent = teamOnline() && !helpers.length ? '目前由 Omi 接單。有助手可接單時，Omi 就能分工。' : teamOnline()
+      ? '說出目標，或選一位助手。進度和成果都在「任務」。'
+      : ready(active('omi')) ? '可直接交給 Omi。啟用智慧分工後，Omi 就能幫你找助手。'
+      : '先連接你的主 Muse，再加入其他帳號。已經有助手也能直接點名。';
+    const canPick = eligibleIds();
+    const buttons = ids.map(id => {
+      const b = active(id);
+      const label = !ready(b) ? (b ? '等候連接' : '尚未連接') :
+        id === 'omi' ? '主 Muse' : helpers.includes(id) ? '可以接任務' :
+        !b.recentContact || b.waitingForPoll ? '等待查收' : '暫不可接單';
+      const btn = person(id, displayName(id), label, () => {
+        state.person = state.person === id ? null : id;
+        renderPeople();
+        if (state.person) {
+          $('profile-name').focus({ preventScroll: true });
+          $('profile').scrollIntoView({ block: 'nearest' });
+        }
+        else box.querySelector('[data-person="' + id + '"]')?.focus();
+      });
+      btn.dataset.person = id;
+      btn.setAttribute('aria-expanded', String(state.person === id));
+      btn.setAttribute('aria-controls', 'profile');
+      btn.setAttribute('aria-pressed', String(state.mode === 'to:' + id));
+      if (state.person === id) {
+        const w = state.summary.workers[id];
+        $('profile-name').textContent = displayName(id) + ' · ' + label;
+        $('profile-name').tabIndex = -1;
+        $('profile-info').textContent = [w.specialty, '今日已派 ' + w.dailyUsed + ' / ' + w.selfBudget.dailyTaskCap + ' 件',
+          '處理中 ' + w.activeAttempts + ' 件', b?.lastPollAt && '上次查收 ' + relTime(b.lastPollAt),
+          canPick.includes(id) && (!b.recentContact || b.waitingForPoll) && '指定後會先排隊，等它查收。'].filter(Boolean).join('　');
+        $('pick-person').hidden = !canPick.includes(id);
+        $('pick-person').onclick = () => { state.person = null; composeFor('to:' + id); };
+        $('view-person').onclick = () => { switchTab('workers'); go('worker-' + id); };
+      }
+      return btn;
+    });
+    if (!ids.includes(state.person)) state.person = null;
+    $('profile').hidden = !state.person;
+    const manage = document.createElement('button');
+    manage.type = 'button';
+    manage.className = 'manage sm';
+    manage.textContent = '管理帳號';
+    manage.onclick = () => switchTab('workers');
+    box.replaceChildren(...buttons, manage);
+  }
+  $('close-person').onclick = () => {
+    const id = state.person;
+    state.person = null;
+    renderPeople();
+    $('people').querySelector('[data-person="' + id + '"]')?.focus();
+  };
 
   function renderWorkspace() {
     const b = active('omi');
@@ -2624,6 +2738,7 @@ const js = `
     if (!$('goal').value.trim()) $('goal').value = example;
     renderGoal();
     $('goal').focus();
+    $('goal').scrollIntoView({ block: 'center' });
   }
   $('direct-omi').onclick = () => composeFor('to:omi');
   $('use-team').onclick = $('start-team').onclick = () => composeFor('smart');
@@ -2643,13 +2758,13 @@ const js = `
   });
   $('sample').onclick = () => {
     if ($('goal').value.trim() && !confirm('換成範例會取代目前的草稿，確定更換？')) return;
-    $('goal').value = '幫我比較兩個報價。甲每月 500 元，乙每年 5,200 元但有 900 元設定費。請分別算第一年和兩年總價，找出哪種情況會改變推薦。';
+    $('goal').value = state.mode !== 'project' ? '幫我安排半天的台南散步行程，從火車站出發，下午四點前回來。' : '幫我比較兩個報價。甲每月 500 元，乙每年 5,200 元但有 900 元設定費。請分別算第一年和兩年總價，找出哪種情況會改變推薦。';
     $('goal').focus();
   };
   $('copy-goal').onclick = async () => {
     const text = $('goal').value.trim();
     if (!text) { $('goal').focus(); showToast('先寫下目標，或試填例子'); return; }
-    const request = (state.mode === 'project' ? '請拆成多項工作交叉驗證，附上依據後給我結論。' : '請幫我安排這件事。') + text;
+    const request = (state.mode === 'to:omi' ? '請你親自處理這件事，不用分派。' : state.mode?.startsWith('to:') ? '請只交給「' + displayName(state.mode.slice(3)) + '」處理，無法接單時請告訴我，不要改派。' : state.mode === 'project' ? '請拆成多項工作交叉驗證，附上依據後給我結論。' : '請幫我安排這件事。') + text;
     if (await copyText(request)) showToast('已複製，貼到 Omi 私人對話即可');
     else { $('goal').select(); showToast('請複製選取的目標'); }
   };
@@ -2959,7 +3074,7 @@ const js = `
 
   refresh();
   setInterval(() => {
-    if (document.hidden || state.pairPollTimer || state.sending ||
+    if (document.hidden || state.pairPollTimer || state.sending || (state.tab === 'inbox' && state.person) ||
         !['inbox', 'workers', 'tasks'].includes(state.tab) || state.confirmingRevokeId ||
         state.revisingTaskId || state.inspectingTaskId || document.querySelector('.panel:not([hidden]) details[open]') ||
         document.activeElement?.matches('input, textarea, select') ||
@@ -2990,20 +3105,18 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
 <style>${css}</style>
 </head>
 <body>
+${portraits}
 <header class="app-header">
   <div class="header-inner">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
-        </svg>
-      </div>
+      <div class="brand-mark" aria-hidden="true">${mark}</div>
       <div>
         <div class="brand-title">OmniMuse</div>
         <div class="brand-sub"><span id="status-dot" class="dot"></span><span id="header-status-text">連線中…</span></div>
       </div>
     </div>
     <div class="header-tools">
+      <button type="button" class="sm" id="home-add">＋ 新增 Muse</button>
       <button id="refresh-btn" type="button" class="icon-btn sm" aria-label="重新整理" title="重新整理">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
       </button>
@@ -3033,28 +3146,34 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     </div>
 
     <button type="button" id="attention-jump" hidden></button>
-    <form class="goal-box" id="quick-form">
-      <div class="row-top">
-        <div class="identity">
-          <svg width="32" height="32" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-            <circle cx="20" cy="20" r="20" fill="currentColor"/>
-            <g stroke="var(--surface)" stroke-width="2.2" transform="rotate(-36 20 20)">
-              <ellipse cx="20" cy="20" rx="14" ry="6"/><ellipse cx="20" cy="20" rx="6" ry="14"/>
-            </g>
-          </svg>
-          <span id="primary-status">Omi</span>
-        </div>
-        <button type="button" class="sm" id="home-add">＋ 新增 Muse</button>
+    <div class="team-intro">
+      <div class="coast">
+        ${coast}
+        <small><span id="team-count">我的 Muse</span><span id="primary-status"></span></small>
+        <h1>讓 Omi 幫你分擔</h1>
+        <p id="team-intro-text">說出目標，或選一位助手。進度和成果都在「任務」。</p>
       </div>
-      <h1><label for="goal">今天想完成什麼？</label></h1>
+      <div class="people" id="people" aria-label="我的 Muse 帳號"></div>
+      <div id="profile" class="queue-note" hidden>
+        <strong id="profile-name"></strong>
+        <p id="profile-info" class="hint"></p>
+        <div class="actions-row">
+          <button id="pick-person" class="primary sm" type="button">指定這位 Muse</button>
+          <button id="view-person" type="button" class="sm">帳號設定</button>
+          <button id="close-person" type="button" class="sm">收起</button>
+        </div>
+      </div>
+    </div>
+    <form class="goal-box" id="quick-form">
+      <label class="speak-title" id="speak-title" for="goal">交辦新任務</label>
       <div class="composer">
-        <textarea id="goal" rows="3" maxlength="4000" required placeholder="例如，幫我比較兩個方案，找出各自最大的風險，最後推薦一個。"></textarea>
+        <textarea id="goal" rows="2" maxlength="4000" required placeholder="例如，整理這週還沒處理的事。"></textarea>
         <div class="compose-bar">
           <details id="mode">
             <summary id="mode-name" aria-describedby="goal-help">Omi 智慧分工</summary>
             <div id="choices" role="group" aria-label="交給誰"></div>
           </details>
-          <button class="primary" type="submit" id="quick-submit" disabled>交辦</button>
+          <button class="primary" type="submit" id="quick-submit" disabled>送出交辦 ›</button>
         </div>
       </div>
       <p class="hint" id="goal-help" aria-live="polite"></p>
@@ -3071,7 +3190,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
         <button type="button" id="setup-link" class="primary sm">設定 Omi</button>
         <button type="button" id="direct-omi" class="sm" hidden>只交給 Omi</button>
         <button type="button" id="use-team" class="sm" hidden>改由 Omi 帶隊</button>
-        <button type="button" id="sample" class="sm">試填一個例子</button>
+        <button type="button" id="sample" class="sm">填入範例</button>
         <button type="button" id="copy-goal" class="sm">複製給 Omi</button>
       </div>
       <details id="chat-example">
@@ -3085,7 +3204,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
       <div class="stat-cell"><span class="stat-label">待你拍板</span><span id="kpi-attention" class="stat-val">0</span></div>
       <div class="stat-cell"><span class="stat-label">進行中任務</span><span id="kpi-active" class="stat-val">0</span></div>
       <div class="stat-cell"><span class="stat-label">已完成</span><span id="kpi-done" class="stat-val">0</span></div>
-      <div class="stat-cell"><span class="stat-label">已連接</span><span id="kpi-native" class="stat-val">0 台</span></div>
+      <div class="stat-cell"><span class="stat-label">已連接</span><span id="kpi-native" class="stat-val">0 位</span></div>
     </div>
 
     <div class="section">
@@ -3363,6 +3482,8 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
     <div class="section">
       <div class="sec-head"><h2 class="sec-title">我的 Muse</h2><button type="button" id="new-muse" class="primary sm">＋ 新增 Muse</button></div>
       <form id="add-muse" class="sec-body" hidden>
+        <h2 class="sec-title">新增 Muse 帳號</h2>
+        <p class="hint">連接另一個你已經在用的帳號。Omi 會繼續當主 Muse，其他帳號不受影響。</p>
         <label class="field">怎麼稱呼這位 Muse？
           <input type="text" id="new-name" maxlength="40" required placeholder="例如，小禾">
         </label>

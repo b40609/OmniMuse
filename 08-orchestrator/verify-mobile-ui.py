@@ -159,6 +159,26 @@ def main():
                 assert '新增 Muse' in page.inner_text('#home-add')
                 assert '2 位助手可接單' in page.inner_text('#path-helpers')
                 assert page.locator('#home-add').bounding_box()['y'] < 400
+                assert page.locator('.coast svg.art').is_visible()
+                assert page.locator('#people .person').count() == 3
+                assert page.locator('#people .avatar').count() == 3
+                assert page.locator('#people').get_by_text('松子').is_visible()
+                page.fill('#goal', '保留原本寫的內容')
+                page.click('#people [data-person="fixture-second"]')
+                assert '松子' in page.inner_text('#profile')
+                assert check_viewport_metrics(page)['overflow'] <= 0
+                page.click('#pick-person')
+                assert '指定 松子' in page.inner_text('#mode-name')
+                assert page.input_value('#goal') == '保留原本寫的內容'
+                assert not page.request.get(origin + '/operator/api/tasks').json()['tasks']
+                page.click('#use-team')
+                page.click('#people [data-person="omi"]')
+                page.click('#view-person')
+                assert page.is_visible('#worker-omi')
+                page.click('.mob-nav [data-tab="inbox"]')
+                assert page.is_hidden('#profile')
+                assert page.input_value('#goal') == '保留原本寫的內容'
+                page.fill('#goal', '')
                 page.click('#chat-example summary')
                 assert '請另一位助手' in page.inner_text('#chat-example')
                 page.click('#chat-example summary')
@@ -171,6 +191,7 @@ def main():
                 page.route("**/operator/api/status", sleeping_fixture)
                 page.click('#refresh-btn')
                 page.wait_for_selector('#quiet-workers:has-text("松子")')
+                assert '等待查收' in page.inner_text('#people [data-person="fixture-second"]')
                 assert "1 位助手可接單" in page.inner_text('#path-helpers')
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.unroute("**/operator/api/status", sleeping_fixture)
@@ -188,6 +209,7 @@ def main():
                 assert page.is_disabled('#quick-submit')
                 assert '已連接' in page.inner_text('#primary-status')
                 assert '0 位助手可接單' in page.inner_text('#path-helpers')
+                assert page.locator('#people .person').count() == 1
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.fill('#goal', '保留我正在寫的目標')
                 page.click('#direct-omi')
@@ -393,6 +415,7 @@ def main():
                 assert m_f_auth["overflow"] <= 0, m_f_auth
                 assert m_f_auth["minInputFont"] >= 16.0, m_f_auth
                 assert m_f_auth["minTouchHeight"] >= 44.0, m_f_auth
+                assert fpage.is_hidden('#welcome')
 
                 fpage.fill('#redeem-form input[name="displayName"]', "小明")
                 fpage.click('#redeem-btn')
@@ -402,6 +425,18 @@ def main():
                 m_f_inbox = check_viewport_metrics(fpage)
                 assert m_f_inbox["overflow"] <= 0, m_f_inbox
                 assert m_f_inbox["minTouchHeight"] >= 44.0, m_f_inbox
+                assert fpage.is_visible('#welcome .coast svg.art')
+                fpage.set_viewport_size({"width": 960, "height": 800})
+                assert check_viewport_metrics(fpage)['overflow'] <= 0
+                assert fpage.locator('#desk-tabs').bounding_box()['x'] >= fpage.locator('.brand').bounding_box()['width']
+                fpage.set_viewport_size(device['viewport'])
+                fpage.click('#welcome-choices button:has-text("連接自己的 Muse")')
+                assert fpage.is_visible('#worker-create-form')
+                assert not fpage.is_checked('#worker-create-form input[name="lendable"]')
+                fpage.click('.mob-nav [data-tab="inbox"]')
+                fpage.click('#welcome-choices button:has-text("申請借用")')
+                assert fpage.is_visible('#borrow-form')
+                assert fpage.input_value('#borrow-worker-track input:checked') == 'muse-trial'
 
                 # Friend notes
                 phase[0] = "friend-notes"
@@ -464,10 +499,10 @@ def main():
                 fpage.click('#refresh-btn')
                 fpage.wait_for_selector('#inbox-list button:has-text("同意雙向授權")')
                 fpage.click('#inbox-list button:has-text("同意雙向授權")')
-                fpage.wait_for_timeout(250)
-
-                fpage.click('.mob-nav [data-tab="dispatch"]')
+                fpage.click('#welcome-choices button:has-text("借用中")')
                 fpage.wait_for_selector('#panel-dispatch:not([hidden])')
+                assert fpage.input_value('#dispatch-target-track input:checked') == 'muse-trial'
+                assert '非主力麻糬' not in fpage.inner_text('#dispatch-target-track')
                 m_f_dispatch = check_viewport_metrics(fpage)
                 assert m_f_dispatch["overflow"] <= 0, m_f_dispatch
                 assert m_f_dispatch["minInputFont"] >= 16.0, m_f_dispatch
@@ -522,7 +557,9 @@ def main():
                     fpage.screenshot(path=str(Path(shot_dir) / "friend-access-dark.png"))
                     fpage.click("#theme-btn")
                     fpage.wait_for_timeout(120)
-                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-light.png"))
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-light.png"), scale="css")
+                    fpage.click('.mob-nav [data-tab="inbox"]')
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-home.png"), scale="css")
 
                 browser.close()
             print(json.dumps({
