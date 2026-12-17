@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { versionOf } from './library.mjs';
 import { canAutoAssign } from './native/team.mjs';
 import { startStandaloneServer } from './native/server.mjs';
 import { startProxies } from '../07-paperclip/service/proxy.mjs';
@@ -125,6 +126,9 @@ function fixtureClients(srv, publicHost, publicOrigin) {
     const { setupInstruction, binding } = res.json;
     const { bindingId, workerId } = binding;
     const auth = await completeNativePairing({ publicPort: srv.publicPort, publicHost, publicOrigin, setupInstruction, bindingId });
+    if (workerId !== srv.handler.nativeStore.primaryWorker() && body.automatic !== false) {
+      assert.equal((await owner('native/automatic', {workerId,bindingId,enabled:true})).status,200);
+    }
     const post = (path, payload) => reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/' + path, {
       host: publicHost, headers: { authorization: 'Bearer ' + auth.accessToken }, body: { bindingId, ...payload },
     });
@@ -935,11 +939,23 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     assert.equal(approve.status, 200);
     assert.equal(approve.json.grant.status, 'active');
 
+    const tryLoan = body => reqJson(srv.publicPort,'POST','/api/member/v1/tasks',{
+      host:publicHost,headers:{origin:publicOrigin,cookie:aliceCookie},
+      body:{ title:'借用',prompt:'指定借用',requestedTarget:'muse-trial',live:false,...body },
+    });
+    assert.equal(approve.json.grant.usable,false);
+    assert.equal((await tryLoan({expectedGrantId: 'stale'})).status,409);
+    assert.equal((await tryLoan({})).status,409);
+    assert.equal((await tryLoan({expectedGrantId:grantId})).status,409);
+    assert.equal(srv.handler.ledger.load().tasks.length,0);
+    srv.handler.memberStore.verifyIsolation = () => true;
+    assert.equal((await tryLoan({})).status,409);
+    assert.equal((await tryLoan({expectedGrantId:grantId,allowSharing:false})).status,409);
     // Alice submits task to lent muse-trial -> neither member shares private notes
     const submit1 = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
       host: publicHost,
       headers: { origin: publicOrigin, cookie: aliceCookie },
-      body: { title: 'Alice 私密旅遊規劃', prompt: '整理京都旅遊與機密清單', requestedTarget: 'muse-trial', live: false },
+      body: { title: 'Alice 私密旅遊規劃', prompt: '整理京都旅遊與機密清單', requestedTarget: 'muse-trial', expectedGrantId:grantId, live: false },
     });
     assert.equal(submit1.status, 201);
     const aliceTaskId = submit1.json.task.taskId;
@@ -947,6 +963,9 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     assert.doesNotMatch(sliceText, /ALICE_PRIVATE_KYOTO_NOTE/);
     assert.doesNotMatch(sliceText, /OWNER_PRIVATE_TOKEN_999/);
 
+    srv.handler.memberStore.verifyIsolation = () => false;
+    assert.deepEqual((await lender.poll()).queuedTasks,[]);
+    srv.handler.memberStore.verifyIsolation = () => true;
     const [entry] = (await lender.poll()).queuedTasks;
     assert.equal(entry.taskId, aliceTaskId);
     const claim = () => lender.cmd('task.claim', {
@@ -954,6 +973,9 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     }, 'borrow-claim');
     const received = (await claim()).json.promptBody;
     assert.equal(received, entry.promptBody);
+    srv.handler.memberStore.verifyIsolation = () => false;
+    assert.equal((await claim()).status,409);
+    srv.handler.memberStore.verifyIsolation = () => true;
     assert.match(received, /整理京都旅遊/);
     assert.doesNotMatch(received, /ALICE_PRIVATE_KYOTO_NOTE|OWNER_PRIVATE_TOKEN_999/);
     assert.ok(!received.includes(dir));
@@ -1095,6 +1117,7 @@ test('P2 friend custom Muse OAuth2 PKCE pairing and agent-to-agent delegation pe
   });
 
   try {
+    srv.handler.memberStore.verifyIsolation = () => true; // Synthetic isolated runtime.
     // Invite & onboard Alice and Bob
     const invA = await reqJson(srv.privatePort, 'POST', '/operator/api/members/invites', { body: { label: 'Alice' } });
     const invB = await reqJson(srv.privatePort, 'POST', '/operator/api/members/invites', { body: { label: 'Bob' } });
@@ -1339,6 +1362,12 @@ test('P2 friend custom Muse OAuth2 PKCE pairing and agent-to-agent delegation pe
     });
     assert.equal(pollA2.json.delegatedResults.length, 1);
     assert.equal(pollA2.json.delegatedResults[0].summary, 'Hello World!');
+    srv.handler.memberStore.verifyIsolation = () => false;
+    const fenced = await reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/poll', {
+      host: publicHost, headers: { authorization: 'Bearer ' + authA.accessToken },
+      body: { bindingId: pairA.json.binding.bindingId },
+    });
+    assert.deepEqual(fenced.json.delegatedResults, []);
   } finally {
     await srv.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1578,4 +1607,194 @@ test('P2 source references stay private, pinned to content and recipient, includ
   await pair({workerId:'omi'});
   assert.equal((await owner('tasks',reference)).status,409);
   assert.equal(srv.handler.ledger.listTasks().length,2);
+});
+
+const role = ({workerId,bindingId}) => ({workerId,bindingId});
+async function roomFixture(t) {
+  const f = await teamFixture(t);
+  const host = await f.pair({workerId:'omi'});
+  const speaker = await f.pair({workerId:'muse-trial',automatic:false});
+  const create = extra => f.owner('rooms',{action:'create',project:'測試專案',topic:'請核對',
+    host:role(host),speakers:[role(speaker)],guests:[],budget:3,confirmShare:true,...extra});
+  const change = ({id,revision},action,extra) => f.owner('rooms',{id,revision,action,...extra});
+  const latest = async () => (await f.owner('status')).json.rooms[0];
+  const claim = async worker => {
+    const [job] = (await worker.poll()).queuedTasks;
+    assert.ok(job);
+    const ids = {taskId:job.taskId,attemptId:job.attemptId};
+    const receipt = await worker.cmd('task.claim',ids);
+    assert.equal(receipt.status,200);
+    return {...ids,prompt:receipt.json.promptBody};
+  };
+  return {...f,host,speaker,create,change,latest,claim};
+}
+
+test('P3 explicit reviewers stay out of automatic teams, discussion limits, decisions and pinned host', async t => {
+  const {owner,host,speaker,create,change,latest,claim} = await roomFixture(t);
+  assert.deepEqual((await owner('status')).json.teamHelperIds,[]);
+  assert.equal((await create({confirmShare:false})).status,409);
+  assert.equal((await create({host:role(speaker)})).status,409);
+  assert.equal((await create({})).status,200);
+  const room = await latest();
+  assert.equal((await change(room,'note',{note:'核對期限'})).status,200);
+  assert.equal((await change(room,'round')).status,409);
+  assert.equal((await change(await latest(),'round',{speaker:'absent'})).status,409);
+  for (const vote of ['異議','同意']) {
+    assert.equal((await change(await latest(),'round',{speaker:speaker.workerId})).status,200);
+    const {prompt,...ids} = await claim(speaker);
+    assert.match(prompt,/核對期限/);
+    assert.doesNotMatch(prompt,/有疑慮/);
+    assert.equal((await speaker.cmd('task.complete',{...ids,summary:'審查：'+vote+'\n有疑慮'})).status,200);
+  }
+  const reviewed=await latest();
+  assert.equal(reviewed.round,2);
+  assert.equal((await change(reviewed,'round')).status,409);
+  assert.equal((await change(reviewed,'integrate')).status,409);
+  const decision={responseId:reviewed.objections[0],decision:'accept'};
+  assert.equal((await change(reviewed,'resolve',decision)).status,409);
+  assert.equal((await change(reviewed,'resolve',{...decision,reason:'請標記待查'})).status,200);
+  const ready=await latest();
+  assert.equal((await change(ready,'integrate')).status,200);
+  assert.equal((await change(ready,'integrate')).status,409);
+  const {prompt,...ids}=await claim(host);
+  assert.match(prompt,/有疑慮/);
+  assert.match(prompt,/請標記待查/);
+  assert.equal((await host.cmd('task.complete',{...ids,summary:'期限待查'})).status,200);
+  assert.equal((await owner('tasks')).json.tasks.length,3);
+});
+
+test('P3 room budget, stale role, grant withdrawal and closing fence outstanding claims', async t => {
+  const {owner,srv,speaker,create,change,latest,claim} = await roomFixture(t);
+  const second=srv.handler.nativeStore.getActiveBindingForWorker('omi');
+  await create({budget:2});
+  const first=await latest();
+  const store=srv.handler.nativeStore;
+  const setHost=status=>store.mutate(s=>{s.bindings[second.bindingId].status=status;});
+  setHost('revoked');
+  assert.equal((await change(first,'round')).status,409);
+  setHost('ready');
+  assert.equal((await change(first,'round')).status,200);
+  setHost('revoked');
+  assert.deepEqual((await speaker.poll()).queuedTasks,[]);
+  setHost('ready');
+  const {prompt,...ids}=await claim(speaker);
+  assert.equal((await speaker.cmd('task.complete',{...ids,summary:'審查：同意\n日期正確'})).status,200);
+  assert.equal((await change(await latest(),'round')).status,409);
+  assert.equal((await owner('tasks')).json.tasks.length,1);
+  await change(await latest(),'close');
+  await create({});
+  await change(await latest(),'round');
+  const [job]=(await speaker.poll()).queuedTasks;
+  const replay=()=>speaker.cmd('task.claim',{taskId:job.taskId,attemptId:job.attemptId},'room-claim');
+  assert.equal((await replay()).status,200);
+  assert.equal((await change(await latest(),'close')).status,200);
+  assert.equal((await replay()).status,409);
+  assert.equal((await speaker.poll()).stopRequests[0].taskId,job.taskId);
+});
+
+test('P3 fixed excerpt, two independent friends, withdrawn and superseded invitations, protected adoption', async t => {
+  const {owner,publicHost,srv,create,change,latest,host,claim}=await roomFixture(t);
+  async function joinGuest(label) {
+    const invite=await owner('members/invites',{label});
+    const headers={origin:'https://'+publicHost};
+    const guest=(path,body)=>reqJson(srv.publicPort,body?'POST':'GET','/api/member/v1/'+path,{host:publicHost,headers,body});
+    const res=await guest('redeem',{code:invite.json.code,displayName:label});
+    headers.cookie=extractCookie(res.headers['set-cookie']);
+    return {id:res.json.member.memberId, invites:async()=>(await guest('me')).json.reviews,
+      review:(room,vote)=>guest('reviews',{id:room.id,version:room.version,vote,comment:label+'的意見'})};
+  }
+  const a=await joinGuest('甲'),b=await joinGuest('乙'),c=await joinGuest('丙');
+  const ledger=srv.handler.ledger;
+  const {task,attempt}=ledger.submitTask({requestedTarget:'omi',kind:'background',title:'秘密主旨',prompt:'秘密指示'});
+  const done=ledger.recordAttemptUpdate(task.taskId,attempt.attemptId,{status:'done',summary:'秘密段落\n僅此句公開'});
+  const version=versionOf(done.attempt);
+  const spec={version,guests:[a.id,b.id,c.id],speakers:[],lines:[1]};
+  assert.equal((await create({...spec,lines:[]})).status,409);
+  assert.equal((await create({...spec,lines:[2]})).status,409);
+  assert.equal((await create(spec)).status,200);
+  const r=await latest();
+  const setPrivate=value=>ledger.submitBatch(state=>{
+    state.tasks.find(t=>t.taskId===task.taskId).allowSharing=!value;
+  });
+  setPrivate(true);
+  assert.deepEqual(await a.invites(),[]);
+  assert.ok((await a.review(r,'object')).status>=400);
+  setPrivate(false);
+  assert.equal((await a.invites())[0].excerpt,'第 2 段　僅此句公開');
+  assert.equal((await a.review(r,'object')).status,200);
+  assert.equal((await a.review(r,'agree')).status,409);
+  assert.doesNotMatch(JSON.stringify(await b.invites()),/秘密|甲的意見|測試專案/);
+  assert.equal((await b.review(r,'agree')).status,200);
+  assert.equal((await change(await latest(),'revoke',{memberId:c.id})).status,200);
+  assert.deepEqual(await c.invites(),[]);
+  assert.ok((await c.review(r,'agree')).status>=400);
+  const adopt=()=>owner('library',{action:'adopt',version,currentAttemptId:attempt.attemptId,lines:[1],
+    adoptionKey:null});
+  assert.equal((await adopt()).status,409);
+  const pending=await latest();
+  assert.equal((await change(pending,'integrate')).status,409);
+  await change(pending,'resolve',{responseId:pending.objections[0],decision:'reject',reason:'另有依據'});
+  assert.equal((await change(await latest(),'integrate')).status,200);
+  assert.deepEqual(await a.invites(),[]);
+  const {prompt,...ids}=await claim(host);
+  assert.doesNotMatch(prompt,/秘密/);
+  assert.match(prompt,/甲的意見/);
+  assert.match(prompt,/乙的意見/);
+  assert.equal((await adopt()).status,409);
+  await host.cmd('task.complete',{...ids,summary:'已整合'});
+  assert.equal((await adopt()).status,200);
+  assert.equal((await create(spec)).status,200);
+  const next=await latest();
+  ledger.requestRevision(task.taskId,{feedback:'修改'});
+  assert.deepEqual(await a.invites(),[]);
+  assert.ok((await a.review(next,'agree')).status>=400);
+});
+
+test('P3 withdrawal cancels automatic queues without cancelling direct work or transferring project roles', async t => {
+  const {owner,host,speaker,create,change,latest,claim,pair}=await roomFixture(t);
+  const consent=enabled=>owner('native/automatic',{...role(speaker),enabled});
+  const body={title:'摘要',prompt:'公開摘要',kind:'background',live:true};
+  assert.equal((await owner('route',body)).json.decision.target,host.workerId);
+  assert.equal((await owner('route',{...body,live:false})).json.decision.target,host.workerId);
+  assert.equal((await consent(true)).status,200);
+  assert.equal((await owner('route',{...body,allowSharing:false})).json.decision.target,host.workerId);
+  const auto=(await owner('tasks',body)).json;
+  assert.equal(auto.attempt.worker,speaker.workerId);
+  const direct=(await owner('tasks',{...body,requestedTarget:speaker.workerId})).json;
+  assert.equal((await consent(false)).status,200);
+  assert.equal((await owner('tasks/'+auto.task.taskId)).json.task.status,'cancelled');
+  const {prompt,...ids}=await claim(speaker);
+  assert.equal(ids.taskId,direct.task.taskId);
+  await speaker.cmd('task.complete',{...ids,summary:'指定完成'});
+  assert.equal((await create({})).status,200);
+  const room=await latest();
+  assert.equal((await change(room,'round')).status,200);
+  const {prompt:question,...review}=await claim(speaker);
+  assert.match(question,/請獨立審閱/);
+  await speaker.cmd('task.complete',{...review,summary:'審查：同意\n核對完成'});
+  const replacement=await owner('native/add',{workerLabel:'未完成連接'});
+  assert.equal((await owner('native/primary',role(replacement.json.binding))).status,409);
+  const newPrimary=await pair({workerLabel:'新主助理',automatic:false});
+  assert.equal((await owner('native/primary',role(newPrimary))).status,200);
+  assert.equal((await change(await latest(),'integrate')).status,200);
+  assert.equal((await host.poll()).queuedTasks.length,1);
+  assert.deepEqual((await newPrimary.poll()).queuedTasks,[]);
+});
+
+test('P3 source re-pairing blocks a pending excerpt and stale claim without changing the host', async t => {
+  const {srv,pair,create,change,latest,speaker}=await roomFixture(t);
+  const author=await pair({workerLabel:'撰稿',automatic:false});
+  const ledger=srv.handler.ledger;
+  const {task,attempt}=ledger.submitTask({requestedTarget:author.workerId,kind:'background',title:'原件',prompt:'摘要'});
+  const done=ledger.recordAttemptUpdate(task.taskId,attempt.attemptId,{status:'done',summary:'原帳號的摘要'});
+  assert.equal((await create({version:versionOf(done.attempt),lines:[0]})).status,200);
+  await change(await latest(),'round');
+  const [job]=(await speaker.poll()).queuedTasks;
+  assert.match(job.promptBody,/原帳號的摘要/);
+  srv.handler.nativeStore.createPairing({workerId:author.workerId});
+  assert.equal((await latest()).unavailable,true);
+  assert.deepEqual((await speaker.poll()).queuedTasks,[]);
+  assert.equal((await speaker.cmd('task.claim',{taskId:job.taskId,attemptId:job.attemptId})).status,409);
+  await change(await latest(),'close');
+  assert.equal(ledger.getTask(job.taskId).status,'cancelled');
 });

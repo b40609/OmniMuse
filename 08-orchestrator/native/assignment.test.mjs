@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planningAdvice, selectAssistant } from './assignment.mjs';
+import { allocateSteps, planningAdvice, selectAssistant } from './assignment.mjs';
 import { skillFor } from './guidance.mjs';
 
 const candidates = ['a', 'b'].map(id => ({ id, bindingId: 'helper-' + id, active: 0 }));
@@ -53,4 +53,17 @@ test('planning distinguishes an explicit verification mode from advice and simpl
   assert.equal(planningAdvice({ prompt: '怎麼請 Omi 分工？' }, 2).action, 'solo');
   assert.equal(planningAdvice({ prompt: '不用交叉驗證，請整理摘要' }, 2).action, 'solo');
   assert.equal(planningAdvice({ prompt: '週五下午三點替三人安排行程，必須包含雨備' }, 1).action, 'delegate');
+});
+
+test('P3 whole-plan assignment reserves scarce skills, pinned workers and daily capacity', () => {
+  const skill = skillFor('比較月費');
+  const pool = candidates.map(w => ({ ...w, remaining:1, specialty:w.id === 'a' ? skill.title : '' }));
+  const plan = steps => allocateSteps({ tasks:[], candidates:pool, steps, independent:true });
+  assert.deepEqual(plan([{}, {skill}]).map(x=>x.target.id), ['b','a']);
+  assert.deepEqual(plan([{skill}, {workerId:'a'}]).map(x=>x.target.id), ['b','a']);
+  assert.equal(plan([{}, {}, {}]), undefined);
+  pool[0].remaining = 2;
+  assert.equal(plan([{workerId:'a'}, {workerId:'a'}]), undefined);
+  assert.deepEqual(plan([{}, {skill}, {workerId:'a'}]).map(x=>x.target.id), ['b','a','a']);
+  assert.equal(plan([{workerId:'offline'}]), undefined);
 });

@@ -143,7 +143,7 @@ export const workspaceScript = `
     return statusLabel(t.status);
   }
   function ownRoot(t) {
-    return !t.redacted && t.ownerMemberId === 'owner' && !t.teamRoot;
+    return !t.redacted && t.ownerMemberId === 'owner' && !t.teamRoot && !t.roomReview;
   }
   function appendDiscussion(item, task, cur) {
     if (!ownRoot(task)) return;

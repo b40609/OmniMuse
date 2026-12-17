@@ -441,6 +441,13 @@ export const libraryScript = String.raw`
       } catch(e) { pushAlert(e.message); }
     });
     form.append(line('p','未勾選時採用或修改全文。採用會取代本任務先前的選擇，原件仍保留。','hint'),segments,adopt);
+    if (activeLink(a) && !task.requiresPersonalContext && task.allowSharing !== false && !a.grantId && task.currentAttemptId === a.attemptId) {
+      form.append(action('邀請共同審稿',()=>{
+        if (!draft.selected.size) return pushAlert('請先勾選允許分享的段落。');
+        beginRoom({id:v.id,number:v.number,project:task.project,lines:picked(),
+          excerpt:picked().map(i=>'第 '+(i+1)+' 段　'+lines[i]).join('\n')});
+      }));
+    } else form.append(line('p','私人、借用、原連線失效或非目前版本的交件不開放共同審稿。','hint'));
     composeFromVersion(form,task,a,v,draft,keep,picked,issue);
     tools.append(panel);
     card.append(tools);
@@ -488,7 +495,7 @@ export const libraryScript = String.raw`
     const explain = () => {
       const rev = mode.dataset.value === 'revise';
       const stale = rev && a.attemptId !== task.currentAttemptId;
-      const blocked = issue || (stale ? '已有更新輪次。請比較最新交件後再修改。' :
+      const blocked = issue || (rev && task.roomId ? '主持整合已結束。可選「另開」交給原主持接續。' : stale ? '已有更新輪次。請比較最新交件後再修改。' :
         task.team || a.grantId ? '協作與借用請回到任務確認原本的權限。' : '');
       help.textContent = blocked || (rev ? '原助理會取得原件、有效限制及本次修訂要求。' :
         mode.dataset.value === 'reference' ? '會把本版全文與新需求交給原助理，另建一筆私人任務。' :

@@ -592,6 +592,7 @@ export class MemberStore {
       .map(g => ({
         ...g,
         effectiveActive: isGrantActive(g, nowMs),
+        usable: isGrantActive(g, nowMs) && this.usableGrant(g),
         lenderName: state.members[g.lenderMemberId]?.displayName || g.lenderMemberId,
         borrowerName: state.members[g.borrowerMemberId]?.displayName || g.borrowerMemberId,
       }))
@@ -673,6 +674,7 @@ export class MemberStore {
         borrowerMemberId,
         workerId: worker.id,
         workerLabel: worker.label || worker.id,
+        bindingId: this.bindingForGrant?.(worker.id)?.bindingId ?? null,
         status: isLenderProposing ? 'proposed_by_lender' : 'proposed_by_borrower',
         lenderApprovedAt: isLenderProposing ? ts : null,
         borrowerApprovedAt: isLenderProposing ? null : ts,
@@ -722,6 +724,7 @@ export class MemberStore {
       return {
         ...g,
         effectiveActive: isGrantActive(g, nowMs),
+        usable: isGrantActive(g, nowMs) && this.usableGrant(g),
         lenderName: state.members[g.lenderMemberId]?.displayName || g.lenderMemberId,
         borrowerName: state.members[g.borrowerMemberId]?.displayName || g.borrowerMemberId,
       };
@@ -747,10 +750,18 @@ export class MemberStore {
   }
 
   // Returns active mutual lending grant for (borrower -> worker), or null.
+  // Only a trusted host adapter can attest to isolation in both directions.
+  // A grant, a separate chat, or an assertion from the worker is not evidence.
+  usableGrant(grant) {
+    const b = this.bindingForGrant?.(grant.workerId);
+    return !!b && this.lendingAllowed?.(grant.workerId) === true && b.bindingId === grant.bindingId && b.ownerMemberId === grant.lenderMemberId &&
+      b.status === 'ready' && b.backgroundReplyVerified && this.verifyIsolation?.(grant, b) === true;
+  }
+
   findActiveGrant(borrowerMemberId, workerId, nowMs = Date.now()) {
     const state = this.load(nowMs);
     for (const g of Object.values(state.grants)) {
-      if (g.borrowerMemberId === borrowerMemberId && g.workerId === workerId && isGrantActive(g, nowMs)) {
+      if (g.borrowerMemberId === borrowerMemberId && g.workerId === workerId && isGrantActive(g, nowMs) && this.usableGrant(g)) {
         const lender = state.members[g.lenderMemberId];
         const borrower = state.members[g.borrowerMemberId];
         if (lender?.status === 'active' && borrower?.status === 'active') {
@@ -781,9 +792,9 @@ export class MemberStore {
 
     for (const g of Object.values(state.grants)) {
       if (g.borrowerMemberId !== memberId || !isGrantActive(g, nowMs)) continue;
-      if (g.capabilities?.submit_task === false) continue;
+      if (g.capabilities?.submit_task === false || !this.usableGrant(g)) continue;
       const w = workersMap[g.workerId];
-      if (!w || w.id === 't3' || w.channel === 't3') continue;
+      if (!w || !w.lendable || w.id === 't3' || w.channel === 't3') continue;
       const lender = state.members[g.lenderMemberId];
       if (!lender || lender.status !== 'active') continue;
       allowed.add(g.workerId);

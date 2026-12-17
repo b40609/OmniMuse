@@ -1,11 +1,11 @@
 //主助理interprets intent and evaluates quality. The host enforces scope, budgets,
 // plan completeness and the provenance of excerpts, never semantic truth.
-import { OWNER_MEMBER_ID as OWNER, PolicyError, countActiveAttempts, decideRoute } from '../policy.mjs';
+import { OWNER_MEMBER_ID as OWNER, PolicyError, countActiveAttempts, countWorkerTasksToday, decideRoute } from '../policy.mjs';
 import { sha256Hex } from './store.mjs';
 import { checkValue, comparePair, supports } from './evidence.mjs';
 import { guidance, skillFor } from './guidance.mjs';
 import { missingRequirements, requirementsFor } from './requirements.mjs';
-import { planningAdvice, selectAssistant } from './assignment.mjs';
+import { planningAdvice, allocateSteps } from './assignment.mjs';
 
 const current = task => task.attempts.find(a => a.attemptId === task.currentAttemptId);
 const own = record => record?.ownerMemberId === OWNER;
@@ -50,12 +50,13 @@ export function coordinator(binding) {
 
 function candidatesFor(state, store, nowMs, continuing = false) {
   const bindings = new Map(store.listBindings({ ownerMemberId: OWNER })
-    .filter(b => continuing ? isReady(b, OWNER) : canAutoAssign(b, OWNER, state, nowMs))
+    .filter(b => b.automatic === true && (continuing ? isReady(b, OWNER) : canAutoAssign(b, OWNER, state, nowMs)))
     .map(b => [b.workerId, b.bindingId]));
   return Object.values(state.workers)
     .filter(w => own(w) && !w.primary && w.channel !== 't3' && bindings.has(w.id))
     .filter(w => decideRoute({ ...workerInput, requestedTarget: w.id }, state, nowMs).allowed)
-    .map(w => ({ id: w.id, bindingId: bindings.get(w.id), name: w.label, specialty: w.specialty, active: countActiveAttempts(state.tasks, w.id) }))
+    .map(w => ({ id: w.id, bindingId: bindings.get(w.id), name: w.label, specialty: w.specialty,
+      remaining: w.selfBudget.dailyTaskCap - countWorkerTasksToday(state.tasks,w.id,nowMs), active: countActiveAttempts(state.tasks, w.id) }))
     .sort((a, b) => a.active - b.active || a.id.localeCompare(b.id));
 }
 
@@ -106,20 +107,20 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
     // Keep subtask prompts independent. Share only the owner's specific comparison question.
     const check = root.team.mode === 'project' ? required(body.check, 300) : null;
     if (check) root.team.check = check;
-    const assigned = new Set();
-    root.team.steps = steps.map((step, index) => {
+    const candidates = candidatesFor(state, store, nowMs);
+    const requests = steps.map(step => {
       if (!step || typeof step !== 'object') refuse('invalid-step', '缺少工作項目');
       const prompt = required(step.prompt, 4000);
-      const skill = skillFor(prompt, root.prompt);
-      const { target, reason } = selectAssistant({
-        candidates: candidatesFor(state, store, nowMs), tasks: state.tasks, bindingId: binding.bindingId, primaryWorkerId: binding.workerId,
-        skill, requested: step.workerId, assigned, reserved: check && index === 0 ? steps[1]?.workerId : null,
-      });
-      if (!target) refuse('worker-unavailable', '指定的 Muse 無法接單，未改派其他人');
-      if (check && index === 1 && assigned.has(target.id)) {
-        refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
-      }
-      assigned.add(target.id);
+      return { workerId:step.workerId, prompt, skill:skillFor(prompt,root.prompt) };
+    });
+    const plan = allocateSteps({ candidates, tasks:state.tasks, bindingId:binding.bindingId,
+      primaryWorkerId:binding.workerId, independent:!!check, steps:requests });
+    if (!plan && check && (candidates.length < 2 || (steps[0]?.workerId && steps[0].workerId === steps[1]?.workerId)))
+      refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
+    if (!plan) refuse('worker-unavailable', '指定的 Muse 無法接單或預算不足，未改派其他人');
+    root.team.steps = steps.map((step, index) => {
+      const { prompt, skill } = requests[index];
+      const { target, reason } = plan[index];
       const verify = check && index < 2;
       const criterion = required(step.criterion, 200);
       const mustInclude = step.mustInclude ?? [];

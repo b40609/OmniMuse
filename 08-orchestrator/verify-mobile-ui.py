@@ -71,6 +71,7 @@ server.listen(0, '127.0.0.1', () => {
     memberAllowedOrigins: [origin],
     routineTickMs: 0,
   });
+  handler.memberStore.verifyIsolation = () => true; // Synthetic isolated runtime.
   const legacy = handler.ledger.load();
   legacy.workers['muse-trial'].label = '非主力麻糬';
   handler.ledger.save(legacy);
@@ -78,7 +79,7 @@ server.listen(0, '127.0.0.1', () => {
   for (const workerId of ['muse-trial', 'omi', 'fixture-second']) {
     const { binding } = handler.nativeStore.createPairing({ workerId });
     handler.nativeStore.mutate(s => Object.assign(s.bindings[binding.bindingId], {
-      status: 'ready', backgroundReplyVerified: true, lastSignalAt: new Date().toISOString(), teamEnabled: workerId === 'omi', teamConnected: workerId === 'omi',
+      status: 'ready', automatic: workerId !== 'omi', backgroundReplyVerified: true, lastSignalAt: new Date().toISOString(), teamEnabled: workerId === 'omi', teamConnected: workerId === 'omi',
     }));
   }
   console.log(JSON.stringify({ port, origin }));
@@ -572,6 +573,7 @@ def main():
                 assert m_f_dispatch["minInputFont"] >= 16.0, m_f_dispatch
                 fpage.fill('#dispatch-form input[name="title"]', "小明的私密京都行程")
                 fpage.fill('#dispatch-form textarea[name="prompt"]', "幫我規劃三天行程")
+                assert '幫我規劃三天行程' in fpage.inner_text('#loan-preview')
                 fpage.check('#member-private')
                 assert fpage.is_disabled('#dispatch-btn') and fpage.is_visible('#member-private-hint')
                 fpage.uncheck('#member-private')

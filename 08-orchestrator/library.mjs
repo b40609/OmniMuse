@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { OWNER_MEMBER_ID, PolicyError } from './policy.mjs';
 
 const key = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-const own = task => task.ownerMemberId === OWNER_MEMBER_ID && !task.teamRoot && !task.redacted;
+const own = task => task.ownerMemberId === OWNER_MEMBER_ID && !task.teamRoot && !task.roomReview && !task.redacted;
 const conflict = message => { throw new PolicyError('revision-refused', message); };
 const published = a => a.status === 'done' && a.summary?.trim();
 

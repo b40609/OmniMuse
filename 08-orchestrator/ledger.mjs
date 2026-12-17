@@ -167,6 +167,7 @@ export class OrchestratorLedger {
     return {
       schemaVersion: SCHEMA_VERSION,
       primaryWorkerId: raw.primaryWorkerId || 'omi',
+      rooms: Array.isArray(raw.rooms) ? raw.rooms : [],
       paused: {
         active: Boolean(raw.paused?.active),
         reason: raw.paused?.reason ?? null,
@@ -534,6 +535,8 @@ export class OrchestratorLedger {
       sequence: 1,
       worker: decision.target,
       ...this.recipient(decision.target, input),
+      ...(isOwner && decision.routeReason === 'background-offload-to-secondary' &&
+          decision.target !== state.primaryWorkerId ? {automatic:true} : {}),
       grantId: decision.grantId || null,
       channel: decision.channel,
       status: 'queued',
@@ -712,7 +715,7 @@ export class OrchestratorLedger {
     }
     attempt.stopState = 'stop_requested';
     attempt.stopReason = String(reason || 'operator-stop-request').slice(0, 200);
-    if (attempt.status === 'queued' && task.currentAttemptId === attemptId && task.ownerMemberId && task.ownerMemberId !== OWNER_MEMBER_ID) {
+    if (attempt.status === 'queued' && task.currentAttemptId === attemptId && task.ownerMemberId && (task.roomId || task.teamRoot || attempt.automatic || task.ownerMemberId !== OWNER_MEMBER_ID)) {
       task.status = attempt.status = 'cancelled';
       task.pendingQuestion = null;
       attempt.stopState = 'stop_confirmed';
@@ -958,7 +961,7 @@ export class OrchestratorLedger {
     }
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
-    if (task.team || task.teamRoot) throw new PolicyError('handoff-refused', '團隊任務請交由主助理協調修訂');
+    if (task.team || task.teamRoot || task.roomId) throw new PolicyError('handoff-refused', '團隊任務請交由主助理協調修訂');
     const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
     if (actorMemberId && actorMemberId !== taskOwner) {
       throw new PolicyError('task-forbidden', 'Only the task owner can hand off this task');
@@ -1095,6 +1098,7 @@ export class OrchestratorLedger {
       );
     }
 
+    if (task.roomId) throw new PolicyError('revision-refused', '發言與整合受討論預算限制，請回專案討論或另開任務');
     if (task.teamRoot && !state.tasks.some(t => t.taskId === task.teamRoot && t.status === 'in_progress')) {
       throw new PolicyError('revision-refused', '請先重新開啟主任務，再修訂分工結果');
     }
@@ -1115,6 +1119,7 @@ export class OrchestratorLedger {
     }
     if (isCrossMember) {
       if (!grant) reasons.push('mutual-lending-grant-required');
+      else if (task.grantId !== grant.grantId) reasons.push('lending-grant-changed');
       else if (countGrantTasksToday(state.tasks, grant.grantId, nowMs) >= (grant.dailyTaskCap ?? 0)) {
         reasons.push('lending-grant-budget-exceeded');
       }
@@ -1128,7 +1133,7 @@ export class OrchestratorLedger {
     }
     if (targetWorker?.providerQuota?.status === 'exhausted') reasons.push('target-provider-quota-exhausted');
     const dailyUsed = countWorkerTasksToday(state.tasks, targetWorkerId, nowMs);
-    if (targetWorker?.selfBudget?.dailyTaskCap > 0 && dailyUsed >= targetWorker.selfBudget.dailyTaskCap) {
+    if (dailyUsed >= (targetWorker?.selfBudget?.dailyTaskCap ?? 0)) {
       reasons.push('target-daily-budget-exhausted');
     }
     if (targetWorkerId === 't3' || targetWorker.channel === 't3') {

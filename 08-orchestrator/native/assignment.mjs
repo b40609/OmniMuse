@@ -49,11 +49,12 @@ function history(tasks, bindingId, skillId, primaryWorkerId) {
   return stats;
 }
 
-export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId = 'omi', skill, requested, assigned, reserved }) {
+export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId = 'omi', skill, requested, assigned, reserved, statsBySkill }) {
   if (requested) return { target: candidates.find(w => w.id === requested), reason: '依分工計畫指定' };
   const pool = candidates.filter(w => w.id !== reserved);
   const unused = pool.filter(w => !assigned.has(w.id));
-  const stats = skill ? history(tasks, bindingId, skill.id, primaryWorkerId) : new Map();
+  const stats = skill ? statsBySkill?.get(skill.id) ?? history(tasks, bindingId, skill.id, primaryWorkerId) : new Map();
+  if (skill) statsBySkill?.set(skill.id, stats);
   const ranked = (unused.length ? unused : pool).map(w => {
     const match = skill && (w.specialty?.includes(skill.title) || skillFor(w.specialty || '')?.id === skill.id);
     const { first, total } = stats.get(w.bindingId) || { first: 0, total: 0 };
@@ -64,4 +65,35 @@ export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId 
     return { target: w, score, reason };
   });
   return ranked.sort((a, b) => b.score - a.score || a.target.id.localeCompare(b.target.id))[0] || {};
+}
+
+// At most five steps. Allocate a subset to each candidate, retaining the best
+// whole plan per mask. This reserves both named reviewers and scarce skills.
+export function allocateSteps({ steps, candidates, independent = false, ...context }) {
+  const full = (1 << steps.length) - 1;
+  const statsBySkill = new Map();
+  let plans = new Map([[0, { picks: [], score: 0, used: 0 }]]);
+  for (const worker of candidates) {
+    const options = steps.map(s => selectAssistant({ ...context, skill: s.skill, requested:s.workerId,
+      candidates:[worker], assigned:new Set(), statsBySkill }));
+    const next = new Map(plans);
+    for (const [mask, plan] of plans) {
+      const free = full ^ mask;
+      for (let set = free; set; set = (set-1) & free) {
+        if (independent && (set & 3) === 3) continue;
+        const indices = steps.map((_,i)=>i).filter(i => set & (1<<i));
+        if (indices.length > worker.remaining || indices.some(i => !options[i].target)) continue;
+        const score = plan.score + indices.reduce((sum,i)=>sum+(options[i].score ?? 0),0)
+          - indices.length * (indices.length - 1) / 2;
+        const used = plan.used+1;
+        const prior = next.get(mask | set);
+        if (prior && (prior.used > used || (prior.used === used && prior.score >= score))) continue;
+        const picks = plan.picks.slice();
+        for (const i of indices) picks[i] = options[i];
+        next.set(mask | set, { picks, score, used });
+      }
+    }
+    plans = next;
+  }
+  return plans.get(full)?.picks;
 }

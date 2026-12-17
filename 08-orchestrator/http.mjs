@@ -15,6 +15,7 @@ import { renderOrchestratorPage } from './ui.mjs';
 import { NativeProtocolStore } from './native/store.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
 import { buildNativeSetupInstruction } from './native/assets.mjs';
+import { changeRoom, protectAdoption, roomsForOwner } from './collaboration.mjs';
 import { OwnerLibrary, requireVersion } from './library.mjs';
 import { RoutineStore, nextSlot } from './routines.mjs';
 import { MemberStore } from './members.mjs';
@@ -86,6 +87,13 @@ export function createOrchestratorHandler({
   const routines = new RoutineStore(dataDir);
   const library = new OwnerLibrary(dataDir);
   const memberStore = new MemberStore(dataDir);
+  memberStore.bindingForGrant = id => nativeStore.getActiveBindingForWorker(id);
+  // No external adapter is trusted by default. Tests install an isolated verifier in-process.
+  memberStore.verifyIsolation = () => false;
+  memberStore.lendingAllowed = id => {
+    const w = ledger.load().workers[id];
+    return w?.lendable === true && w.enabled && !w.primary && !w.revoked && w.grantActive;
+  };
   const native = createNativeMuseProtocol({
     store: nativeStore,
     ledger,
@@ -104,16 +112,18 @@ export function createOrchestratorHandler({
     allowedOrigins: memberAllowedOrigins,
   });
 
-  // Preserve explicit queues (including a sleeping primary) and dry runs.
+  // Explicit queues may wait for a sleeping recipient. Even non-live tasks can be polled.
   // Use the same candidate set for preview and submission.
   function dispatchAccess(actor, state, body, nowMs = Date.now()) {
     const access = memberStore.getAccessibleWorkers(actor, state.workers, nowMs);
-    if (!body.live || (body.requestedTarget && body.requestedTarget !== 'auto')) return access;
+    if (body.requestedTarget && body.requestedTarget !== 'auto') return access;
     return { ...access, allowedWorkerIds: access.allowedWorkerIds.filter(id => {
       if (id === 't3') return true;
       const binding = nativeStore.getActiveBindingForWorker(id);
       const owner = state.workers[id]?.ownerMemberId;
-      return id === state.primaryWorkerId ? isReady(binding, owner) : canAutoAssign(binding, owner, state, nowMs);
+      if (!body.live && !binding) return owner === actor && (id === state.primaryWorkerId || sharingAllowed(body));
+      return owner === actor && (id === state.primaryWorkerId ? isReady(binding, owner)
+        : binding?.automatic === true && sharingAllowed(body) && canAutoAssign(binding, owner, state, nowMs));
     }) };
   }
 
@@ -212,6 +222,7 @@ export function createOrchestratorHandler({
         const nowMs = Date.now();
         const state = ledger.load();
         summary.primaryWorkerId = state.primaryWorkerId;
+        summary.rooms = roomsForOwner(state,nativeStore);
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
@@ -232,7 +243,7 @@ export function createOrchestratorHandler({
         summary.membersSummary = {
           activeFriendsCount: allMembers.filter(m => m.role === 'member' && m.status === 'active').length,
           totalFriendsCount: allMembers.filter(m => m.role === 'member').length,
-          activeGrantsCount: allGrants.filter(g => g.effectiveActive).length,
+          activeGrantsCount: allGrants.filter(g => g.usable).length,
           pendingGrantApprovalsCount: pendingOwnerGrantApprovals.length,
           activeInspectionsCount: allInspections.filter(i => i.effectiveActive).length,
           pendingInspectionsCount: allInspections.filter(i => i.status === 'pending_consent').length,
@@ -313,6 +324,15 @@ export function createOrchestratorHandler({
           reason: body.reason || null,
           t3Allowed: typeof body.t3Allowed === 'boolean' ? body.t3Allowed : undefined,
         });
+        if (resUpdate.member.status !== 'active') {
+          const state = ledger.load();
+          for (const room of state.rooms || []) {
+            if (room.closed || room.result || !room.guests.includes(memberId)) continue;
+            room.guests = room.guests.filter(id => id !== memberId);
+            room.revision++;
+          }
+          ledger.save(state);
+        }
         const haltedTasks = [];
         for (const gid of resUpdate.revokedGrantIds || []) {
           const h = ledger.requestStopForGrant(gid, 'member-revoked');
@@ -521,11 +541,15 @@ export function createOrchestratorHandler({
         const worker = state.workers[body.workerId];
         if (!isReady(candidate, OWNER_MEMBER_ID) || candidate.bindingId !== body.bindingId ||
             worker?.ownerMemberId !== OWNER_MEMBER_ID || worker.channel === 't3' || !worker.enabled || worker.revoked ||
+            state.tasks.some(t => t.attempts.some(a => a.attemptId === t.currentAttemptId && a.automatic &&
+              a.bindingId === candidate.bindingId && !['done','cancelled','stopped','failed'].includes(a.status))) ||
             worker.lendable || memberStore.listGrants().some(g => g.workerId === worker.id &&
               (g.effectiveActive || g.status.startsWith('proposed_'))) ||
             state.tasks.some(t => t.team && !['done', 'cancelled'].includes(t.status))) {
           throw new PolicyError('primary-not-ready', '請選擇已連線且未出借的自有助理，並先結束進行中的協作');
         }
+        // Promotion does not authorize future automatic work following demotion.
+        nativeStore.mutate(s => { s.bindings[candidate.bindingId].automatic = false; });
         state.primaryWorkerId = worker.id;
         ledger.save(state);
         ledger.appendEvent('primary-selected', { workerId: worker.id, bindingId: candidate.bindingId });
@@ -539,6 +563,25 @@ export function createOrchestratorHandler({
           throw new PolicyError('team-offline', '請先啟用主助理協作');
         }
         sendJson(res, 200, { bindingId: primary.bindingId, instruction: coordinatorInstructions(primary.bindingId) });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/automatic') {
+        const body = await readJsonBody(req);
+        const b = nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!isReady(b, OWNER_MEMBER_ID) || b.bindingId !== body.bindingId || b.isPrimary ||
+            typeof body.enabled !== 'boolean') throw new PolicyError('route-refused', '請重新核對自有助手連線');
+        nativeStore.mutate(s => { s.bindings[b.bindingId].automatic = body.enabled; });
+        if (!body.enabled) {
+          for (const task of ledger.load().tasks) {
+            const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+            if ((task.teamRoot || cur?.automatic) && cur?.bindingId === b.bindingId &&
+                cur.stopState === 'none' && ['queued','in_progress','waiting_input'].includes(cur.status))
+              ledger.requestStop(task.taskId,cur.attemptId,'automatic-withdrawn');
+          }
+        }
+        ledger.appendEvent('automatic-assignment', {workerId:b.workerId,bindingId:b.bindingId,enabled:body.enabled});
+        sendJson(res, 200, {ok:true});
         return true;
       }
 
@@ -633,10 +676,18 @@ export function createOrchestratorHandler({
       }
 
       // Privacy-by-default: owner task list redacts all friend task contents unless unlocked via break-glass.
+      if (req.method === 'POST' && sub === '/rooms') {
+        const body = await readJsonBody(req);
+        const result = changeRoom({ledger,store:nativeStore,members:memberStore},body);
+        sendJson(res,200,{ok:true,...result});
+        return true;
+      }
+
       if (req.method === 'POST' && sub === '/library') {
         const body = await readJsonBody(req);
         const tasks = ledger.listTasks({ ownerMemberId: OWNER_MEMBER_ID });
         const schedules = routines.list({ ownerMemberId: OWNER_MEMBER_ID });
+        if (body.action === 'adopt') protectAdoption(ledger.load(),body.version);
         library.change(tasks, schedules, body);
         sendJson(res, 200, { library: library.view(tasks, schedules) });
         return true;

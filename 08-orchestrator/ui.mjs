@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // tabbed navigation, one-tap clipboard copy with iOS fallback, live 3-step pairing tracker, light/dark themes.
 
+import { roomPanel, roomCss, roomScript } from './collaboration-ui.mjs';
 import { libraryTools, libraryCss, libraryScript } from './library-ui.mjs';
 import { workspaceCss, workspaceScript, welcome } from './workspace-ui.mjs';
 import { dispatchScript } from './dispatch-ui.mjs';
@@ -883,6 +884,7 @@ const css = `
   ${coastCss}
   ${workspaceCss}
   ${libraryCss}
+  ${roomCss}
 `;
 
 const js = `
@@ -921,6 +923,7 @@ const js = `
 
   ${workspaceScript}
   ${libraryScript}
+  ${roomScript}
 
   // Theme preference
   function applyTheme(pref) {
@@ -1237,7 +1240,7 @@ const js = `
       okBtn.addEventListener('click', async () => {
         try {
           await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
-          showToast('雙向借用已生效');
+          showToast('已同意借用，接單前仍會核對隔離與連線');
           await refresh();
         } catch (err) { pushAlert(err.message); }
       });
@@ -1646,7 +1649,7 @@ const js = `
       }
 
       const parentOpen = !task.teamRoot || state.tasks.some(t => t.taskId === task.teamRoot && t.status === 'in_progress');
-      if (parentOpen && !task.redacted && cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
+      if (parentOpen && !task.roomId && !task.redacted && cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
         const revRow = document.createElement('div');
         revRow.className = 'actions-row';
         const revToggleBtn = document.createElement('button');
@@ -2200,6 +2203,18 @@ const js = `
       const sBody = document.createElement('div');
       sBody.className = 'disclosure-body';
 
+      if (canHelp && isReady) {
+        const enabled = activeBinding.automatic === true;
+        const consent = action(enabled ? '退出自動分工' : '允許自動分工', async () => {
+          consent.disabled = true;
+          try {
+            await api('/native/automatic','POST',{workerId:cfg.id,bindingId:activeBinding.bindingId,enabled:!enabled});
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+          finally { consent.disabled=false; }
+        });
+        sBody.append(line('p', enabled ? '已加入自動分工。退出時會取消排隊中的自動分工，並要求停止執行中的分工。' : '僅供指定。允許後，主助理可依專長與額度分派工作。','hint'),consent);
+      }
       if (canHelp && isReady && !w.lendable) {
         const choose = document.createElement('button');
         choose.type = 'button';
@@ -2294,7 +2309,7 @@ const js = `
       if (cfg.supportsNative) {
         const lendHint = document.createElement('div');
         lendHint.className = 'row-meta';
-        lendHint.textContent = '預設僅自己使用；開放出借申請後，仍須你親手同意才會生效。';
+        lendHint.textContent = '預設僅自己使用；開放出借申請後，還須雙方同意並通過隔離驗證才能接單。';
         quotaGroup.append(lendHint);
       }
       sBody.append(quotaGroup);
@@ -2786,8 +2801,8 @@ const js = `
         t.className = 'row-title';
         t.textContent = g.workerLabel + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
         const p = document.createElement('span');
-        p.className = g.status === 'active' ? 'pill ok' : (g.status === 'revoked' ? 'pill err' : 'pill warn');
-        p.textContent = g.status === 'active' ? '雙向生效中' : (g.status === 'revoked' ? '已撤銷' : '等待對方確認');
+        p.className = g.usable ? 'pill ok' : (g.status === 'revoked' ? 'pill err' : 'pill warn');
+        p.textContent = g.status === 'active' ? (g.usable ? '雙向生效中' : g.effectiveActive ? '已同意，隔離或連線待驗' : '已到期') : (g.status === 'revoked' ? '已撤銷' : '等待對方確認');
         top.append(t, p);
         const meta = document.createElement('div');
         meta.className = 'row-meta num';
@@ -2800,7 +2815,7 @@ const js = `
           ab.addEventListener('click', async () => {
             try {
               await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
-              showToast('雙向借用已生效');
+              showToast('已同意借用，接單前仍會核對隔離與連線');
               await refresh();
             } catch (err) { pushAlert(err.message); }
           });
@@ -3021,7 +3036,7 @@ const js = `
     const connected = ids.filter(id => ready(active(id))).length;
     $('panel-inbox').classList.toggle('solo', connected === 1 && !teamOnline());
     $('team-count').textContent = connected + ' 位已連接　/　';
-    $('team-intro-text').textContent = teamOnline() && !helpers.length ? '目前由主助理接單。有助手可接單時，主助理就能分工。' : teamOnline()
+    $('team-intro-text').textContent = teamOnline() && !helpers.length ? '目前由主助理接單。要加入助手，請在「我的 Muse」展開助手設定並允許自動分工。' : teamOnline()
       ? '說出目標，或選一位助手。進度和成果都在「任務」。'
       : ready(active(primaryId())) ? '說出想完成的事，需要你決定時會在這裡追問。'
       : '先連接你的主 Muse，再加入其他帳號。已經有助手也能直接點名。';
@@ -3140,7 +3155,7 @@ const js = `
     }
     const list = $('recent-tasks');
     list.replaceChildren();
-    const mine = state.tasks.filter(t => !t.redacted && t.ownerMemberId === 'owner' && !t.teamRoot && t.status !== 'cancelled');
+    const mine = state.tasks.filter(t => ownRoot(t) && t.status !== 'cancelled');
     const finished = t => t.status === 'waiting_input' ? -1 : Number(t.status === 'done');
     mine.sort((a, b) => finished(a) - finished(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     $('recent-section').hidden = !mine.length;
@@ -3552,6 +3567,7 @@ const js = `
       renderEvents(state.events);
       renderDeliveries();
       renderLibrary();
+      renderRooms();
     } catch (err) {
       pushAlert('無法載入台帳：' + err.message);
     }
@@ -3809,7 +3825,7 @@ const js = `
         note: f.elements.note.value.trim(),
       });
       f.reset();
-      showToast('已送出出借提案，待朋友點同意後雙向生效');
+      showToast('已送出出借提案，待朋友同意及隔離驗證');
       await refresh();
     } catch (err) { pushAlert('送出提案失敗：' + err.message); }
   });
@@ -4077,6 +4093,7 @@ ${portraits}
 
   <!-- TAB 3: TASKS -->
   <section id="panel-tasks" class="panel" role="tabpanel" hidden>
+    ${roomPanel}
     <div class="page-head">
       <div class="page-head-main">
         <h1 class="page-title">任務與進度</h1>
@@ -4232,7 +4249,7 @@ ${portraits}
     <div class="section">
       <div class="sec-head">
         <h2 class="sec-title">跨成員雙向借用授權</h2>
-        <span class="sec-sub">雙方點同意才生效 · 預設僅可出借非主力</span>
+        <span class="sec-sub">雙方同意後仍須驗證雙向隔離與連線</span>
       </div>
       <div class="sec-body">
         <div id="owner-lend-hint" class="row-meta">尚無活躍朋友或開放出借的工作者。請先邀請朋友，或在「連線」頁開啟非主力工作者出借。</div>

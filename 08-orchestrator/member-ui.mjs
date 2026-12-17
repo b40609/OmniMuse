@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // isolated workspace (tasks, private notes, own native Muse pairing, mutual lending grants, break-glass consent & audit).
 
+import { reviewScript, roomCss } from './collaboration-ui.mjs';
 import { dispatchScript } from './dispatch-ui.mjs';
 import { coast, coastCss, mark, personScript, portraits } from './coast.mjs';
 import { createHash } from 'node:crypto';
@@ -270,6 +271,7 @@ const css = `
   #toast.show { opacity: 1; }
   @media (min-width: 760px) { #toast { bottom: 24px; } }
   ${coastCss}
+  ${roomCss}
   #logout-btn { border: none; color: var(--ink-2); background: transparent; }
   #header-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 195px; }
   .auth-wrap { margin: clamp(0px, 5vh, 52px) auto 0; max-width: 460px; min-width: 0; }
@@ -304,6 +306,7 @@ const css = `
 const js = `
   ${personScript}
   ${dispatchScript}
+  ${reviewScript}
   const $ = id => document.getElementById(id);
   const state = {
     tab: 'inbox',
@@ -474,7 +477,15 @@ const js = `
   }
 
   function setLoggedInView(loggedIn) {
-    if (!loggedIn) clearPair();
+    if (!loggedIn) {
+      clearPair();
+      commentDrafts.clear();
+      $('member-reviews').replaceChildren();
+      $('loan-preview').textContent = '';
+      $('dispatch-form').reset();
+      $('dispatch-form').pendingTask = null;
+      state.chosenTarget = state.chosenGeneration = state.chosenGrant = undefined;
+    }
     $('auth-screen').classList.toggle('hidden', loggedIn);
     $('app-shell').classList.toggle('hidden', !loggedIn);
     $('desk-tabs').classList.toggle('hidden', !loggedIn);
@@ -533,14 +544,14 @@ const js = `
     }
     $('welcome-note').textContent = me.paused?.active ? '主機已暫停派工。' : ready ?
       '進度、追問和成果都在「任務」。' : pending.length || me.lendableDirectory.length ?
-      '借用要經雙方同意。你的任務與筆記預設只有你能看見。' : '連接後由你決定是否開放借用。';
+      '借用要經雙方同意並驗證隔離。你的任務與筆記預設只有你能看見。' : '連接後由你決定是否開放借用。';
   }
 
   function renderAll() {
     const me = state.me;
     if (!me) return;
     $('header-sub').textContent = me.member.displayName + ' 的私人空間';
-    const badgeN = me.attention?.totalItems || 0;
+    const badgeN = (me.attention?.totalItems || 0) + (me.reviews || []).filter(r=>!r.review).length;
     const ready = me.accessibleWorkers?.filter(w => w.ready).length || 0;
     renderWelcome(me, ready);
     for (const b of document.querySelectorAll('.inbox-badge')) {
@@ -552,6 +563,7 @@ const js = `
     $('kpi-tasks').textContent = String(me.tasks?.length || 0);
     $('kpi-audit').textContent = me.audit?.chainValid ? '完整' : '異常';
 
+    renderReviewInvites(me);
     renderInbox();
     renderDispatchForm();
     renderTasks();
@@ -642,7 +654,7 @@ const js = `
       appBtn.addEventListener('click', async () => {
         try {
           await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
-          showToast('雙向借用已生效');
+          showToast('已同意借用，接單前仍會核對隔離與連線');
           await refresh();
         } catch (err) { pushAlert(err.message); }
       });
@@ -706,9 +718,14 @@ const js = `
     const borrowed = state.me.accessibleWorkers.some(w => w.id === selected && w.ownership !== 'own');
     const blocked = $('member-private').checked && borrowed;
     $('member-private-hint').hidden = !blocked;
+    $('loan-preview').hidden = !borrowed;
+    const f = $('dispatch-form');
+    $('loan-preview').textContent = borrowed ? '只交付標題、任務指示與必要執行資訊。不附雙方筆記、其他專案或原對話。\\n' +
+      f.elements.title.value + '\\n' + f.elements.prompt.value : '';
     $('dispatch-btn').disabled = !selected || blocked || !!state.me.paused?.active;
   }
   $('member-private').onchange = updateDispatchAccess;
+  $('dispatch-form').oninput = updateDispatchAccess;
 
   function renderDispatchForm() {
     const track = $('dispatch-target-track');
@@ -718,7 +735,7 @@ const js = `
     const options = [
       { value: 'auto', label: '自動選擇（僅限自有 Muse）' },
       ...(state.me.accessibleWorkers || []).filter(w => w.ready).map(w => ({
-        value: w.id, generation: w.bindingGeneration,
+        value: w.id, generation: w.bindingGeneration, grant: w.grantId || undefined,
         label: museName(w.id, w.label) + '（' + (w.ownership === 'own' ? '自有' : '獲借') + '）',
       })),
     ];
@@ -728,10 +745,11 @@ const js = `
       const r = document.createElement('input');
       r.type = 'radio'; r.name = 'target'; r.value = opt.value;
       r.disabled = opt.value === 'auto' && !ownReady;
-      r.checked = !r.disabled && opt.value === prev && opt.generation === state.chosenGeneration;
+      r.checked = !r.disabled && opt.value === prev && opt.generation === state.chosenGeneration && opt.grant === state.chosenGrant;
       r.onchange = () => {
         state.chosenTarget = r.value;
         state.chosenGeneration = opt.generation;
+        state.chosenGrant = opt.grant;
         updateDispatchAccess();
       };
       const sp = document.createElement('span');
@@ -1138,7 +1156,7 @@ const js = `
     const ownWorkers = (state.me.accessibleWorkers || []).filter(w => w.ownership === 'own');
     const grants = state.me.grants || [];
     const ownReadyCount = ownWorkers.filter(w => w.ready).length;
-    const activeGrantsCount = grants.filter(g => g.status === 'active').length;
+    const activeGrantsCount = grants.filter(g => g.usable).length;
     const accessSub = $('member-access-sub');
     if (accessSub) {
       const parts = [ownReadyCount + ' / ' + ownWorkers.length + ' 位自有 Muse 可接單'];
@@ -1340,7 +1358,9 @@ const js = `
         title.textContent = museName(g.workerId, g.workerLabel) + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
         const pill = document.createElement('span');
         pill.className = pillClass(g.status);
-        pill.textContent = statusLabel(g.status);
+        pill.textContent = g.status === 'active' && !g.usable
+          ? (g.effectiveActive ? '已同意，隔離或連線待驗' : '已到期') : statusLabel(g.status);
+        if (!g.usable && g.status === 'active') pill.className = 'pill warn';
         top.append(title, pill);
 
         const meta = document.createElement('div');
@@ -1365,7 +1385,7 @@ const js = `
             ab.textContent = '處理中…';
             try {
               await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
-              showToast('雙向授權已生效');
+              showToast('已同意授權，接單前仍會核對隔離與連線');
               await refresh();
             } catch (err) {
               pushAlert(err.message);
@@ -1549,12 +1569,13 @@ const js = `
         prompt: f.elements.prompt.value.trim(),
         requestedTarget: targetVal,
         expectedGeneration: state.chosenGeneration,
+        expectedGrantId: state.chosenGrant,
         allowSharing: !f.elements.noSharing.checked,
         priority: prioVal,
         live: true,
       });
       f.reset();
-      state.chosenTarget = state.chosenGeneration = undefined;
+      state.chosenTarget = state.chosenGeneration = state.chosenGrant = undefined;
       showToast('已排隊，等待 Muse 接單');
       await refresh();
       state.taskFilter = 'all';
@@ -1737,6 +1758,7 @@ ${portraits}
   <!-- LOGGED-IN APP SHELL -->
   <div id="app-shell" class="hidden">
     <section id="panel-inbox" class="panel" role="tabpanel">
+      <div id="member-reviews"></div>
       <div class="stat-strip">
         <div class="stat-cell"><span class="stat-label">待處理</span><span id="kpi-attention" class="stat-val">0</span></div>
         <div class="stat-cell"><span class="stat-label">可接單的 Muse</span><span id="kpi-workers" class="stat-val">0 位</span></div>
@@ -1780,6 +1802,7 @@ ${portraits}
               </div>
             </fieldset>
             <label class="check-row"><input id="member-private" name="noSharing" type="checkbox"><span>不分享，僅限自有助理處理，禁止轉交</span></label>
+            <div id="loan-preview" class="review-quote" hidden></div>
             <p id="member-private-hint" class="hint" hidden>目前選到借用的助理，請重新選擇自有助理。</p>
             <button id="dispatch-btn" type="submit" class="primary">送出任務</button>
           </form>

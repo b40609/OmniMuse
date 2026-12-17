@@ -304,6 +304,7 @@ test('OmniMuse Native full contract: OAuth2 PKCE, independent challenge, idempot
   assert.equal(poll1Body.binding.backgroundReplyVerified, false);
 
   const subRes = await privPost('/operator/api/tasks', {
+    requestedTarget: 'muse-trial',
     title: '原生協定端到端任務',
     prompt: '請先發問確認選項再完成',
     project: 'OmniMuse',
@@ -423,6 +424,10 @@ test('OmniMuse Native full contract: OAuth2 PKCE, independent challenge, idempot
     requestedTarget: 't3',
   });
   assert.equal(untrustedT3.code, 409);
+
+  assert.equal((await privPost('/operator/api/native/automatic', {
+    workerId:'muse-trial', bindingId, enabled:true,
+  })).code,200);
 
   // 11) Parent/child task tree freeze + worker.quiescent stopNonce verification
   const parentRes = JSON.parse((await privPost('/operator/api/tasks', {

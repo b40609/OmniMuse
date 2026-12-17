@@ -3,6 +3,7 @@
 // namespace isolation (tasks/notes/workers), hard T3 prohibition, mutual lending grants,
 // and transparent break-glass inspection notices & consent.
 
+import { invitationsFor, submitReview } from './collaboration.mjs';
 import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
 import { canAutoAssign } from './native/team.mjs';
 import { sliceMemory } from './memory.mjs';
@@ -197,6 +198,15 @@ export function createMemberHandler({
       }
       const { memberId, member } = session;
 
+      if (req.method === 'POST' && sub === '/reviews') {
+        const body = await readJsonBody(req);
+        const active = requireSession(req);
+        if (active?.memberId !== memberId) throw new PolicyError('task-forbidden','登入已失效');
+        submitReview(ledger,memberId,body,nativeStore);
+        sendJson(res,200,{ok:true});
+        return true;
+      }
+
       // 2. Member workspace overview
       if (req.method === 'GET' && sub === '/me') {
         const ledgerState = ledger.load();
@@ -271,6 +281,9 @@ export function createMemberHandler({
           ok: true,
           paused: ledgerState.paused,
           member,
+          reviews: invitationsFor(ledgerState,memberId,nativeStore),
+          unavailableLoans: grants.filter(g=>g.borrowerMemberId===memberId && g.effectiveActive && !g.usable)
+            .map(g=>g.workerLabel),
           accessibleWorkers,
           ownBindings: bindings,
           lendableDirectory,
@@ -311,6 +324,8 @@ export function createMemberHandler({
           const binding = nativeStore.getActiveBindingForWorker(id);
           return canAutoAssign(binding, ledgerState.workers[id]?.ownerMemberId, ledgerState);
         });
+        if (body.expectedGrantId !== grantsByWorker[body.requestedTarget]?.grantId)
+          throw new PolicyError('route-refused','借用授權已變更，請重新選擇。');
         const memberSources = memberStore.getMemberMemorySources(memberId);
         const borrowing = body.requestedTarget && body.requestedTarget !== 'auto' &&
           ledgerState.workers[body.requestedTarget]?.ownerMemberId !== memberId;
