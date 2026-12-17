@@ -305,12 +305,16 @@ const js = `
   const $ = id => document.getElementById(id);
   const state = {
     tab: 'inbox',
+    taskFilter: 'all',
     me: null,
     activePair: null,
     confirmRevokeGrantId: null,
     confirmDeleteNote: null,
     confirmRevokeWorkerId: null,
     revisingTaskId: null,
+    highlightedTaskId: null,
+    openDisclosures: new Set(),
+    reviseDrafts: new Map(),
   };
 
   function applyTheme(pref) {
@@ -412,6 +416,45 @@ const js = `
     if (['waiting_input', 'queued', 'pending_consent', 'proposed_by_lender', 'proposed_by_borrower', 'connected', 'pairing'].includes(st)) return 'pill warn';
     if (['blocked', 'failed', 'revoked', 'denied'].includes(st)) return 'pill err';
     return 'pill';
+  }
+
+  function stopLabel(st) {
+    const map = {
+      none: '正常',
+      stop_requested: '正在停止',
+      stop_confirmed: '已停止',
+      stop_unknown: '停止狀態未明',
+      frozen: '已凍結',
+    };
+    return map[st] || st || '正常';
+  }
+
+  function taskRailClass(t) {
+    if (t.pendingQuestion || t.status === 'waiting_input') return 'st-waiting';
+    if (t.status === 'done') return 'st-done';
+    if (['blocked', 'failed'].includes(t.status)) return 'st-err';
+    if (['queued', 'dispatched', 'in_progress'].includes(t.status)) return 'st-active';
+    return 'st-private';
+  }
+
+  function bindDisclosure(el, key) {
+    if (state.openDisclosures.has(key)) el.open = true;
+    el.addEventListener('toggle', () => {
+      if (el.open) state.openDisclosures.add(key);
+      else state.openDisclosures.delete(key);
+    });
+  }
+
+  function focusTask(taskId) {
+    state.highlightedTaskId = taskId;
+    const el = $('mtask-' + taskId);
+    if (!el) return;
+    el.classList.add('focus-flash');
+    el.scrollIntoView({ block: 'start' });
+    setTimeout(() => {
+      if (state.highlightedTaskId === taskId) state.highlightedTaskId = null;
+      $('mtask-' + taskId)?.classList.remove('focus-flash');
+    }, 2400);
   }
 
   function switchTab(name) {
@@ -692,60 +735,190 @@ const js = `
     const box = $('tasks-list');
     box.textContent = '';
     const tasks = state.me.tasks || [];
-    if (!tasks.length) {
+
+    const counts = {
+      all: tasks.length,
+      waiting: tasks.filter(t => t.status === 'waiting_input' || Boolean(t.pendingQuestion)).length,
+      active: tasks.filter(t => !['done', 'cancelled'].includes(t.status)).length,
+      done: tasks.filter(t => t.status === 'done').length,
+    };
+    for (const btn of document.querySelectorAll('#panel-tasks [data-filter]')) {
+      const key = btn.dataset.filter;
+      const badge = btn.querySelector('.filter-count');
+      if (badge && key in counts) badge.textContent = String(counts[key]);
+      btn.setAttribute('aria-pressed', String(state.taskFilter === key));
+      if (key === 'waiting') btn.classList.toggle('has-waiting', counts.waiting > 0);
+    }
+    const sub = $('member-tasks-sub');
+    if (sub) {
+      const parts = [];
+      if (counts.waiting) parts.push(counts.waiting + ' 件等你回覆');
+      parts.push(counts.active + ' 件進行中');
+      parts.push(counts.done + ' 件已完成');
+      sub.textContent = counts.all ? parts.join(' · ') : '僅本人可見 · 進度、成果與退回修訂都在這裡';
+    }
+
+    const filtered = tasks.filter(t => {
+      if (state.taskFilter === 'waiting') return t.status === 'waiting_input' || Boolean(t.pendingQuestion);
+      if (state.taskFilter === 'active') return !['done', 'cancelled'].includes(t.status);
+      if (state.taskFilter === 'done') return t.status === 'done';
+      return true;
+    });
+
+    if (!filtered.length) {
       const e = document.createElement('div');
       e.className = 'empty-state';
-      e.textContent = '尚無任務紀錄。去「派單」建立你的第一筆任務吧。';
+      const p = document.createElement('p');
+      p.textContent = state.taskFilter === 'all'
+        ? '尚無任務紀錄。去「派單」建立你的第一筆任務吧。'
+        : state.taskFilter === 'waiting'
+          ? '目前沒有需要你回覆的任務。'
+          : '此分類目前沒有任務。';
+      e.append(p);
+      if (state.taskFilter === 'all') {
+        const goDisp = document.createElement('button');
+        goDisp.type = 'button';
+        goDisp.className = 'primary sm';
+        goDisp.textContent = '去派單';
+        goDisp.addEventListener('click', () => { switchTab('dispatch'); $('dispatch-form').elements.title.focus(); });
+        e.append(goDisp);
+      } else {
+        const showAll = document.createElement('button');
+        showAll.type = 'button';
+        showAll.className = 'sm';
+        showAll.textContent = '查看全部任務';
+        showAll.addEventListener('click', () => document.querySelector('#panel-tasks [data-filter="all"]')?.click());
+        e.append(showAll);
+      }
       box.append(e);
       return;
     }
-    for (const t of tasks) {
+
+    for (const t of filtered) {
       const cur = t.attempts.find(a => a.attemptId === t.currentAttemptId) || t.attempts[t.attempts.length - 1];
+      const worker = state.me.accessibleWorkers.find(w => w.id === cur?.worker);
+      const workerName = worker ? museName(worker.id, worker.label) : 'Muse';
       const item = document.createElement('article');
-      item.className = 'row-item';
+      item.className = 'row-item task-item ' + taskRailClass(t) + (state.highlightedTaskId === t.taskId ? ' focus-flash' : '');
+      item.id = 'mtask-' + t.taskId;
+
       const top = document.createElement('div');
       top.className = 'row-top';
+      const headLeft = document.createElement('div');
+      headLeft.className = 'task-head-left';
       const title = document.createElement('div');
-      title.className = 'row-title';
+      title.className = 'row-title task-title';
       title.textContent = t.title;
+
+      const meta = document.createElement('div');
+      meta.className = 'meta-line num';
+      const srcTag = document.createElement('span');
+      srcTag.className = 'meta-tag';
+      srcTag.textContent = t.grantId ? '借用的 Muse' : '我的 Muse';
+      const upd = document.createElement('span');
+      upd.textContent = '更新於 ' + relTime(t.updatedAt);
+      meta.append(srcTag, upd);
+      const revCount = Array.isArray(t.revisions) ? t.revisions.length : 0;
+      if (t.attempts.length > 1 || revCount > 0) {
+        const hist = document.createElement('span');
+        hist.textContent = '第 ' + t.attempts.length + ' 輪' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '');
+        meta.append(hist);
+      }
+      if (cur?.stopState && cur.stopState !== 'none') {
+        const stopTag = document.createElement('span');
+        stopTag.className = 'meta-tag';
+        stopTag.textContent = stopLabel(cur.stopState);
+        meta.append(stopTag);
+      }
+      headLeft.append(title, meta);
+
       const pill = document.createElement('span');
       pill.className = pillClass(t.status);
-      const worker = state.me.accessibleWorkers.find(w => w.id === cur?.worker);
-      pill.textContent = (cur?.stopState === 'stop_requested' ? '正在停止' : statusLabel(t.status)) + ' · ' + (worker?.label || 'Muse');
-      top.append(title, pill);
-      const meta = document.createElement('div');
-      meta.className = 'row-meta num';
-      meta.textContent = (t.grantId ? '借用的 Muse' : '我的 Muse') + ' · ' + relTime(t.updatedAt);
-      item.append(top, meta);
+      pill.textContent = (cur?.stopState === 'stop_requested' ? '正在停止' : statusLabel(t.status)) + ' · ' + workerName;
+      top.append(headLeft, pill);
+      item.append(top);
+
       if (t.status === 'queued' && cur?.stopState === 'none') {
         const message = document.createElement('div');
-        message.className = 'row-meta';
-        message.textContent = '已排隊，等待 ' + (worker?.label || 'Muse') + ' 接單。可以離開這一頁，不必重送。';
+        message.className = 'queue-note';
+        message.textContent = '已排隊，等待 ' + workerName + ' 接單。可以離開這一頁，不必重送。';
         item.append(message);
       }
       if (t.pendingQuestion) {
         const reply = document.createElement('button');
-        reply.textContent = '回覆問題 · ' + t.pendingQuestion.question;
-        reply.onclick = () => { switchTab('inbox'); $('answer-' + t.taskId)?.focus(); };
+        reply.type = 'button';
+        reply.className = 'question-cta';
+        reply.textContent = '等你回覆 · ' + t.pendingQuestion.question;
+        reply.onclick = () => {
+          switchTab('inbox');
+          const inp = $('answer-' + t.taskId);
+          if (inp) { inp.focus(); inp.scrollIntoView({ block: 'center' }); }
+        };
         item.append(reply);
       }
       if (cur?.summary) {
+        const wrap = document.createElement('div');
+        wrap.className = 'deliverable-wrap';
+        const dHead = document.createElement('div');
+        dHead.className = 'deliverable-head';
+        const dLbl = document.createElement('span');
+        dLbl.className = 'deliverable-label';
+        dLbl.textContent = t.status === 'done' ? '交件成果' : '最新回報';
+        const copyResBtn = document.createElement('button');
+        copyResBtn.type = 'button';
+        copyResBtn.className = 'copy-mini';
+        copyResBtn.textContent = '複製結果';
+        copyResBtn.addEventListener('click', async () => {
+          const ok = await copyText(cur.summary);
+          if (ok) {
+            copyResBtn.classList.add('copied');
+            copyResBtn.textContent = '已複製';
+            showToast('已複製結果到剪貼簿');
+            setTimeout(() => {
+              copyResBtn.classList.remove('copied');
+              copyResBtn.textContent = '複製結果';
+            }, 1800);
+          } else {
+            pushAlert('系統不允許自動複製，請手動選取內容複製。', true);
+          }
+        });
+        dHead.append(dLbl, copyResBtn);
         const d = document.createElement('div');
-        d.className = 'deliverable';
+        d.className = 'deliverable-body';
         d.textContent = cur.summary;
-        item.append(d);
+        wrap.append(dHead, d);
+        item.append(wrap);
       }
+      if (cur?.error) {
+        const errBox = document.createElement('div');
+        errBox.className = 'error-box';
+        const errTitle = document.createElement('strong');
+        errTitle.textContent = '執行異常原因';
+        const errMsg = document.createElement('div');
+        errMsg.textContent = cur.error;
+        errBox.append(errTitle, errMsg);
+        item.append(errBox);
+      }
+
       const actions = document.createElement('div');
       actions.className = 'actions-row';
       if (cur && cur.stopState !== 'stop_requested' && ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(cur.status)) {
         const stopBtn = document.createElement('button');
-        stopBtn.type = 'button'; stopBtn.className = 'danger-ghost sm'; stopBtn.textContent = cur.status === 'queued' ? '取消排隊' : '要求停止';
+        stopBtn.type = 'button'; stopBtn.className = 'danger-ghost sm';
+        const defaultTxt = cur.status === 'queued' ? '取消排隊' : '要求停止';
+        stopBtn.textContent = defaultTxt;
         stopBtn.addEventListener('click', async () => {
+          stopBtn.disabled = true;
+          stopBtn.textContent = '處理中…';
           try {
             const result = await api('/tasks/' + encodeURIComponent(t.taskId) + '/stop-request', 'POST', { attemptId: cur.attemptId });
             showToast(result.task.status === 'cancelled' ? '已取消排隊' : '已送出停止請求');
             await refresh();
-          } catch (err) { pushAlert(err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+            stopBtn.disabled = false;
+            stopBtn.textContent = defaultTxt;
+          }
         });
         actions.append(stopBtn);
       }
@@ -754,8 +927,10 @@ const js = `
         revBtn.type = 'button'; revBtn.className = 'sm';
         revBtn.textContent = state.revisingTaskId === t.taskId ? '收起修訂' : '退回修訂';
         revBtn.addEventListener('click', () => {
-          state.revisingTaskId = state.revisingTaskId === t.taskId ? null : t.taskId;
+          const opening = state.revisingTaskId !== t.taskId;
+          state.revisingTaskId = opening ? t.taskId : null;
           renderTasks();
+          if (opening) $('mrevise-' + t.taskId)?.focus();
         });
         actions.append(revBtn);
       }
@@ -763,23 +938,101 @@ const js = `
 
       if (state.revisingTaskId === t.taskId) {
         const rWrap = document.createElement('div');
-        rWrap.className = 'form-stack';
+        rWrap.className = 'revise-box';
+        const rTitle = document.createElement('div');
+        rTitle.className = 'setting-title';
+        rTitle.textContent = '說明需要補充或修改的地方';
         const ta = document.createElement('textarea');
+        ta.id = 'mrevise-' + t.taskId;
         ta.placeholder = '輸入修改意見…';
+        ta.value = state.reviseDrafts.get(t.taskId) || '';
+        ta.addEventListener('input', () => state.reviseDrafts.set(t.taskId, ta.value));
+        const rActs = document.createElement('div');
+        rActs.className = 'actions-row';
         const send = document.createElement('button');
         send.type = 'button'; send.className = 'primary sm'; send.textContent = '送出退回修訂';
         send.addEventListener('click', async () => {
-          if (!ta.value.trim()) return pushAlert('請填寫修改意見');
+          const fb = ta.value.trim();
+          if (!fb) return pushAlert('請填寫修改意見');
+          send.disabled = true;
+          send.textContent = '送出中…';
           try {
-            await api('/tasks/' + encodeURIComponent(t.taskId) + '/revise', 'POST', { feedback: ta.value.trim() });
+            await api('/tasks/' + encodeURIComponent(t.taskId) + '/revise', 'POST', { feedback: fb });
             state.revisingTaskId = null;
+            state.reviseDrafts.delete(t.taskId);
             showToast('已送出退回修訂');
             await refresh();
-          } catch (err) { pushAlert(err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+            send.disabled = false;
+            send.textContent = '送出退回修訂';
+          }
         });
-        rWrap.append(ta, send);
+        const cancel = document.createElement('button');
+        cancel.type = 'button'; cancel.className = 'sm'; cancel.textContent = '取消';
+        cancel.addEventListener('click', () => {
+          state.revisingTaskId = null;
+          state.reviseDrafts.delete(t.taskId);
+          renderTasks();
+        });
+        rActs.append(send, cancel);
+        rWrap.append(rTitle, ta, rActs);
         item.append(rWrap);
       }
+
+      const details = document.createElement('details');
+      details.className = 'task-disclosure';
+      bindDisclosure(details, 'mtask-detail:' + t.taskId);
+      const sum = document.createElement('summary');
+      sum.textContent = '任務內容與執行歷程（' + t.attempts.length + ' 次嘗試' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '') + '）';
+      details.append(sum);
+      const dBody = document.createElement('div');
+      dBody.className = 'disclosure-body';
+      if (t.prompt) {
+        const pb = document.createElement('div');
+        pb.className = 'detail-block';
+        const pk = document.createElement('div');
+        pk.className = 'detail-kicker';
+        pk.textContent = '原始任務指示';
+        const orig = document.createElement('div');
+        orig.className = 'deliverable';
+        orig.textContent = t.prompt;
+        pb.append(pk, orig);
+        dBody.append(pb);
+      }
+      const hb = document.createElement('div');
+      hb.className = 'detail-block';
+      const hk = document.createElement('div');
+      hk.className = 'detail-kicker';
+      hk.textContent = '執行歷程';
+      const aList = document.createElement('div');
+      aList.className = 'attempt-list';
+      for (const a of t.attempts) {
+        const aw = state.me.accessibleWorkers.find(w => w.id === a.worker);
+        const awName = aw ? museName(aw.id, aw.label) : (a.worker || 'Muse');
+        const aRow = document.createElement('div');
+        aRow.className = 'attempt-row' + (a === cur ? ' current' : '');
+        const aHead = document.createElement('div');
+        aHead.className = 'attempt-head num';
+        aHead.textContent = awName + ' · ' + statusLabel(a.status) + (a.stopState && a.stopState !== 'none' ? ' · ' + stopLabel(a.stopState) : '');
+        const aSub = document.createElement('div');
+        aSub.className = 'row-meta num';
+        const ts = a.updatedAt || a.createdAt;
+        aSub.textContent = (ts ? relTime(ts) : '尚無時間') + (a.revisionFeedback ? ' · 修訂意見：' + a.revisionFeedback : '');
+        aRow.append(aHead, aSub);
+        if (a.error || (a !== cur && a.summary)) {
+          const prev = document.createElement('div');
+          prev.className = 'deliverable';
+          prev.textContent = a.error || a.summary;
+          aRow.append(prev);
+        }
+        aList.append(aRow);
+      }
+      hb.append(hk, aList);
+      dBody.append(hb);
+      details.append(dBody);
+      item.append(details);
+
       box.append(item);
     }
   }
@@ -863,13 +1116,35 @@ const js = `
     const wBox = $('own-workers-list');
     wBox.textContent = '';
     const ownWorkers = (state.me.accessibleWorkers || []).filter(w => w.ownership === 'own');
+    const grants = state.me.grants || [];
+    const ownReadyCount = ownWorkers.filter(w => w.ready).length;
+    const activeGrantsCount = grants.filter(g => g.status === 'active').length;
+    const accessSub = $('member-access-sub');
+    if (accessSub) {
+      const parts = [ownReadyCount + ' / ' + ownWorkers.length + ' 位自有 Muse 可接單'];
+      if (activeGrantsCount) parts.push(activeGrantsCount + ' 筆雙向借用生效中');
+      accessSub.textContent = parts.join(' · ');
+    }
+
     if (state.activePair) {
       const pair = state.activePair;
       const target = ownWorkers.find(w => w.nativeBindingId === pair.bindingId);
       if (!target || target.nativeBindingStatus === 'revoked') clearPair();
       else {
         const connected = target.nativeBindingStatus === 'ready';
-        $('pair-title').textContent = target.label + (connected ? ' 已連接' : ' · 等待連接');
+        const pairedStep = connected || target.nativeBindingStatus === 'connected';
+        $('pair-title').textContent = target.label + (connected ? ' 已連接' : pairedStep ? ' · 正在確認能否接單' : ' · 等待連接');
+        const pPill = $('pair-status-pill');
+        if (pPill) {
+          pPill.className = target.ready ? 'pill ok' : pairedStep ? 'pill warn' : 'pill accent';
+          pPill.textContent = target.ready ? '背景就緒已確認' : connected ? '已連接 · 待就緒' : pairedStep ? '等待背景確認' : '等待連接';
+        }
+        const ms1 = $('m-step-1'), ms2 = $('m-step-2'), ms3 = $('m-step-3');
+        if (ms1 && ms2 && ms3) {
+          ms1.className = pairedStep ? 'step-chip done' : 'step-chip active';
+          ms2.className = pairedStep ? 'step-chip done' : 'step-chip';
+          ms3.className = target.ready ? 'step-chip done' : pairedStep ? 'step-chip active' : 'step-chip';
+        }
         $('copy-pair-btn').hidden = $('pair-textarea').hidden = connected;
         $('pair-next').hidden = !target.ready;
         $('pair-help').textContent = target.ready ? '背景測試通過，可以指定這位 Muse 了。'
@@ -893,21 +1168,39 @@ const js = `
       wBox.append(e);
     } else {
       for (const w of ownWorkers) {
-        const row = document.createElement('div');
-        row.className = 'row-item';
-        const top = document.createElement('div');
-        top.className = 'row-top';
-        const title = document.createElement('div');
-        title.className = 'row-title';
-        title.textContent = w.label;
-        const pill = document.createElement('span');
-        pill.className = pillClass(w.nativeBindingStatus || 'pairing');
-        pill.textContent = w.ready ? '可接單' : w.nativeBindingStatus === 'ready' ? '已連接 · 暫不可接單' : w.nativeBindingStatus ? statusLabel(w.nativeBindingStatus) : '尚未配對';
-        top.append(title, pill);
+        const row = document.createElement('article');
+        const rail = w.ready ? 'st-done' : (w.nativeBindingStatus && w.nativeBindingStatus !== 'revoked') ? 'st-waiting' : 'st-private';
+        row.className = 'row-item worker-item ' + rail;
 
-        const meta = document.createElement('div');
-        meta.className = 'row-meta';
-        meta.textContent = '每日上限 ' + w.dailyTaskCap + ' 次 · ' + (w.lendable ? '開放申請' : '僅自己使用');
+        const top = document.createElement('div');
+        top.className = 'worker-head';
+        const ident = document.createElement('div');
+        ident.className = 'worker-identity';
+        const nameCol = document.createElement('div');
+        nameCol.className = 'worker-name-col';
+        const nameRow = document.createElement('div');
+        nameRow.className = 'worker-name-row';
+        const dot = document.createElement('span');
+        dot.className = w.ready ? 'dot live' : (w.nativeBindingStatus && w.nativeBindingStatus !== 'revoked') ? 'dot warn' : 'dot';
+        nameRow.append(document.createTextNode(w.label), dot);
+        const subLine = document.createElement('div');
+        subLine.className = 'worker-skill-line';
+        subLine.textContent = w.lendable ? '已開放朋友申請借用（仍須你親手同意）' : '僅自己使用，不開放出借';
+        nameCol.append(nameRow, subLine);
+        ident.append(portrait(w.id), nameCol);
+
+        const pill = document.createElement('span');
+        pill.className = w.ready ? 'pill ok' : pillClass(w.nativeBindingStatus || 'pairing');
+        pill.textContent = w.ready ? '可接單' : w.nativeBindingStatus === 'ready' ? '已連接 · 暫不可接單' : w.nativeBindingStatus ? statusLabel(w.nativeBindingStatus) : '尚未配對';
+        top.append(ident, pill);
+
+        const metrics = document.createElement('div');
+        metrics.className = 'worker-metrics';
+        const m1 = document.createElement('span');
+        m1.textContent = '每日上限 ' + w.dailyTaskCap + ' 次';
+        const m2 = document.createElement('span');
+        m2.textContent = w.lendable ? '出借：已開放申請' : '出借：僅自己使用';
+        metrics.append(m1, m2);
 
         const actions = document.createElement('div');
         actions.className = 'actions-row';
@@ -916,6 +1209,8 @@ const js = `
         pairBtn.hidden = ['connected', 'ready'].includes(w.nativeBindingStatus);
         pairBtn.dataset.worker = w.id;
         pairBtn.addEventListener('click', async () => {
+          pairBtn.disabled = true;
+          pairBtn.textContent = '產生指令中…';
           try {
             const res = await api('/workers/' + encodeURIComponent(w.id) + '/pair', 'POST', {});
             state.activePair = { bindingId: res.binding.bindingId, setupInstruction: res.setupInstruction };
@@ -927,17 +1222,24 @@ const js = `
             $('pair-box').scrollIntoView({ block: 'center' });
             $('copy-pair-btn').focus();
             await refresh();
-          } catch (err) { pushAlert(err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+          } finally {
+            pairBtn.disabled = false;
+            pairBtn.textContent = '取得連接指令';
+          }
         });
         const lendBtn = document.createElement('button');
         lendBtn.type = 'button'; lendBtn.className = 'sm';
         lendBtn.textContent = w.lendable ? '關閉對外出借' : '開放對外出借';
         lendBtn.addEventListener('click', async () => {
+          lendBtn.disabled = true;
           try {
             await api('/workers/' + encodeURIComponent(w.id) + '/config', 'POST', { lendable: !w.lendable });
             showToast(w.lendable ? '已設為僅自己使用' : '已開放雙向出借申請');
             await refresh();
           } catch (err) { pushAlert(err.message); }
+          finally { lendBtn.disabled = false; }
         });
         actions.append(pairBtn, lendBtn);
         if (w.nativeBindingStatus && w.nativeBindingStatus !== 'revoked') {
@@ -946,22 +1248,28 @@ const js = `
           revBtn.addEventListener('click', () => { state.confirmRevokeWorkerId = w.id; renderAccess(); });
           actions.append(revBtn);
         }
-        row.append(top, meta, actions);
+        row.append(top, metrics, actions);
 
         if (state.confirmRevokeWorkerId === w.id) {
           const pop = document.createElement('div');
           pop.className = 'confirm-inline';
           const txt = document.createElement('span');
-          txt.textContent = '確定撤銷 ' + w.label + '  的連接？這個帳號將無法再用目前的授權接單。';
+          txt.textContent = '確定撤銷 ' + w.label + ' 的連接？這個帳號將無法再用目前的授權接單。';
           const yes = document.createElement('button');
           yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認撤銷連線';
           yes.addEventListener('click', async () => {
+            yes.disabled = true;
+            yes.textContent = '撤銷中…';
             try {
               await api('/workers/' + encodeURIComponent(w.id) + '/revoke', 'POST', {});
               state.confirmRevokeWorkerId = null;
               showToast('已撤銷連線');
               await refresh();
-            } catch (err) { pushAlert(err.message); }
+            } catch (err) {
+              pushAlert(err.message);
+              yes.disabled = false;
+              yes.textContent = '確認撤銷連線';
+            }
           });
           const no = document.createElement('button');
           no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
@@ -994,7 +1302,6 @@ const js = `
     // 3. Grants list
     const gBox = $('grants-list');
     gBox.textContent = '';
-    const grants = state.me.grants || [];
     if (!grants.length) {
       const e = document.createElement('div');
       e.className = 'empty-state';
@@ -1002,8 +1309,9 @@ const js = `
       gBox.append(e);
     } else {
       for (const g of grants) {
-        const row = document.createElement('div');
-        row.className = 'row-item';
+        const row = document.createElement('article');
+        const gRail = g.status === 'active' ? 'st-done' : g.status === 'revoked' ? 'st-private' : 'st-waiting';
+        row.className = 'row-item task-item ' + gRail;
         const top = document.createElement('div');
         top.className = 'row-top';
         const title = document.createElement('div');
@@ -1015,8 +1323,14 @@ const js = `
         top.append(title, pill);
 
         const meta = document.createElement('div');
-        meta.className = 'row-meta';
-        meta.textContent = '每日上限 ' + g.dailyTaskCap + ' 次 · 代理間協作：' + (g.capabilities?.agent_to_agent ? '開（深度<= ' + g.capabilities.maxAgentDepth + '）' : '關') + ' · 到期：' + (g.expiresAt || '').slice(0, 10);
+        meta.className = 'worker-metrics';
+        const gm1 = document.createElement('span');
+        gm1.textContent = '每日上限 ' + g.dailyTaskCap + ' 次';
+        const gm2 = document.createElement('span');
+        gm2.textContent = '代理間協作：' + (g.capabilities?.agent_to_agent ? '開（深度<= ' + g.capabilities.maxAgentDepth + '）' : '關');
+        const gm3 = document.createElement('span');
+        gm3.textContent = '到期：' + (g.expiresAt || '').slice(0, 10);
+        meta.append(gm1, gm2, gm3);
 
         const actions = document.createElement('div');
         actions.className = 'actions-row';
@@ -1026,11 +1340,17 @@ const js = `
           const ab = document.createElement('button');
           ab.type = 'button'; ab.className = 'primary sm'; ab.textContent = '同意雙向授權';
           ab.addEventListener('click', async () => {
+            ab.disabled = true;
+            ab.textContent = '處理中…';
             try {
               await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
               showToast('雙向授權已生效');
               await refresh();
-            } catch (err) { pushAlert(err.message); }
+            } catch (err) {
+              pushAlert(err.message);
+              ab.disabled = false;
+              ab.textContent = '同意雙向授權';
+            }
           });
           actions.append(ab);
         }
@@ -1051,12 +1371,18 @@ const js = `
           const yes = document.createElement('button');
           yes.type = 'button'; yes.className = 'danger sm'; yes.textContent = '確認撤銷借用';
           yes.addEventListener('click', async () => {
+            yes.disabled = true;
+            yes.textContent = '撤銷中…';
             try {
               await api('/grants/' + encodeURIComponent(g.grantId) + '/revoke', 'POST', { reason: 'member-revoked' });
               state.confirmRevokeGrantId = null;
               showToast('已撤銷雙向授權');
               await refresh();
-            } catch (err) { pushAlert(err.message); }
+            } catch (err) {
+              pushAlert(err.message);
+              yes.disabled = false;
+              yes.textContent = '確認撤銷借用';
+            }
           });
           const no = document.createElement('button');
           no.type = 'button'; no.className = 'sm'; no.textContent = '取消';
@@ -1176,6 +1502,17 @@ const js = `
 
   $('refresh-btn').addEventListener('click', () => refresh().then(() => showToast('已更新')));
 
+  for (const fbtn of document.querySelectorAll('#panel-tasks [data-filter]')) {
+    fbtn.addEventListener('click', () => {
+      state.taskFilter = fbtn.dataset.filter;
+      renderTasks();
+    });
+  }
+  $('member-go-dispatch')?.addEventListener('click', () => {
+    switchTab('dispatch');
+    $('dispatch-form').elements.title.focus();
+  });
+
   $('dispatch-form').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = $('dispatch-form');
@@ -1183,6 +1520,7 @@ const js = `
     const targetVal = f.querySelector('input[name="target"]:checked')?.value || 'auto';
     const prioVal = f.querySelector('input[name="priority"]:checked')?.value || 'medium';
     btn.disabled = true;
+    btn.textContent = '送出中…';
     try {
       const res = await api('/tasks', 'POST', {
         title: f.elements.title.value.trim(),
@@ -1194,26 +1532,37 @@ const js = `
       f.reset();
       showToast('已排隊，等待 Muse 接單');
       await refresh();
+      state.taskFilter = 'all';
+      renderTasks();
       switchTab('tasks');
+      if (res.task?.taskId) focusTask(res.task.taskId);
     } catch (err) {
       pushAlert('派單失敗：' + err.message);
-    } finally { btn.disabled = !!state.me?.paused?.active || !state.me?.accessibleWorkers.some(w => w.ready); }
+    } finally {
+      btn.textContent = '送出任務';
+      btn.disabled = !!state.me?.paused?.active || !state.me?.accessibleWorkers.some(w => w.ready);
+    }
   });
 
   $('note-form').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = $('note-form');
+    const btn = f.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = '儲存中…'; }
     try {
       await api('/notes', 'POST', { name: f.elements.name.value.trim(), content: f.elements.content.value });
       f.reset();
       showToast('已儲存隔離筆記');
       await refresh();
     } catch (err) { pushAlert('儲存筆記失敗：' + err.message); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = '儲存筆記'; } }
   });
 
   $('worker-create-form').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = $('worker-create-form');
+    const btn = f.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = '新增中…'; }
     try {
       const result = await api('/workers', 'POST', {
         slug: f.elements.slug.value.trim(),
@@ -1227,16 +1576,25 @@ const js = `
       next?.scrollIntoView({ block: 'center' });
       showToast('已新增，請取得連接指令');
     } catch (err) { pushAlert('新增失敗：' + err.message); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = '新增 Muse 帳號'; } }
   });
 
   $('copy-pair-btn').addEventListener('click', async () => {
     if (!state.activePair) return;
+    const btn = $('copy-pair-btn');
     const ok = await copyText(state.activePair.setupInstruction);
     if (ok) {
-      $('copy-pair-btn').className = 'copied full';
-      $('copy-pair-btn').textContent = '已複製配對指令到剪貼簿';
+      btn.className = 'copied full';
+      btn.textContent = '已複製配對指令到剪貼簿';
       showToast('已複製！直接貼給你的 Muse 即可');
+      setTimeout(() => {
+        if (state.activePair && !btn.hidden) {
+          btn.className = 'primary full';
+          btn.textContent = '再次複製配對指令';
+        }
+      }, 2200);
     } else {
+      $('pair-textarea').select();
       pushAlert('請長按下方文字框全選複製', true);
     }
   });
@@ -1247,6 +1605,8 @@ const js = `
     const f = $('borrow-form');
     const workerId = f.querySelector('input[name="workerId"]:checked')?.value || '';
     if (!workerId) return pushAlert('請選擇欲借用的工作者');
+    const btn = f.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = '送出中…'; }
     try {
       await api('/grants/propose', 'POST', {
         workerId,
@@ -1259,6 +1619,7 @@ const js = `
       switchTab('inbox');
       showToast('已送出借用申請，待對方同意後生效');
     } catch (err) { pushAlert('送出失敗：' + err.message); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = '送出借用申請'; } }
   });
 
   setInterval(() => { if (safeToRefresh()) refresh(true); }, 8000);
@@ -1400,8 +1761,22 @@ ${portraits}
     </section>
 
     <section id="panel-tasks" class="panel" role="tabpanel" hidden>
+      <div class="page-head">
+        <div class="page-head-main">
+          <h1 class="page-title">我的任務</h1>
+          <p id="member-tasks-sub" class="page-sub">僅本人可見 · 進度、成果與退回修訂都在這裡</p>
+        </div>
+        <button id="member-go-dispatch" type="button" class="primary sm">＋ 新派單</button>
+      </div>
       <div class="section">
-        <div class="sec-head"><h2 class="sec-title">我的任務</h2><span class="sec-sub">僅本人可見 · 支援退回修訂</span></div>
+        <div class="filter-bar">
+          <div class="filter-tabs" role="group" aria-label="任務狀態篩選">
+            <button type="button" class="filter-tab" data-filter="all" aria-pressed="true">全部 <span class="filter-count">0</span></button>
+            <button type="button" class="filter-tab" data-filter="waiting" aria-pressed="false">等你回覆 <span class="filter-count">0</span></button>
+            <button type="button" class="filter-tab" data-filter="active" aria-pressed="false">進行中 <span class="filter-count">0</span></button>
+            <button type="button" class="filter-tab" data-filter="done" aria-pressed="false">已完成 <span class="filter-count">0</span></button>
+          </div>
+        </div>
         <div id="tasks-list" class="row-list"></div>
       </div>
     </section>
@@ -1421,48 +1796,73 @@ ${portraits}
     </section>
 
     <section id="panel-access" class="panel" role="tabpanel" hidden>
-      <div class="section">
-        <div class="sec-head"><h2 class="sec-title">我的 Muse 帳號</h2><span class="sec-sub">新增帳號後取得連接指令，再貼到 Muse 的私人對話。</span></div>
-        <div id="pair-box" class="pair-box hidden">
+      <div class="page-head">
+        <div class="page-head-main">
+          <h1 class="page-title">我的 Muse 與借用</h1>
+          <p id="member-access-sub" class="page-sub">管理自有 Muse 連接、雙向借用與隱私稽核</p>
+        </div>
+      </div>
+
+      <div id="pair-box" class="section pair-box hidden">
+        <div class="row-top">
           <strong id="pair-title">連接 Muse</strong>
-          <p id="pair-help" aria-live="polite"></p>
-          <button type="button" id="pair-next" class="primary full" hidden>指定這位 Muse 交辦</button>
-          <button id="copy-pair-btn" type="button" class="primary full">一鍵複製配對指令</button>
-          <textarea id="pair-textarea" class="copy-area" readonly aria-label="配對指令"></textarea>
+          <span id="pair-status-pill" class="pill accent">等待連接</span>
+        </div>
+        <div class="pair-steps-trail">
+          <div id="m-step-1" class="step-chip active">1. 貼給 Muse</div>
+          <div id="m-step-2" class="step-chip">2. 點 Connect</div>
+          <div id="m-step-3" class="step-chip">3. 背景就緒</div>
+        </div>
+        <p id="pair-help" class="hint" aria-live="polite"></p>
+        <button type="button" id="pair-next" class="primary full" hidden>指定這位 Muse 交辦</button>
+        <button id="copy-pair-btn" type="button" class="primary full">一鍵複製配對指令</button>
+        <textarea id="pair-textarea" class="copy-area" readonly aria-label="配對指令"></textarea>
+        <div class="actions-row">
           <button id="close-pair-btn" type="button" class="sm">收起配對面板</button>
         </div>
-        <div id="own-workers-list" class="row-list"></div>
-        <div class="sec-body">
-          <form id="worker-create-form" class="form-stack">
-            <label class="field">代號（小寫英文／數字）<input type="text" name="slug" placeholder="例如：muse1" required maxlength="20"></label>
-            <label class="field">顯示名稱<input type="text" name="label" placeholder="例如：我的主力小助手" required maxlength="60"></label>
-            <label class="check-row"><input type="checkbox" name="lendable"><span>允許其他成員申請雙向借用（仍須我親手點同意）</span></label>
-            <button type="submit" class="primary">新增 Muse 帳號</button>
-          </form>
-        </div>
       </div>
 
-      <div class="section">
-        <div class="sec-head"><h2 class="sec-title">向朋友借用 Muse</h2><span class="sec-sub">雙方點同意才生效 · 隨時一鍵撤銷停工</span></div>
-        <div id="grants-list" class="row-list"></div>
-        <div class="sec-body">
-          <div id="borrow-empty" class="row-meta">目前沒有朋友開放借用。</div>
-          <form id="borrow-form" class="form-stack hidden">
-            <fieldset class="seg">
-              <legend>向其他成員申請借用</legend>
-              <div id="borrow-worker-track" class="seg-track"></div>
-            </fieldset>
-            <label class="field">希望每日任務上限<input type="number" name="dailyTaskCap" value="15" min="1" max="100"></label>
-            <label class="check-row"><input type="checkbox" name="a2a"><span>申請允許「代理間協作」（讓我的 Muse 呼叫該工作者）</span></label>
-            <label class="field">申請說明（選填）<input type="text" name="note" placeholder="例如：偶爾協助查詢資料" maxlength="160"></label>
-            <button type="submit" class="primary">送出借用申請</button>
-          </form>
-        </div>
-      </div>
+      <div class="access-layout">
+        <div class="access-main">
+          <div class="section">
+            <div class="sec-head"><h2 class="sec-title">我的 Muse 帳號</h2><span class="sec-sub">新增帳號後取得連接指令，再貼到 Muse 的私人對話。</span></div>
+            <div id="own-workers-list" class="row-list"></div>
+            <div class="sec-body">
+              <div class="setting-title">登記新的自有 Muse</div>
+              <form id="worker-create-form" class="form-stack">
+                <label class="field">代號（小寫英文／數字）<input type="text" name="slug" placeholder="例如：muse1" required maxlength="20"></label>
+                <label class="field">顯示名稱<input type="text" name="label" placeholder="例如：我的主力小助手" required maxlength="60"></label>
+                <label class="check-row"><input type="checkbox" name="lendable"><span>允許其他成員申請雙向借用（仍須我親手點同意）</span></label>
+                <button type="submit" class="primary">新增 Muse 帳號</button>
+              </form>
+            </div>
+          </div>
 
-      <div class="section">
-        <div class="sec-head"><h2 class="sec-title">隱私保護與例外查閱稽核</h2><span class="sec-sub">可查看誰在什麼時候查閱過你的資料</span></div>
-        <div class="sec-body"><div id="audit-list"></div></div>
+          <div class="section">
+            <div class="sec-head"><h2 class="sec-title">向朋友借用 Muse</h2><span class="sec-sub">雙方點同意才生效 · 隨時一鍵撤銷停工</span></div>
+            <div id="grants-list" class="row-list"></div>
+            <div class="sec-body">
+              <div id="borrow-empty" class="row-meta">目前沒有朋友開放借用。</div>
+              <form id="borrow-form" class="form-stack hidden">
+                <fieldset class="seg">
+                  <legend>向其他成員申請借用</legend>
+                  <div id="borrow-worker-track" class="seg-track"></div>
+                </fieldset>
+                <label class="field">希望每日任務上限<input type="number" name="dailyTaskCap" value="15" min="1" max="100"></label>
+                <label class="check-row"><input type="checkbox" name="a2a"><span>申請允許「代理間協作」（讓我的 Muse 呼叫該工作者）</span></label>
+                <label class="field">申請說明（選填）<input type="text" name="note" placeholder="例如：偶爾協助查詢資料" maxlength="160"></label>
+                <button type="submit" class="primary">送出借用申請</button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <aside class="access-side">
+          <div class="section">
+            <div class="sec-head"><h2 class="sec-title">隱私保護與例外查閱稽核</h2><span class="sec-sub">可查看誰在什麼時候查閱過你的資料</span></div>
+            <div class="sec-body"><div id="audit-list"></div></div>
+          </div>
+        </aside>
       </div>
     </section>
   </div>

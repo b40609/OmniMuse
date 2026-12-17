@@ -896,12 +896,21 @@ const js = `
     pairPollTimer: null,
     countdownTimer: null,
     confirmingRevokeId: null,
+    confirmingReconnectId: null,
+    confirmingDisableTeam: false,
     revisingTaskId: null,
     inspectingTaskId: null,
     unlockedTaskPreview: null, // { inspectionId, task }
     confirmingDeleteRoutineId: null,
     confirmingRevokeMemberId: null,
     confirmingRevokeGrantId: null,
+    lastSyncedAt: null,
+    highlightedTaskId: null,
+    highlightedWorkerId: null,
+    openDisclosures: new Set(),
+    reviseDrafts: new Map(),
+    inspectDrafts: new Map(),
+    skillDrafts: new Map(),
   };
 
   // Theme preference
@@ -1003,6 +1012,58 @@ const js = `
     if (diffSec < 3600) return Math.floor(diffSec / 60) + ' 分鐘前';
     if (diffSec < 86400) return Math.floor(diffSec / 3600) + ' 小時前';
     return Math.floor(diffSec / 86400) + ' 天前';
+  }
+
+  function stopLabel(st) {
+    const map = {
+      none: '正常',
+      stop_requested: '已要求停止',
+      stop_confirmed: '已確認安全停止',
+      stop_unknown: '停止狀態未明',
+      frozen: '已凍結',
+    };
+    return map[st] || st || '正常';
+  }
+
+  function taskRailClass(task) {
+    if (task.redacted) return 'st-private';
+    if (task.pendingQuestion || task.status === 'waiting_input') return 'st-waiting';
+    if (task.status === 'done') return 'st-done';
+    if (['blocked', 'failed'].includes(task.status)) return 'st-err';
+    if (['queued', 'dispatched', 'in_progress'].includes(task.status)) return 'st-active';
+    return '';
+  }
+
+  function bindDisclosure(el, key) {
+    if (state.openDisclosures.has(key)) el.open = true;
+    el.addEventListener('toggle', () => {
+      if (el.open) state.openDisclosures.add(key);
+      else state.openDisclosures.delete(key);
+    });
+  }
+
+  function focusTask(taskId) {
+    state.highlightedTaskId = taskId;
+    const el = $('job-' + taskId);
+    if (!el) return;
+    el.classList.add('focus-flash');
+    el.scrollIntoView({ block: 'start' });
+    setTimeout(() => {
+      if (state.highlightedTaskId === taskId) state.highlightedTaskId = null;
+      $('job-' + taskId)?.classList.remove('focus-flash');
+    }, 2400);
+  }
+
+  function focusWorker(workerId) {
+    state.highlightedWorkerId = workerId;
+    const el = $('worker-' + workerId);
+    if (!el) return;
+    el.classList.add('focus-flash');
+    el.scrollIntoView({ block: 'start' });
+    setTimeout(() => {
+      if (state.highlightedWorkerId === workerId) state.highlightedWorkerId = null;
+      $('worker-' + workerId)?.classList.remove('focus-flash');
+    }, 2400);
   }
 
   function statusLabel(st) {
@@ -1264,7 +1325,35 @@ const js = `
   function renderTasks() {
     const list = $('tasks');
     list.textContent = '';
+
+    const counts = {
+      all: state.tasks.length,
+      waiting: state.tasks.filter(t => t.status === 'waiting_input' || Boolean(t.pendingQuestion)).length,
+      active: state.tasks.filter(t => !['done', 'cancelled'].includes(t.status)).length,
+      done: state.tasks.filter(t => t.status === 'done').length,
+    };
+    for (const btn of document.querySelectorAll('#panel-tasks [data-filter]')) {
+      const key = btn.dataset.filter;
+      const badge = btn.querySelector('.filter-count');
+      if (badge && key in counts) badge.textContent = String(counts[key]);
+      btn.setAttribute('aria-pressed', String(state.taskFilter === key));
+      if (key === 'waiting') btn.classList.toggle('has-waiting', counts.waiting > 0);
+    }
+    const taskSub = $('tasks-page-sub');
+    if (taskSub) {
+      const parts = [];
+      if (counts.waiting) parts.push(counts.waiting + ' 件等你回覆');
+      parts.push(counts.active + ' 件進行中');
+      parts.push(counts.done + ' 件已完成');
+      taskSub.textContent = counts.all ? parts.join(' · ') : '進度、核對依據與交件成果都會留在這裡';
+    }
+    const syncMeta = $('sync-meta');
+    if (syncMeta) {
+      syncMeta.textContent = state.lastSyncedAt ? '上次同步 ' + relTime(state.lastSyncedAt) : '';
+    }
+
     const filtered = state.tasks.filter(t => {
+      if (state.taskFilter === 'waiting') return t.status === 'waiting_input' || Boolean(t.pendingQuestion);
       if (state.taskFilter === 'active') return !['done', 'cancelled'].includes(t.status);
       if (state.taskFilter === 'done') return t.status === 'done';
       return true;
@@ -1274,8 +1363,27 @@ const js = `
       const empty = document.createElement('div');
       empty.className = 'empty-state';
       const p = document.createElement('p');
-      p.textContent = state.taskFilter === 'all' ? '還沒有任務，從首頁說說你想完成什麼。' : '此分類目前沒有任務。';
+      p.textContent = state.taskFilter === 'all'
+        ? '還沒有任務，從首頁說說你想完成什麼。'
+        : state.taskFilter === 'waiting'
+          ? '目前沒有需要你回覆的任務。'
+          : '此分類目前沒有任務。';
       empty.append(p);
+      if (state.taskFilter === 'all') {
+        const goHome = document.createElement('button');
+        goHome.type = 'button';
+        goHome.className = 'primary sm';
+        goHome.textContent = '去首頁交辦任務';
+        goHome.addEventListener('click', () => { switchTab('inbox'); $('goal')?.focus(); });
+        empty.append(goHome);
+      } else {
+        const showAll = document.createElement('button');
+        showAll.type = 'button';
+        showAll.className = 'sm';
+        showAll.textContent = '查看全部任務';
+        showAll.addEventListener('click', () => document.querySelector('#panel-tasks [data-filter="all"]')?.click());
+        empty.append(showAll);
+      }
       list.append(empty);
       return;
     }
@@ -1283,58 +1391,105 @@ const js = `
     for (const task of filtered) {
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId) || task.attempts[task.attempts.length - 1];
       const item = document.createElement('article');
-      item.className = 'row-item';
+      item.className = 'row-item task-item ' + taskRailClass(task) + (state.highlightedTaskId === task.taskId ? ' focus-flash' : '');
       item.id = 'job-' + task.taskId;
 
       const top = document.createElement('div');
       top.className = 'row-top';
+      const headLeft = document.createElement('div');
+      headLeft.className = 'task-head-left';
       const title = document.createElement('div');
-      title.className = 'row-title';
+      title.className = 'row-title task-title';
       title.textContent = task.title;
+
+      const meta = document.createElement('div');
+      meta.className = 'meta-line num';
+      const upd = document.createElement('span');
+      upd.textContent = '更新於 ' + relTime(task.updatedAt);
+      meta.append(upd);
+      if (task.teamRoot) {
+        const tag = document.createElement('span');
+        tag.className = 'meta-tag';
+        tag.textContent = '分工項目';
+        meta.append(tag);
+      } else if (task.team) {
+        const tag = document.createElement('span');
+        tag.className = 'meta-tag';
+        tag.textContent = 'Omi 帶隊';
+        meta.append(tag);
+      }
+      if (task.redacted) {
+        const tag = document.createElement('span');
+        tag.className = 'meta-tag';
+        tag.textContent = '隱私隔離';
+        meta.append(tag);
+      }
+      const revCount = Array.isArray(task.revisions) ? task.revisions.length : 0;
+      if (task.attempts.length > 1 || revCount > 0) {
+        const hist = document.createElement('span');
+        hist.textContent = '第 ' + task.attempts.length + ' 輪' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '');
+        meta.append(hist);
+      }
+      if (cur?.stopState && cur.stopState !== 'none') {
+        const stopTag = document.createElement('span');
+        stopTag.className = 'meta-tag';
+        stopTag.textContent = stopLabel(cur.stopState);
+        meta.append(stopTag);
+      }
+
+      headLeft.append(title, meta);
+
       const pill = document.createElement('span');
       pill.className = pillClass(task.status);
       pill.textContent = statusLabel(task.status) + ' · ' + displayName(cur?.worker);
-      top.append(title, pill);
-
-      const meta = document.createElement('div');
-      meta.className = 'row-meta num';
-      meta.textContent = '更新於 ' + relTime(task.updatedAt) + (task.teamRoot ? ' · 分工項目' : '');
-      item.append(top, meta);
+      top.append(headLeft, pill);
+      item.append(top);
       showTeamSteps(item, task, cur);
 
       if (cur?.summary) {
+        const wrap = document.createElement('div');
+        wrap.className = 'deliverable-wrap';
+        const dHead = document.createElement('div');
+        dHead.className = 'deliverable-head';
+        const dLbl = document.createElement('span');
+        dLbl.className = 'deliverable-label';
+        dLbl.textContent = task.status === 'done' ? '交件成果' : '最新回報';
+        const copyResBtn = document.createElement('button');
+        copyResBtn.type = 'button';
+        copyResBtn.className = 'copy-mini';
+        copyResBtn.textContent = '複製結果';
+        copyResBtn.addEventListener('click', async () => {
+          const ok = await copyText(cur.summary);
+          if (ok) {
+            copyResBtn.classList.add('copied');
+            copyResBtn.textContent = '已複製';
+            showToast('已複製結果到剪貼簿');
+            setTimeout(() => {
+              copyResBtn.classList.remove('copied');
+              copyResBtn.textContent = '複製結果';
+            }, 1800);
+          } else {
+            pushAlert('系統不允許自動複製，請手動選取內容複製。', true);
+          }
+        });
+        dHead.append(dLbl, copyResBtn);
         const deliv = document.createElement('div');
-        deliv.className = 'deliverable';
+        deliv.className = 'deliverable-body';
         deliv.textContent = cur.summary;
-        item.append(deliv);
+        wrap.append(dHead, deliv);
+        item.append(wrap);
+      }
+      if (!task.redacted && cur?.error) {
+        const errBox = document.createElement('div');
+        errBox.className = 'error-box';
+        const errTitle = document.createElement('strong');
+        errTitle.textContent = '執行異常原因';
+        const errMsg = document.createElement('div');
+        errMsg.textContent = cur.error;
+        errBox.append(errTitle, errMsg);
+        item.append(errBox);
       }
       showLearning(item, task, cur);
-
-      const details = document.createElement('details');
-      details.className = 'tech';
-      const revCount = Array.isArray(task.revisions) ? task.revisions.length : 0;
-      const sum = document.createElement('summary');
-      sum.textContent = '嘗試紀錄（' + task.attempts.length + ' 次' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '') + '）· 信任來源：' + (task.sourceTrust || 'owner');
-      details.append(sum);
-      if (!task.redacted && task.prompt) {
-        const original = document.createElement('div');
-        original.className = 'deliverable';
-        original.textContent = task.prompt;
-        details.append(original);
-      }
-      for (const a of task.attempts) {
-        const line = document.createElement('div');
-        line.className = 'row-meta num';
-        line.textContent = a.attemptId + ' → ' + a.worker + ' · ' + statusLabel(a.status) + ' · stop=' + a.stopState + (a.revisionFeedback ? ' · 修訂意見：' + a.revisionFeedback : '');
-        details.append(line);
-        if (!task.redacted && (a.error || (a !== cur && a.summary))) {
-          const previous = document.createElement('div');
-          previous.className = 'deliverable';
-          previous.textContent = a.error || a.summary;
-          details.append(previous);
-        }
-      }
-      item.append(details);
 
       if (task.redacted) {
         const privMeta = document.createElement('div');
@@ -1348,8 +1503,10 @@ const js = `
         inspBtn.className = 'sm';
         inspBtn.textContent = state.inspectingTaskId === task.taskId ? '收起例外查閱申請' : '申請例外查閱（事前告知）';
         inspBtn.addEventListener('click', () => {
-          state.inspectingTaskId = state.inspectingTaskId === task.taskId ? null : task.taskId;
+          const opening = state.inspectingTaskId !== task.taskId;
+          state.inspectingTaskId = opening ? task.taskId : null;
           renderTasks();
+          if (opening) $('inspect-input-' + task.taskId)?.focus();
         });
         inspRow.append(inspBtn);
         item.append(inspRow);
@@ -1358,7 +1515,10 @@ const js = `
           const ibox = document.createElement('div');
           ibox.className = 'revise-box';
           const rInput = document.createElement('textarea');
+          rInput.id = 'inspect-input-' + task.taskId;
           rInput.placeholder = '填寫具體查閱理由（必填，將立刻事前告知該成員並寫入不可竄改稽核紀錄）…';
+          rInput.value = state.inspectDrafts.get(task.taskId) || '';
+          rInput.addEventListener('input', () => state.inspectDrafts.set(task.taskId, rInput.value));
           let inspMode = 'consented';
           const modeGroup = document.createElement('div');
           modeGroup.className = 'seg-track';
@@ -1385,17 +1545,29 @@ const js = `
           sendI.addEventListener('click', async () => {
             const reason = rInput.value.trim();
             if (reason.length < 6) return pushAlert('請填寫至少 6 字的具體理由');
+            sendI.disabled = true;
+            sendI.textContent = '送出中…';
             try {
               const res = await api('/inspections/request', 'POST', { taskId: task.taskId, reason, mode: inspMode, ttlMinutes: 30 });
               state.inspectingTaskId = null;
+              state.inspectDrafts.delete(task.taskId);
               showToast(res.inspection.mode === 'emergency' ? '已記入事前告知並緊急解鎖，請至「成員」頁檢視' : '已送出事前告知，等待成員同意');
               await refresh();
               switchTab('members');
-            } catch (err) { pushAlert('申請失敗：' + err.message); }
+            } catch (err) {
+              pushAlert('申請失敗：' + err.message);
+            } finally {
+              sendI.disabled = false;
+              sendI.textContent = '送出例外查閱申請';
+            }
           });
           const cancelI = document.createElement('button');
           cancelI.type = 'button'; cancelI.className = 'sm'; cancelI.textContent = '取消';
-          cancelI.addEventListener('click', () => { state.inspectingTaskId = null; renderTasks(); });
+          cancelI.addEventListener('click', () => {
+            state.inspectingTaskId = null;
+            state.inspectDrafts.delete(task.taskId);
+            renderTasks();
+          });
           iActs.append(sendI, cancelI);
           ibox.append(rInput, modeGroup, iActs);
           item.append(ibox);
@@ -1408,11 +1580,13 @@ const js = `
         revRow.className = 'actions-row';
         const revToggleBtn = document.createElement('button');
         revToggleBtn.type = 'button';
-        revToggleBtn.className = 'sm';
+        revToggleBtn.className = state.revisingTaskId === task.taskId ? 'sm' : 'sm';
         revToggleBtn.textContent = state.revisingTaskId === task.taskId ? '收起修訂表單' : '退回修訂';
         revToggleBtn.addEventListener('click', () => {
-          state.revisingTaskId = state.revisingTaskId === task.taskId ? null : task.taskId;
+          const opening = state.revisingTaskId !== task.taskId;
+          state.revisingTaskId = opening ? task.taskId : null;
           renderTasks();
+          if (opening) $('revise-input-' + task.taskId)?.focus();
         });
         revRow.append(revToggleBtn);
         item.append(revRow);
@@ -1420,8 +1594,14 @@ const js = `
         if (state.revisingTaskId === task.taskId) {
           const rbox = document.createElement('div');
           rbox.className = 'revise-box';
+          const rTitle = document.createElement('div');
+          rTitle.className = 'setting-title';
+          rTitle.textContent = '說明需要補充或修改的地方';
           const rInput = document.createElement('textarea');
+          rInput.id = 'revise-input-' + task.taskId;
           rInput.placeholder = '寫下要修改的地方（例如：縮成 3 點結論並補上時程）…';
+          rInput.value = state.reviseDrafts.get(task.taskId) || '';
+          rInput.addEventListener('input', () => state.reviseDrafts.set(task.taskId, rInput.value));
 
           let revTarget = cur.worker;
           const rTargetGroup = document.createElement('div');
@@ -1453,6 +1633,7 @@ const js = `
             const fb = rInput.value.trim();
             if (!fb) return pushAlert('請先填寫修訂意見');
             sendRevBtn.disabled = true;
+            sendRevBtn.textContent = '送出修訂中…';
             try {
               const res = await api('/tasks/' + encodeURIComponent(task.taskId) + '/revise', 'POST', {
                 feedback: fb,
@@ -1460,12 +1641,14 @@ const js = `
                 live: true,
               });
               state.revisingTaskId = null;
-              showToast('已退回修訂 #' + res.revision.revisionNo + ' → ' + res.attempt.worker);
+              state.reviseDrafts.delete(task.taskId);
+              showToast('已退回修訂 #' + res.revision.revisionNo + ' → ' + displayName(res.attempt.worker));
               await refresh();
             } catch (err) {
               pushAlert('退回修訂失敗：' + err.message);
             } finally {
               sendRevBtn.disabled = false;
+              sendRevBtn.textContent = '送出退回並喚醒執行者';
             }
           });
           const cancelRevBtn = document.createElement('button');
@@ -1474,95 +1657,202 @@ const js = `
           cancelRevBtn.textContent = '取消';
           cancelRevBtn.addEventListener('click', () => {
             state.revisingTaskId = null;
+            state.reviseDrafts.delete(task.taskId);
             renderTasks();
           });
           rActions.append(sendRevBtn, cancelRevBtn);
-          rbox.append(rInput, rTargetGroup, rActions);
+          rbox.append(rTitle, rInput, rTargetGroup, rActions);
           item.append(rbox);
         }
       }
 
       if (!task.redacted && cur && task.status !== 'done' && task.status !== 'cancelled') {
+        const ctrl = document.createElement('details');
+        ctrl.className = 'task-disclosure';
+        bindDisclosure(ctrl, 'task-ctrl:' + task.taskId);
+        const cSum = document.createElement('summary');
+        cSum.textContent = '進度控制與交接' + (cur.stopState && cur.stopState !== 'none' ? ' · ' + stopLabel(cur.stopState) : '');
+        ctrl.append(cSum);
+
+        const cBody = document.createElement('div');
+        cBody.className = 'disclosure-body';
+
+        const stopNote = document.createElement('div');
+        stopNote.className = 'row-meta';
+        stopNote.textContent = cur.stopState === 'stop_confirmed'
+          ? '已確認原執行者安全停止，現在可以選擇下方交接目標轉派。'
+          : '需要改派其他 Muse 前，請先要求原執行者停止並確認安全停工。目前停止狀態：' + stopLabel(cur.stopState) + '。';
+        cBody.append(stopNote);
+
         const actions = document.createElement('div');
         actions.className = 'actions-row';
 
         const stopReqBtn = document.createElement('button');
         stopReqBtn.type = 'button';
         stopReqBtn.className = 'sm';
-        stopReqBtn.textContent = '要求原執行停止';
+        stopReqBtn.textContent = cur.stopState === 'stop_requested' ? '已要求停止（可重送）' : '要求原執行停止';
+        stopReqBtn.disabled = cur.stopState === 'stop_confirmed';
         stopReqBtn.addEventListener('click', async () => {
+          stopReqBtn.disabled = true;
+          stopReqBtn.textContent = '送出中…';
           try {
             await api('/tasks/' + encodeURIComponent(task.taskId) + '/stop-request', 'POST', { attemptId: cur.attemptId, reason: 'operator-ui' });
             showToast('已送出停止要求');
             await refresh();
-          } catch (err) { pushAlert(err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+            stopReqBtn.disabled = false;
+            stopReqBtn.textContent = '要求原執行停止';
+          }
         });
 
         const stopOkBtn = document.createElement('button');
         stopOkBtn.type = 'button';
-        stopOkBtn.className = 'sm';
-        stopOkBtn.textContent = '確認已停止';
+        stopOkBtn.className = cur.stopState === 'stop_requested' ? 'primary sm' : 'sm';
+        stopOkBtn.textContent = cur.stopState === 'stop_confirmed' ? '已確認安全停止' : '確認已停止';
+        stopOkBtn.disabled = cur.stopState === 'stop_confirmed';
         stopOkBtn.addEventListener('click', async () => {
+          stopOkBtn.disabled = true;
+          stopOkBtn.textContent = '確認中…';
           try {
             await api('/tasks/' + encodeURIComponent(task.taskId) + '/stop-confirm', 'POST', {
               attemptId: cur.attemptId, confirmed: true, uncertainExternalAction: false, progressShareable: true,
             });
             showToast('已確認安全停止');
             await refresh();
-          } catch (err) { pushAlert(err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+            stopOkBtn.disabled = false;
+            stopOkBtn.textContent = '確認已停止';
+          }
         });
 
         const freezeBtn = document.createElement('button');
         freezeBtn.type = 'button';
-        freezeBtn.className = 'sm';
+        freezeBtn.className = 'danger-ghost sm';
         freezeBtn.textContent = '凍結任務樹';
         freezeBtn.addEventListener('click', async () => {
+          freezeBtn.disabled = true;
+          freezeBtn.textContent = '凍結中…';
           try {
             const res = await api('/tasks/' + encodeURIComponent(task.taskId) + '/freeze-tree', 'POST', { reason: 'operator-ui-freeze-tree' });
             showToast('已凍結整樹 ' + res.frozen.length + ' 筆');
             await refresh();
-          } catch (err) { pushAlert(err.message); }
-        });
-
-        const alternatives = eligibleIds().filter(id => id !== cur.worker);
-        let selectedTarget = alternatives[0];
-        const targetGroup = document.createElement('div');
-        targetGroup.className = 'seg-track';
-        targetGroup.setAttribute('role', 'radiogroup');
-        targetGroup.setAttribute('aria-label', '交接目標');
-        for (const w of alternatives) {
-          const lbl = document.createElement('label');
-          lbl.className = 'seg-opt';
-          const radio = document.createElement('input');
-          radio.type = 'radio';
-          radio.name = 'handoff-target-' + task.taskId;
-          radio.value = w;
-          if (w === selectedTarget) radio.checked = true;
-          radio.addEventListener('change', () => { if (radio.checked) selectedTarget = w; });
-          const span = document.createElement('span');
-          span.textContent = displayName(w);
-          lbl.append(radio, span);
-          targetGroup.append(lbl);
-        }
-
-        const handoffBtn = document.createElement('button');
-        handoffBtn.type = 'button';
-        handoffBtn.className = 'primary sm';
-        handoffBtn.textContent = '核准交接';
-        handoffBtn.addEventListener('click', async () => {
-          try {
-            await api('/tasks/' + encodeURIComponent(task.taskId) + '/handoff', 'POST', {
-              to: selectedTarget, reason: 'operator-ui-handoff',
-            });
-            showToast('已交接至 ' + selectedTarget);
-            await refresh();
-          } catch (err) { pushAlert('交接守衛攔截：' + err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+            freezeBtn.disabled = false;
+            freezeBtn.textContent = '凍結任務樹';
+          }
         });
 
         actions.append(stopReqBtn, stopOkBtn, freezeBtn);
-        if (!task.team && !task.teamRoot && alternatives.length) actions.append(targetGroup, handoffBtn);
-        item.append(actions);
+        cBody.append(actions);
+
+        const alternatives = eligibleIds().filter(id => id !== cur.worker);
+        if (!task.team && !task.teamRoot && alternatives.length) {
+          const handoffBlock = document.createElement('div');
+          handoffBlock.className = 'setting-group';
+          const hTitle = document.createElement('div');
+          hTitle.className = 'setting-title';
+          hTitle.textContent = '安全交接給其他 Muse';
+          let selectedTarget = alternatives[0];
+          const targetGroup = document.createElement('div');
+          targetGroup.className = 'seg-track';
+          targetGroup.setAttribute('role', 'radiogroup');
+          targetGroup.setAttribute('aria-label', '交接目標');
+          for (const w of alternatives) {
+            const lbl = document.createElement('label');
+            lbl.className = 'seg-opt';
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = 'handoff-target-' + task.taskId;
+            radio.value = w;
+            if (w === selectedTarget) radio.checked = true;
+            radio.addEventListener('change', () => { if (radio.checked) selectedTarget = w; });
+            const span = document.createElement('span');
+            span.textContent = displayName(w);
+            lbl.append(radio, span);
+            targetGroup.append(lbl);
+          }
+
+          const handoffBtn = document.createElement('button');
+          handoffBtn.type = 'button';
+          handoffBtn.className = 'primary sm';
+          handoffBtn.textContent = '核准交接';
+          handoffBtn.addEventListener('click', async () => {
+            handoffBtn.disabled = true;
+            try {
+              await api('/tasks/' + encodeURIComponent(task.taskId) + '/handoff', 'POST', {
+                to: selectedTarget, reason: 'operator-ui-handoff',
+              });
+              showToast('已交接至 ' + displayName(selectedTarget));
+              await refresh();
+            } catch (err) { pushAlert('交接守衛攔截：' + err.message); }
+            finally { handoffBtn.disabled = false; }
+          });
+          const hRow = document.createElement('div');
+          hRow.className = 'actions-row';
+          hRow.append(targetGroup, handoffBtn);
+          handoffBlock.append(hTitle, hRow);
+          cBody.append(handoffBlock);
+        }
+
+        ctrl.append(cBody);
+        item.append(ctrl);
       }
+
+      const details = document.createElement('details');
+      details.className = 'task-disclosure tech';
+      bindDisclosure(details, 'task-detail:' + task.taskId);
+      const sum = document.createElement('summary');
+      sum.textContent = '任務內容與執行歷程（' + task.attempts.length + ' 次嘗試' + (revCount ? ' · 修訂 ' + revCount + ' 次' : '') + '）';
+      details.append(sum);
+
+      const dBody = document.createElement('div');
+      dBody.className = 'disclosure-body';
+      if (!task.redacted && task.prompt) {
+        const promptBlock = document.createElement('div');
+        promptBlock.className = 'detail-block';
+        const k = document.createElement('div');
+        k.className = 'detail-kicker';
+        k.textContent = '原始交辦內容';
+        const original = document.createElement('div');
+        original.className = 'deliverable';
+        original.textContent = task.prompt;
+        promptBlock.append(k, original);
+        dBody.append(promptBlock);
+      }
+
+      const histBlock = document.createElement('div');
+      histBlock.className = 'detail-block';
+      const hk = document.createElement('div');
+      hk.className = 'detail-kicker';
+      hk.textContent = '執行歷程 · 信任來源：' + (task.sourceTrust || 'owner');
+      const aList = document.createElement('div');
+      aList.className = 'attempt-list';
+      for (const a of task.attempts) {
+        const aRow = document.createElement('div');
+        aRow.className = 'attempt-row' + (a === cur ? ' current' : '');
+        const aHead = document.createElement('div');
+        aHead.className = 'attempt-head num';
+        aHead.textContent = displayName(a.worker) + ' · ' + statusLabel(a.status) + (a.stopState && a.stopState !== 'none' ? ' · ' + stopLabel(a.stopState) : '');
+        const aSub = document.createElement('div');
+        aSub.className = 'row-meta num';
+        const ts = a.updatedAt || a.createdAt;
+        aSub.textContent = '編號 ' + a.attemptId + (ts ? ' · ' + relTime(ts) : '') + (a.revisionFeedback ? ' · 修訂意見：' + a.revisionFeedback : '');
+        aRow.append(aHead, aSub);
+        if (!task.redacted && (a.error || (a !== cur && a.summary))) {
+          const previous = document.createElement('div');
+          previous.className = 'deliverable';
+          previous.textContent = a.error || a.summary;
+          aRow.append(previous);
+        }
+        aList.append(aRow);
+      }
+      histBlock.append(hk, aList);
+      dBody.append(histBlock);
+      details.append(dBody);
+      item.append(details);
 
       list.append(item);
     }
@@ -1596,12 +1886,15 @@ const js = `
     s3.className = isReady ? 'step-chip done' : isPaired ? 'step-chip active' : 'step-chip';
 
     if (isReady) {
-      $('pair-countdown').textContent = '背景就緒已確認 ✅';
+      $('pair-countdown').className = 'pill ok num';
+      $('pair-countdown').textContent = '背景就緒已確認';
       if (state.pairPollTimer) {
         clearInterval(state.pairPollTimer);
         state.pairPollTimer = null;
         showToast(state.activePair.workerLabel + ' 已通過背景就緒確認！');
       }
+    } else {
+      $('pair-countdown').className = isPaired ? 'pill warn num' : 'pill accent num';
     }
   }
 
@@ -1609,13 +1902,19 @@ const js = `
     if (!state.activePair) return;
     const live = (state.summary?.nativeBindings || []).find(b => b.bindingId === state.activePair.bindingId);
     if (live?.status === 'ready' && live?.backgroundReplyVerified) {
-      $('pair-countdown').textContent = '背景就緒已確認 ✅';
+      $('pair-countdown').className = 'pill ok num';
+      $('pair-countdown').textContent = '背景就緒已確認';
       return;
     }
-    if (live?.paired) { $('pair-countdown').textContent = '等待背景測試'; return; }
+    if (live?.paired) {
+      $('pair-countdown').className = 'pill warn num';
+      $('pair-countdown').textContent = '等待背景測試';
+      return;
+    }
     const remSec = Math.max(0, Math.floor((Date.parse(state.activePair.expiresAt) - Date.now()) / 1000));
     const m = Math.floor(remSec / 60);
     const s = String(remSec % 60).padStart(2, '0');
+    $('pair-countdown').className = remSec > 0 ? 'pill accent num' : 'pill err num';
     $('pair-countdown').textContent = remSec > 0 ? '票券剩餘 ' + m + ':' + s : '票券已過期，請重新產生';
   }
 
@@ -1623,75 +1922,299 @@ const js = `
     const list = $('workers-list');
     list.textContent = '';
     const bindings = summary?.nativeBindings || [];
+    const helpers = summary?.teamHelperIds || [];
     const order = Object.values(summary.workers).filter(w => w.ownerMemberId === 'owner')
-      .map(w => ({ id: w.id, doorbell: active(w.id)?.doorbellEmail || null, supportsNative: w.channel !== 't3' }));
+      .map(w => ({ id: w.id, doorbell: active(w.id)?.doorbellEmail || null, supportsNative: w.channel !== 't3' }))
+      .sort((a, b) => Number(b.id === 'omi') - Number(a.id === 'omi') || Number(b.supportsNative) - Number(a.supportsNative));
+
+    const nativeWorkers = order.filter(o => o.supportsNative);
+    const connectedCount = nativeWorkers.filter(o => ready(bindings.find(b => b.workerId === o.id && b.status !== 'revoked'))).length;
+    const quietCount = nativeWorkers.filter(o => {
+      const ab = bindings.find(b => b.workerId === o.id && b.status !== 'revoked');
+      const w = summary.workers[o.id];
+      return ready(ab) && !w?.primary && (!ab.recentContact || ab.waitingForPoll);
+    }).length;
+    const subEl = $('workers-page-sub');
+    if (subEl) {
+      const summaryParts = [connectedCount + ' / ' + nativeWorkers.length + ' 位已連接'];
+      summaryParts.push(helpers.length + ' 位助手可接單');
+      if (quietCount) summaryParts.push(quietCount + ' 位等待查收');
+      subEl.textContent = summaryParts.join(' · ');
+    }
+
+    const teamCard = $('team-setup');
+    if (teamCard) teamCard.classList.toggle('online', Boolean(teamOnline()));
+    const teamPill = $('team-status-pill');
+    if (teamPill) {
+      const omiB = active('omi');
+      if (teamOnline()) {
+        teamPill.className = 'pill ok';
+        teamPill.textContent = '已啟用';
+      } else if (omiB?.teamEnabled) {
+        teamPill.className = 'pill warn';
+        teamPill.textContent = '等待確認';
+      } else {
+        teamPill.className = 'pill';
+        teamPill.textContent = '未啟用';
+      }
+    }
+    const disableConfirm = $('disable-team-confirm');
+    if (disableConfirm) disableConfirm.hidden = !state.confirmingDisableTeam;
 
     for (const cfg of order) {
       const w = summary.workers[cfg.id];
       if (!w) continue;
       const activeBinding = bindings.find(b => b.workerId === cfg.id && b.status !== 'revoked');
-      const awake = Boolean(activeBinding?.lastSignalAt && (Date.now() - Date.parse(activeBinding.lastSignalAt)) < 60000);
+      const isReady = ready(activeBinding);
+      const isQuiet = Boolean(isReady && (!activeBinding.recentContact || activeBinding.waitingForPoll));
+      const canAutoHelp = Boolean(!w.primary && helpers.includes(cfg.id));
 
       const item = document.createElement('article');
-      item.className = 'row-item';
+      const workerRail = !cfg.supportsNative ? 'st-active'
+        : !activeBinding ? 'st-private'
+        : !isReady || isQuiet ? 'st-waiting'
+        : (w.primary || canAutoHelp) ? 'st-done' : 'st-waiting';
+      item.className = 'row-item worker-item ' + workerRail + (state.highlightedWorkerId === cfg.id ? ' focus-flash' : '');
+      item.id = 'worker-' + cfg.id;
 
       const top = document.createElement('div');
-      top.className = 'row-top';
-      item.id = 'worker-' + cfg.id;
-      const nameWrap = document.createElement('div');
-      nameWrap.className = 'row-title';
-      const dot = document.createElement('span');
-      dot.className = activeBinding?.status === 'ready' ? (awake ? 'dot live' : 'dot warn') : 'dot';
+      top.className = 'worker-head';
+
+      const ident = document.createElement('div');
+      ident.className = 'worker-identity';
       const icon = document.createElement('span');
       icon.className = 'muse-icon';
       icon.setAttribute('aria-hidden', 'true');
       icon.textContent = cfg.id === 'omi' ? 'O' : cfg.id === 't3' ? 'T3' : Array.from(w.label)[0];
-      nameWrap.append(cfg.supportsNative ? portrait(cfg.id) : icon, document.createTextNode(museName(cfg.id, w.label) + ' '), dot);
+      const nameCol = document.createElement('div');
+      nameCol.className = 'worker-name-col';
+
+      const nameRow = document.createElement('div');
+      nameRow.className = 'worker-name-row';
+      const dot = document.createElement('span');
+      dot.className = !cfg.supportsNative ? 'dot live'
+        : isReady ? (isQuiet ? 'dot warn' : 'dot live')
+        : activeBinding ? 'dot warn' : 'dot';
+      nameRow.append(document.createTextNode(museName(cfg.id, w.label)), dot);
+      if (w.primary) {
+        const role = document.createElement('span');
+        role.className = 'worker-role';
+        role.textContent = '主 Muse';
+        nameRow.append(role);
+      } else if (!cfg.supportsNative) {
+        const role = document.createElement('span');
+        role.className = 'meta-tag';
+        role.textContent = '本機通道';
+        nameRow.append(role);
+      }
+
+      const skillLine = document.createElement('div');
+      skillLine.className = 'worker-skill-line';
+      if (w.specialty) {
+        skillLine.textContent = '專長：' + w.specialty;
+      } else if (cfg.supportsNative && !w.primary) {
+        skillLine.textContent = '尚未設定專長（可於下方展開填寫，供 Omi 分工參考）';
+      } else if (w.primary) {
+        skillLine.textContent = '統籌分工與回覆的主對話入口';
+      } else {
+        skillLine.textContent = '僅供本機程式開發任務使用';
+      }
+
+      nameCol.append(nameRow, skillLine);
+      ident.append(cfg.supportsNative ? portrait(cfg.id) : icon, nameCol);
 
       const pills = document.createElement('div');
-      pills.className = 'actions-row';
-      if (activeBinding) {
+      pills.className = 'summary-pills';
+      if (cfg.supportsNative) {
         const bPill = document.createElement('span');
-        bPill.className = pillClass(activeBinding.status);
-        bPill.textContent = ready(activeBinding) ? (awake ? '最近在線' : '已連接') : statusLabel(activeBinding.status);
-        pills.append(bPill);
-      } else if (cfg.supportsNative) {
-        const bPill = document.createElement('span');
-        bPill.className = 'pill';
-        bPill.textContent = '尚未連接';
+        if (!activeBinding) {
+          bPill.className = 'pill';
+          bPill.textContent = '尚未連接';
+        } else if (!isReady) {
+          bPill.className = pillClass(activeBinding.status);
+          bPill.textContent = statusLabel(activeBinding.status);
+        } else if (w.primary) {
+          bPill.className = isQuiet ? 'pill warn' : 'pill ok';
+          bPill.textContent = isQuiet ? '等待查收' : '在線就緒';
+        } else if (canAutoHelp) {
+          bPill.className = 'pill ok';
+          bPill.textContent = '可接單';
+        } else if (isQuiet) {
+          bPill.className = 'pill warn';
+          bPill.textContent = '等待查收';
+        } else {
+          bPill.className = 'pill warn';
+          bPill.textContent = '暫不可接單';
+        }
         pills.append(bPill);
       }
       const qPill = document.createElement('span');
       qPill.className = pillClass(w.providerQuota.status);
       qPill.textContent = '額度：' + statusLabel(w.providerQuota.status);
       pills.append(qPill);
-      top.append(nameWrap, pills);
+      top.append(ident, pills);
 
-      const meta = document.createElement('div');
-      meta.className = 'row-meta num';
-      const parts = [w.specialty, '今日已派 ' + w.dailyUsed + ' / ' + w.selfBudget.dailyTaskCap, '進行中 ' + w.activeAttempts].filter(Boolean);
-      if (activeBinding?.lastSignalAt) parts.push('最近訊號 ' + relTime(activeBinding.lastSignalAt));
-      if (activeBinding?.lastPollAt) parts.push('最近查收 ' + relTime(activeBinding.lastPollAt));
-      if (ready(activeBinding) && (!activeBinding.recentContact || activeBinding.waitingForPoll) && !w.primary) parts.push('暫停自動分派，請這位 Muse 檢查待辦');
-      meta.textContent = parts.join(' · ');
+      const metrics = document.createElement('div');
+      metrics.className = 'worker-metrics';
+      const metricParts = [
+        '今日已派 ' + w.dailyUsed + ' / ' + w.selfBudget.dailyTaskCap,
+        '進行中 ' + w.activeAttempts,
+      ];
+      if (activeBinding?.lastSignalAt) metricParts.push('最近訊號 ' + relTime(activeBinding.lastSignalAt));
+      if (activeBinding?.lastPollAt) metricParts.push('最近查收 ' + relTime(activeBinding.lastPollAt));
+      if (cfg.supportsNative) metricParts.push(w.lendable ? '出借：已開放申請' : '出借：僅自己使用');
+      for (const mText of metricParts) {
+        const sp = document.createElement('span');
+        sp.textContent = mText;
+        metrics.append(sp);
+      }
 
-      const row = document.createElement('div');
-      row.className = 'actions-row';
+      item.append(top, metrics);
 
+      if (isReady && isQuiet && !w.primary) {
+        const note = document.createElement('div');
+        note.className = 'queue-note delayed';
+        note.textContent = '暫停自動分派：近 5 分鐘未收到訊號或查收，請在這位 Muse 的私人對話請它檢查待辦。';
+        item.append(note);
+      }
+
+      let pairBtn = null;
       if (cfg.supportsNative) {
-        const pairBtn = document.createElement('button');
+        pairBtn = document.createElement('button');
         pairBtn.type = 'button';
         pairBtn.className = activeBinding ? 'sm' : 'primary sm';
         pairBtn.id = 'pair-' + cfg.id;
         pairBtn.textContent = activeBinding ? '重新連接' : '連接';
         pairBtn.addEventListener('click', async () => {
-          if (activeBinding && !confirm('重新連接會讓 ' + w.label + ' 的舊連線失效，確定繼續？')) return;
+          if (activeBinding) {
+            state.confirmingReconnectId = cfg.id;
+            state.confirmingRevokeId = null;
+            renderWorkers(state.summary);
+            return;
+          }
           pairBtn.disabled = true;
+          pairBtn.textContent = '產生指令中…';
           try { await startPairing(cfg.id, w.label, cfg.doorbell); }
-          finally { pairBtn.disabled = false; }
+          finally {
+            pairBtn.disabled = false;
+            pairBtn.textContent = '連接';
+          }
         });
-        row.append(pairBtn);
+      }
 
+      if (cfg.supportsNative && !isReady && pairBtn) {
+        const quickAct = document.createElement('div');
+        quickAct.className = 'actions-row';
+        quickAct.append(pairBtn);
+        item.append(quickAct);
+      }
+
+      const settings = document.createElement('details');
+      settings.className = 'worker-settings tech';
+      bindDisclosure(settings, 'worker-settings:' + cfg.id);
+      const sLabel = document.createElement('summary');
+      const canHelp = cfg.supportsNative && !w.primary;
+      sLabel.textContent = canHelp ? '專長、連線與借用設定' : '連線、借用與額度設定';
+      settings.append(sLabel);
+
+      const sBody = document.createElement('div');
+      sBody.className = 'disclosure-body';
+
+      if (canHelp) {
+        const skillGroup = document.createElement('div');
+        skillGroup.className = 'setting-group';
+        const st = document.createElement('div');
+        st.className = 'setting-title';
+        st.textContent = '專長描述（Omi 分工參考）';
+        const form = document.createElement('form');
+        form.className = 'skill-form';
+        const skill = document.createElement('input');
+        skill.type = 'text';
+        skill.maxLength = 80;
+        skill.value = state.skillDrafts.has(cfg.id) ? state.skillDrafts.get(cfg.id) : (w.specialty || '');
+        skill.placeholder = '擅長什麼？例如比價、查證';
+        skill.setAttribute('aria-label', w.label + ' 的專長');
+        skill.addEventListener('input', () => state.skillDrafts.set(cfg.id, skill.value));
+        const save = document.createElement('button');
+        save.type = 'submit';
+        save.textContent = '儲存專長';
+        form.onsubmit = async ev => {
+          ev.preventDefault();
+          save.disabled = true;
+          save.textContent = '儲存中…';
+          try {
+            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { specialty: skill.value });
+            state.skillDrafts.delete(cfg.id);
+            await refresh();
+            showToast('已更新，Omi 下次分工時會看到');
+          } catch (err) { pushAlert(err.message); }
+          finally {
+            save.disabled = false;
+            save.textContent = '儲存專長';
+          }
+        };
+        form.append(skill, save);
+        skillGroup.append(st, form);
+        sBody.append(skillGroup);
+      }
+
+      const quotaGroup = document.createElement('div');
+      quotaGroup.className = 'setting-group';
+      const qt = document.createElement('div');
+      qt.className = 'setting-title';
+      qt.textContent = '額度與出借權限';
+      const qRow = document.createElement('div');
+      qRow.className = 'actions-row';
+      for (const [labelText, q] of [['可用', 'available'], ['耗盡', 'exhausted'], ['未知', 'unknown']]) {
+        const qb = document.createElement('button');
+        qb.type = 'button';
+        qb.className = w.providerQuota.status === q ? 'primary sm' : 'sm';
+        qb.textContent = '額度：' + labelText;
+        qb.addEventListener('click', async () => {
+          qb.disabled = true;
+          try {
+            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { status: q, reason: 'operator-ui' });
+            showToast(museName(cfg.id, w.label) + ' 額度設為' + labelText);
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+          finally { qb.disabled = false; }
+        });
+        qRow.append(qb);
+      }
+      if (cfg.supportsNative) {
+        const lendToggle = document.createElement('button');
+        lendToggle.type = 'button';
+        lendToggle.className = 'sm';
+        lendToggle.textContent = w.lendable ? '出借：已開放申請' : '出借：已鎖定';
+        lendToggle.addEventListener('click', async () => {
+          lendToggle.disabled = true;
+          try {
+            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { lendable: !w.lendable });
+            showToast(museName(cfg.id, w.label) + (w.lendable ? ' 已鎖定不出借' : ' 已開放雙向出借申請'));
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+          finally { lendToggle.disabled = false; }
+        });
+        qRow.append(lendToggle);
+      }
+      quotaGroup.append(qt, qRow);
+      if (cfg.supportsNative) {
+        const lendHint = document.createElement('div');
+        lendHint.className = 'row-meta';
+        lendHint.textContent = '預設僅自己使用；開放出借申請後，仍須你親手同意才會生效。';
+        quotaGroup.append(lendHint);
+      }
+      sBody.append(quotaGroup);
+
+      if (cfg.supportsNative && (isReady || activeBinding)) {
+        const connGroup = document.createElement('div');
+        connGroup.className = 'setting-group';
+        const ct = document.createElement('div');
+        ct.className = 'setting-title';
+        ct.textContent = '連線授權管理';
+        const cRow = document.createElement('div');
+        cRow.className = 'actions-row';
+        if (isReady && pairBtn) cRow.append(pairBtn);
         if (activeBinding) {
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
@@ -1699,90 +2222,72 @@ const js = `
           revBtn.textContent = '中斷連接';
           revBtn.addEventListener('click', () => {
             state.confirmingRevokeId = activeBinding.bindingId;
+            state.confirmingReconnectId = null;
             renderWorkers(state.summary);
           });
-          row.append(revBtn);
+          cRow.append(revBtn);
         }
-        const lendToggle = document.createElement('button');
-        lendToggle.type = 'button';
-        lendToggle.className = 'sm';
-        lendToggle.textContent = w.lendable ? '出借：已開放申請' : '出借：已鎖定';
-        lendToggle.addEventListener('click', async () => {
-          try {
-            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { lendable: !w.lendable });
-            showToast(w.label + (w.lendable ? ' 已鎖定不出借' : ' 已開放雙向出借申請'));
-            await refresh();
-          } catch (err) { pushAlert(err.message); }
-        });
-        row.append(lendToggle);
+        connGroup.append(ct, cRow);
+        sBody.append(connGroup);
       }
 
-      for (const [label, q] of [['可用', 'available'], ['耗盡', 'exhausted'], ['未知', 'unknown']]) {
-        const qb = document.createElement('button');
-        qb.type = 'button';
-        qb.className = w.providerQuota.status === q ? 'primary sm' : 'sm';
-        qb.textContent = '額度：' + label;
-        qb.addEventListener('click', async () => {
-          try {
-            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { status: q, reason: 'operator-ui' });
-            showToast(w.label + ' 額度設為' + label);
-            await refresh();
-          } catch (err) { pushAlert(err.message); }
-        });
-        row.append(qb);
-      }
-
-      const settings = document.createElement('details');
-      settings.className = 'tech';
-      const label = document.createElement('summary');
-      const canHelp = cfg.supportsNative && !w.primary;
-      label.textContent = canHelp ? '專長、連線與借用設定' : '連線、借用與額度設定';
-      settings.append(label);
-      if (canHelp) {
-        const form = document.createElement('form');
-        form.className = 'skill-form';
-        const skill = document.createElement('input');
-        skill.type = 'text';
-        skill.maxLength = 80;
-        skill.value = w.specialty || '';
-        skill.placeholder = '擅長什麼？例如比價、查證';
-        skill.setAttribute('aria-label', w.label + ' 的專長');
-        const save = document.createElement('button');
-        save.textContent = '儲存專長';
-        form.onsubmit = async ev => {
-          ev.preventDefault();
-          save.disabled = true;
-          try {
-            await api('/workers/' + encodeURIComponent(cfg.id) + '/quota', 'POST', { specialty: skill.value });
-            await refresh();
-            showToast('已更新，Omi 下次分工時會看到');
-          } catch (err) { pushAlert(err.message); }
-          finally { save.disabled = false; }
-        };
-        form.append(skill, save);
-        settings.append(form);
-      }
-      settings.append(row);
-      item.append(top, meta);
-      if (cfg.supportsNative && !ready(activeBinding)) item.append(row.firstElementChild);
+      settings.append(sBody);
       item.append(settings);
+
+      if (activeBinding && state.confirmingReconnectId === cfg.id) {
+        const pop = document.createElement('div');
+        pop.className = 'confirm-inline';
+        const msg = document.createElement('span');
+        msg.textContent = '重新連接會讓 ' + museName(cfg.id, w.label) + ' 目前的授權失效，並產生新的配對指令。確定繼續？';
+        const yes = document.createElement('button');
+        yes.type = 'button';
+        yes.className = 'primary sm';
+        yes.textContent = '確認重新連接';
+        yes.addEventListener('click', async () => {
+          yes.disabled = true;
+          yes.textContent = '產生指令中…';
+          try {
+            state.confirmingReconnectId = null;
+            await startPairing(cfg.id, w.label, cfg.doorbell);
+          } finally {
+            yes.disabled = false;
+            yes.textContent = '確認重新連接';
+          }
+        });
+        const no = document.createElement('button');
+        no.type = 'button';
+        no.className = 'sm';
+        no.textContent = '取消';
+        no.addEventListener('click', () => {
+          state.confirmingReconnectId = null;
+          renderWorkers(state.summary);
+        });
+        pop.append(msg, yes, no);
+        item.append(pop);
+      }
 
       if (activeBinding && state.confirmingRevokeId === activeBinding.bindingId) {
         const pop = document.createElement('div');
         pop.className = 'confirm-inline';
         const msg = document.createElement('span');
-        msg.textContent = '確定撤銷 ' + w.label + ' gen ' + activeBinding.generation + '？撤銷後立刻封鎖憑證並送出 410 自動停鉤。';
+        msg.textContent = '確定撤銷 ' + museName(cfg.id, w.label) + ' gen ' + activeBinding.generation + '？撤銷後立刻封鎖憑證並送出 410 自動停鉤。';
         const yes = document.createElement('button');
         yes.type = 'button';
         yes.className = 'danger sm';
         yes.textContent = '確認撤銷授權';
         yes.addEventListener('click', async () => {
+          yes.disabled = true;
+          yes.textContent = '撤銷中…';
           try {
             await api('/native/bindings/' + encodeURIComponent(activeBinding.bindingId) + '/revoke', 'POST', { reason: 'operator-ui-revoke' });
             state.confirmingRevokeId = null;
-            showToast('已撤銷 ' + w.label + ' 原生連線');
+            showToast('已撤銷 ' + museName(cfg.id, w.label) + ' 原生連線');
             await refresh();
-          } catch (err) { pushAlert(err.message); }
+          } catch (err) {
+            pushAlert(err.message);
+            yes.disabled = false;
+            yes.textContent = '確認撤銷授權';
+          }
         });
         const no = document.createElement('button');
         no.type = 'button';
@@ -2417,7 +2922,7 @@ const js = `
           canPick.includes(id) && (!b.recentContact || b.waitingForPoll) && '指定後會先排隊，等它查收。'].filter(Boolean).join('　');
         $('pick-person').hidden = !canPick.includes(id);
         $('pick-person').onclick = () => { state.person = null; composeFor('to:' + id); };
-        $('view-person').onclick = () => { switchTab('workers'); go('worker-' + id); };
+        $('view-person').onclick = () => { switchTab('workers'); focusWorker(id); };
       }
       return btn;
     });
@@ -2457,6 +2962,7 @@ const js = `
     }
     $('enable-team').textContent = !ready(b) ? (b ? '繼續連接 Omi' : '連接 Omi')
       : !b.teamEnabled ? '啟用智慧分工' : $('setup-text').hidden ? '顯示協作指令' : '收起協作指令';
+    $('enable-team').className = linked ? 'sm' : 'primary sm';
     const ids = eligibleIds();
     const options = [['smart', 'Omi 智慧分工'], ['project', '拆解與驗證']];
     for (const id of ids) {
@@ -2516,9 +3022,9 @@ const js = `
       pill.textContent = t.status === 'queued' ? '等 ' + displayName(attempt?.worker) + ' 接單' : statusLabel(t.status);
       btn.append(title, pill);
       btn.onclick = () => {
-        document.querySelector('[data-filter="all"]').click();
+        document.querySelector('#panel-tasks [data-filter="all"]')?.click();
         switchTab('tasks');
-        go('job-' + t.taskId);
+        focusTask(t.taskId);
       };
       list.append(btn);
     }
@@ -2589,7 +3095,9 @@ const js = `
     if (task.redacted) return;
     if (task.pendingQuestion) {
       const answer = document.createElement('button');
-      answer.textContent = '回覆問題 · ' + task.pendingQuestion.question;
+      answer.type = 'button';
+      answer.className = 'question-cta';
+      answer.textContent = '等你回覆 · ' + task.pendingQuestion.question;
       answer.onclick = () => {
         switchTab('inbox');
         const reply = $('reply-' + task.taskId);
@@ -2691,14 +3199,18 @@ const js = `
     go('add-muse');
   }
   $('home-add').onclick = $('new-muse').onclick = showAdd;
-  $('cancel-add').onclick = () => { $('add-muse').hidden = true; };
+  $('cancel-add').onclick = () => { $('add-muse').hidden = true; $('new-muse').focus(); };
   $('add-muse').onsubmit = async ev => {
     ev.preventDefault();
     const btn = $('create-muse');
     btn.disabled = true;
+    btn.textContent = '產生指令中…';
     try {
       await startPairing(null, $('new-name').value.trim(), $('new-email').value.trim(), $('new-skill').value.trim());
-    } finally { btn.disabled = false; }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '取得連接指令';
+    }
   };
   $('setup-link').onclick = () => { switchTab('workers'); go('team-setup'); };
   async function setTeam(enabled) {
@@ -2726,11 +3238,37 @@ const js = `
   }
   $('enable-team').onclick = () => setTeam(true);
   $('disable-team').onclick = () => {
-    if (confirm('停用後，進行中的分工將無法彙整。確定停用？')) setTeam(false);
+    state.confirmingDisableTeam = true;
+    $('disable-team-confirm').hidden = false;
+  };
+  $('confirm-disable-team').onclick = async () => {
+    const btn = $('confirm-disable-team');
+    btn.disabled = true;
+    try {
+      state.confirmingDisableTeam = false;
+      $('disable-team-confirm').hidden = true;
+      await setTeam(false);
+      showToast('已停用 Omi 帶隊分工');
+    } finally { btn.disabled = false; }
+  };
+  $('cancel-disable-team').onclick = () => {
+    state.confirmingDisableTeam = false;
+    $('disable-team-confirm').hidden = true;
   };
   $('copy-team').onclick = async () => {
-    if (await copyText($('team-instruction').value)) showToast('已複製，請貼給 Omi');
-    else { $('team-instruction').select(); showToast('請複製選取的指令'); }
+    const btn = $('copy-team');
+    if (await copyText($('team-instruction').value)) {
+      btn.className = 'copied full';
+      btn.textContent = '已複製協作指令';
+      showToast('已複製，請貼給 Omi');
+      setTimeout(() => {
+        btn.className = 'primary full';
+        btn.textContent = '複製指令，貼給 Omi';
+      }, 2200);
+    } else {
+      $('team-instruction').select();
+      showToast('請複製選取的指令');
+    }
   };
   function composeFor(mode, example = '') {
     switchTab('inbox');
@@ -2783,9 +3321,9 @@ const js = `
       $('reference').value = '';
       $('source-option').open = false;
       await refresh();
-      document.querySelector('[data-filter="all"]').click();
+      document.querySelector('#panel-tasks [data-filter="all"]')?.click();
       switchTab('tasks');
-      $('job-' + res.task.taskId)?.scrollIntoView({ block: 'start' });
+      focusTask(res.task.taskId);
       showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
     } catch (err) { pushAlert(err.message); }
     finally { state.sending = false; renderGoal(); }
@@ -2876,26 +3414,26 @@ const js = `
   $('sync-btn').addEventListener('click', async () => {
     const btn = $('sync-btn');
     btn.disabled = true;
+    btn.textContent = '同步中…';
     try {
       const res = await api('/sync', 'POST', {});
+      state.lastSyncedAt = new Date().toISOString();
       showToast('同步完成：檢查 ' + res.checked + ' 筆，更新 ' + res.updated + ' 筆');
       await refresh();
     } catch (err) {
       pushAlert('遠端同步失敗：' + err.message);
     } finally {
       btn.disabled = false;
+      btn.textContent = '同步遠端';
     }
   });
 
   $('refresh-btn').addEventListener('click', () => refresh().then(() => showToast('已更新台帳')));
 
   // Task filter buttons
-  for (const fbtn of document.querySelectorAll('[data-filter]')) {
+  for (const fbtn of document.querySelectorAll('#panel-tasks [data-filter]')) {
     fbtn.addEventListener('click', () => {
       state.taskFilter = fbtn.dataset.filter;
-      for (const b of document.querySelectorAll('[data-filter]')) {
-        b.className = b.dataset.filter === state.taskFilter ? 'primary sm' : 'sm';
-      }
       renderTasks();
     });
   }
@@ -2951,7 +3489,9 @@ const js = `
       $('route-preview').classList.add('hidden');
       showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
       await refresh();
+      document.querySelector('#panel-tasks [data-filter="all"]')?.click();
       switchTab('tasks');
+      focusTask(res.task.taskId);
     } catch (err) {
       pushAlert('派單失敗：' + err.message);
     } finally {
@@ -3076,6 +3616,7 @@ const js = `
   setInterval(() => {
     if (document.hidden || state.pairPollTimer || state.sending || (state.tab === 'inbox' && state.person) ||
         !['inbox', 'workers', 'tasks'].includes(state.tab) || state.confirmingRevokeId ||
+        state.confirmingReconnectId || state.confirmingDisableTeam ||
         state.revisingTaskId || state.inspectingTaskId || document.querySelector('.panel:not([hidden]) details[open]') ||
         document.activeElement?.matches('input, textarea, select') ||
         document.querySelector('#attention-list input:not(:placeholder-shown)')) return;
@@ -3302,14 +3843,23 @@ ${portraits}
 
   <!-- TAB 3: TASKS -->
   <section id="panel-tasks" class="panel" role="tabpanel" hidden>
+    <div class="page-head">
+      <div class="page-head-main">
+        <h1 class="page-title">任務與進度</h1>
+        <p id="tasks-page-sub" class="page-sub">進度、核對依據與交件成果都會留在這裡</p>
+      </div>
+      <div class="filter-tools">
+        <span id="sync-meta" class="sync-meta"></span>
+        <button id="sync-btn" type="button" class="sm" title="同步遠端進度">同步遠端</button>
+      </div>
+    </div>
     <div class="section">
-      <div class="sec-head">
-        <h2 class="sec-title">統一任務台帳</h2>
-        <div class="actions-row">
-          <button type="button" class="primary sm" data-filter="all">全部</button>
-          <button type="button" class="sm" data-filter="active">進行中</button>
-          <button type="button" class="sm" data-filter="done">已完成</button>
-          <button id="sync-btn" type="button" class="sm" title="同步遠端進度">同步遠端</button>
+      <div class="filter-bar">
+        <div class="filter-tabs" role="group" aria-label="任務狀態篩選">
+          <button type="button" class="filter-tab" data-filter="all" aria-pressed="true">全部 <span class="filter-count">0</span></button>
+          <button type="button" class="filter-tab" data-filter="waiting" aria-pressed="false">等你回覆 <span class="filter-count">0</span></button>
+          <button type="button" class="filter-tab" data-filter="active" aria-pressed="false">進行中 <span class="filter-count">0</span></button>
+          <button type="button" class="filter-tab" data-filter="done" aria-pressed="false">已完成 <span class="filter-count">0</span></button>
         </div>
       </div>
       <div id="tasks" class="row-list"></div>
@@ -3479,57 +4029,90 @@ ${portraits}
 
   <!-- TAB 6: WORKERS & NATIVE PAIRING -->
   <section id="panel-workers" class="panel" role="tabpanel" hidden>
-    <div class="section">
-      <div class="sec-head"><h2 class="sec-title">我的 Muse</h2><button type="button" id="new-muse" class="primary sm">＋ 新增 Muse</button></div>
-      <form id="add-muse" class="sec-body" hidden>
+    <div class="page-head">
+      <div class="page-head-main">
+        <h1 class="page-title">我的 Muse</h1>
+        <p id="workers-page-sub" class="page-sub">管理連接狀態、專長、額度與出借權限</p>
+      </div>
+      <button type="button" id="new-muse" class="primary sm">＋ 新增 Muse</button>
+    </div>
+
+    <form id="add-muse" class="section sec-body" hidden>
+      <div class="row-top">
         <h2 class="sec-title">新增 Muse 帳號</h2>
-        <p class="hint">連接另一個你已經在用的帳號。Omi 會繼續當主 Muse，其他帳號不受影響。</p>
+        <button type="button" id="cancel-add" class="sm">取消</button>
+      </div>
+      <p class="hint">連接另一個你已經在用的帳號。Omi 會繼續當主 Muse，其他帳號不受影響。</p>
+      <div class="field-grid">
         <label class="field">怎麼稱呼這位 Muse？
           <input type="text" id="new-name" maxlength="40" required placeholder="例如，小禾">
         </label>
         <label class="field">擅長什麼？（選填，給 Omi 分工參考）
           <input type="text" id="new-skill" maxlength="80" placeholder="例如，查價格、核對資料來源">
         </label>
-        <label class="field">喚醒信箱（選填）
-          <input id="new-email" type="email" placeholder="這個帳號的 @muse.ai 信箱">
-        </label>
-        <p class="hint">下一步會產生專屬連接指令，貼到該帳號的私人對話即可。預設只供你使用。</p>
-        <div class="actions-row"><button class="primary" type="submit" id="create-muse">取得連接指令</button><button type="button" id="cancel-add">取消</button></div>
-      </form>
-      <div id="pair-wizard" class="pair-box hidden">
-        <div class="row-top">
-          <strong id="pair-title">配對引導</strong>
-          <span id="pair-countdown" class="pill accent num">票券有效 10:00</span>
-        </div>
-        <div class="steps-bar">
-          <div id="step-1" class="step-chip active">1. 貼給 Muse</div>
-          <div id="step-2" class="step-chip">2. 點 Connect</div>
-          <div id="step-3" class="step-chip">3. 背景就緒</div>
-        </div>
-        <p id="pair-help" class="hint">把指令貼到新帳號的私人對話，點 Connect 授權。等待背景測試完成後，回來試派第一件事。</p>
-        <button id="copy-pair-btn" type="button" class="primary full">複製連接指令</button>
-        <p id="pair-next" class="hint" hidden></p>
+      </div>
+      <label class="field">喚醒信箱（選填）
+        <input id="new-email" type="email" placeholder="這個帳號的 @muse.ai 信箱">
+      </label>
+      <p class="hint">下一步會產生專屬連接指令，貼到該帳號的私人對話即可。預設只供你使用。</p>
+      <div class="actions-row"><button class="primary" type="submit" id="create-muse">取得連接指令</button></div>
+    </form>
+
+    <div id="pair-wizard" class="section pair-box hidden">
+      <div class="row-top">
+        <strong id="pair-title">配對引導</strong>
+        <span id="pair-countdown" class="pill accent num">票券有效 10:00</span>
+      </div>
+      <div class="pair-steps-trail">
+        <div id="step-1" class="step-chip active">1. 貼給 Muse</div>
+        <div id="step-2" class="step-chip">2. 點 Connect</div>
+        <div id="step-3" class="step-chip">3. 背景就緒</div>
+      </div>
+      <p id="pair-help" class="hint">把指令貼到新帳號的私人對話，點 Connect 授權。等待背景測試完成後，回來試派第一件事。</p>
+      <button id="copy-pair-btn" type="button" class="primary full">複製連接指令</button>
+      <p id="pair-next" class="hint" hidden></p>
+      <div class="actions-row">
         <button id="try-muse" type="button" class="primary full" hidden>試派第一件事</button>
         <button id="pair-team" type="button" class="full" hidden>交給 Omi 帶隊</button>
-        <textarea id="pair-textarea" class="copy-area" readonly aria-label="原生配對指令"></textarea>
-        <div class="actions-row">
-          <button id="close-pair-btn" type="button" class="sm">收起配對面板</button>
-        </div>
       </div>
-      <div id="team-setup" class="sec-body">
-        <strong>讓 Omi 在對話裡帶隊</strong>
-        <p class="hint" id="team-help"></p>
-        <div class="actions-row">
-          <button id="start-team" type="button" class="primary sm" hidden>回首頁交辦</button>
-          <button id="enable-team" type="button" class="primary sm">啟用智慧分工</button>
-          <button id="disable-team" type="button" class="sm" hidden>停用分工</button>
-        </div>
-        <div id="setup-text" hidden>
-          <textarea class="copy-area" id="team-instruction" aria-label="Omi 協作指令" readonly></textarea>
-          <button id="copy-team" type="button" class="primary full">複製指令，貼給 Omi</button>
-        </div>
+      <textarea id="pair-textarea" class="copy-area" readonly aria-label="原生配對指令"></textarea>
+      <div class="actions-row">
+        <button id="close-pair-btn" type="button" class="sm">收起配對面板</button>
       </div>
-      <div id="workers-list" class="row-list"></div>
+    </div>
+
+    <div class="workers-layout">
+      <div class="section">
+        <div class="sec-head">
+          <h2 class="sec-title">已登記的 Muse</h2>
+          <span class="sec-sub">狀態與主頁即時同步</span>
+        </div>
+        <div id="workers-list" class="row-list"></div>
+      </div>
+
+      <aside class="workers-side">
+        <div id="team-setup" class="team-card">
+          <div class="team-card-head">
+            <h2 class="sec-title">讓 Omi 在對話裡帶隊</h2>
+            <span id="team-status-pill" class="pill">未啟用</span>
+          </div>
+          <p class="hint" id="team-help"></p>
+          <div class="actions-row">
+            <button id="start-team" type="button" class="primary sm" hidden>回首頁交辦</button>
+            <button id="enable-team" type="button" class="primary sm">啟用智慧分工</button>
+            <button id="disable-team" type="button" class="sm" hidden>停用分工</button>
+          </div>
+          <div id="disable-team-confirm" class="confirm-inline" hidden>
+            <span>停用後，進行中的分工將無法彙整。確定停用？</span>
+            <button id="confirm-disable-team" type="button" class="danger sm">確認停用分工</button>
+            <button id="cancel-disable-team" type="button" class="sm">取消</button>
+          </div>
+          <div id="setup-text" hidden>
+            <textarea class="copy-area" id="team-instruction" aria-label="Omi 協作指令" readonly></textarea>
+            <button id="copy-team" type="button" class="primary full">複製指令，貼給 Omi</button>
+          </div>
+        </div>
+      </aside>
     </div>
   </section>
 </main>

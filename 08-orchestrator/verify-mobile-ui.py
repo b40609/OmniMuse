@@ -345,8 +345,26 @@ def main():
                 m_tasks = check_viewport_metrics(page)
                 assert m_tasks["overflow"] <= 0, m_tasks
                 assert m_tasks["minTouchHeight"] >= 44.0, m_tasks
+                # Narrow 320px & desktop 1280px check on tasks + disclosure persistence across refresh
+                page.locator('#tasks details.task-disclosure.tech summary').first.click()
+                assert page.locator('#tasks details.task-disclosure.tech').first.evaluate('el => el.open')
+                page.click('#refresh-btn')
+                page.wait_for_timeout(120)
+                assert page.locator('#tasks details.task-disclosure.tech').first.evaluate('el => el.open')
+                page.click('#panel-tasks [data-filter="done"]')
+                assert page.locator('#panel-tasks [data-filter="done"]').get_attribute('aria-pressed') == 'true'
+                page.click('#panel-tasks [data-filter="all"]')
+                page.set_viewport_size({"width": 320, "height": 760})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.set_viewport_size({"width": 1280, "height": 900})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.set_viewport_size(device['viewport'])
                 assert page.request.post(origin + "/fixture/question").ok
                 page.click('#refresh-btn')
+                page.wait_for_selector('#panel-tasks [data-filter="waiting"].has-waiting')
+                page.click('#panel-tasks [data-filter="waiting"]')
+                assert page.locator('#tasks .question-cta').count() >= 1
+                page.click('#panel-tasks [data-filter="all"]')
                 page.click('#tasks button:has-text("哪一週")')
                 assert page.locator('#attention-list input').evaluate('(el) => el === document.activeElement')
                 assert '1 件事' in page.inner_text('#attention-jump')
@@ -398,6 +416,25 @@ def main():
                 assert m_workers["overflow"] <= 0, m_workers
                 assert m_workers["minInputFont"] >= 16, m_workers
                 assert m_workers["minTouchHeight"] >= 44.0, m_workers
+                # Verify disclosure & draft preservation + inline confirm + 320px/1280px layout
+                w_target = page.locator('#workers-list article').filter(has_text='小禾')
+                if not w_target.locator('details.worker-settings').evaluate('el => el.open'):
+                    w_target.locator('details.worker-settings summary').click()
+                w_target.locator('.skill-form input').fill('草稿測試保留')
+                page.click('#refresh-btn')
+                page.wait_for_timeout(120)
+                assert w_target.locator('details.worker-settings').evaluate('el => el.open')
+                assert w_target.locator('.skill-form input').input_value() == '草稿測試保留'
+                page.click('#disable-team')
+                assert page.is_visible('#disable-team-confirm')
+                page.click('#cancel-disable-team')
+                assert page.is_hidden('#disable-team-confirm')
+                page.set_viewport_size({"width": 320, "height": 760})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.set_viewport_size({"width": 1280, "height": 900})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                assert page.locator('#workers-list').bounding_box()['x'] < page.locator('#team-setup').bounding_box()['x']
+                page.set_viewport_size(device['viewport'])
 
                 # --- Context 2: Friend Public Portal (/app, 5 tabs) ---
                 friend_ctx = browser.new_context(**device, color_scheme="dark")
@@ -463,8 +500,15 @@ def main():
                 fpage.wait_for_selector('#own-workers-list .row-item')
                 fpage.click('#own-workers-list button:has-text("取得連接指令")')
                 fpage.wait_for_selector('#pair-help:has-text("Connect")')
+                assert fpage.is_visible('#m-step-1.active')
                 assert fpage.is_hidden('#pair-next')
                 assert check_viewport_metrics(fpage)["overflow"] <= 0
+                fpage.set_viewport_size({"width": 320, "height": 760})
+                assert check_viewport_metrics(fpage)["overflow"] <= 0
+                fpage.set_viewport_size({"width": 1280, "height": 900})
+                assert check_viewport_metrics(fpage)["overflow"] <= 0
+                assert fpage.locator('#own-workers-list').bounding_box()['x'] < fpage.locator('#audit-list').bounding_box()['x']
+                fpage.set_viewport_size(device['viewport'])
                 def member_ready(route):
                     data = route.fetch().json()
                     worker = next(w for w in data["accessibleWorkers"] if w["ownership"] == "own")
@@ -473,6 +517,7 @@ def main():
                 fpage.route("**/api/member/v1/me", member_ready)
                 fpage.click('#refresh-btn')
                 fpage.wait_for_selector('#pair-next')
+                assert fpage.is_visible('#m-step-3.done')
                 assert fpage.input_value('#pair-textarea') == ''
                 fpage.click('#pair-next')
                 assert fpage.input_value('#dispatch-target-track input:checked') != 'auto'
@@ -512,6 +557,20 @@ def main():
                 fpage.wait_for_selector('#panel-tasks:not([hidden]) #tasks-list .row-item')
                 m_f_tasks = check_viewport_metrics(fpage)
                 assert m_f_tasks["overflow"] <= 0, m_f_tasks
+                assert m_f_tasks["minTouchHeight"] >= 44.0, m_f_tasks
+                fpage.locator('#tasks-list details.task-disclosure summary').first.click()
+                assert fpage.locator('#tasks-list details.task-disclosure').first.evaluate('el => el.open')
+                fpage.click('#refresh-btn')
+                fpage.wait_for_timeout(120)
+                assert fpage.locator('#tasks-list details.task-disclosure').first.evaluate('el => el.open')
+                fpage.click('#panel-tasks [data-filter="active"]')
+                assert fpage.locator('#tasks-list .row-item').count() >= 1
+                fpage.click('#panel-tasks [data-filter="all"]')
+                fpage.set_viewport_size({"width": 320, "height": 760})
+                assert check_viewport_metrics(fpage)["overflow"] <= 0
+                fpage.set_viewport_size({"width": 1280, "height": 900})
+                assert check_viewport_metrics(fpage)["overflow"] <= 0
+                fpage.set_viewport_size(device['viewport'])
                 member_tasks = fpage.request.get(origin + '/api/member/v1/tasks')
                 assert member_tasks.ok
                 assert '先列出一次性費用' not in member_tasks.text() and '加上設定費' not in member_tasks.text()
@@ -547,17 +606,38 @@ def main():
                 if shot_dir:
                     Path(shot_dir).mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(Path(shot_dir) / "owner-members-dark.png"))
+                    page.click('.mob-nav [data-tab="tasks"]')
+                    page.wait_for_selector('#panel-tasks:not([hidden])')
+                    page.screenshot(path=str(Path(shot_dir) / "owner-tasks-dark.png"), scale="css")
+                    page.click('.mob-nav [data-tab="workers"]')
+                    page.wait_for_selector('#panel-workers:not([hidden])')
+                    page.screenshot(path=str(Path(shot_dir) / "owner-workers-dark.png"), scale="css")
+                    page.set_viewport_size({"width": 1280, "height": 900})
+                    page.click('#theme-btn')
+                    page.wait_for_timeout(120)
+                    page.screenshot(path=str(Path(shot_dir) / "owner-workers-desktop-light.png"), scale="css")
+                    page.click('.desk-tabs [data-tab="tasks"]')
+                    page.wait_for_selector('#panel-tasks:not([hidden])')
+                    page.screenshot(path=str(Path(shot_dir) / "owner-tasks-desktop-light.png"), scale="css")
+                    page.click('#theme-btn')
+                    page.set_viewport_size(device['viewport'])
                     page.click('.mob-nav [data-tab="inbox"]')
                     page.wait_for_selector('#toast.show', state='hidden')
                     page.screenshot(path=str(Path(shot_dir) / "home.png"), scale="css")
                     page.set_viewport_size({"width": 1280, "height": 900})
                     page.screenshot(path=str(Path(shot_dir) / "desktop.png"), scale="css")
+                    fpage.click('.mob-nav [data-tab="tasks"]')
+                    fpage.wait_for_selector('#panel-tasks:not([hidden])')
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-tasks-dark.png"), scale="css")
                     fpage.click('.mob-nav [data-tab="access"]')
                     fpage.wait_for_selector('#panel-access:not([hidden])')
-                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-dark.png"))
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-dark.png"), scale="css")
                     fpage.click("#theme-btn")
                     fpage.wait_for_timeout(120)
                     fpage.screenshot(path=str(Path(shot_dir) / "friend-access-light.png"), scale="css")
+                    fpage.set_viewport_size({"width": 1280, "height": 900})
+                    fpage.screenshot(path=str(Path(shot_dir) / "friend-access-desktop-light.png"), scale="css")
+                    fpage.set_viewport_size(device['viewport'])
                     fpage.click('.mob-nav [data-tab="inbox"]')
                     fpage.screenshot(path=str(Path(shot_dir) / "friend-home.png"), scale="css")
 
