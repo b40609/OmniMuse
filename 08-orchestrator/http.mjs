@@ -7,7 +7,7 @@ import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, i
 import { changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
 import { requirementsFor, missingRequirements } from './native/requirements.mjs';
-import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
+import { OWNER_MEMBER_ID, PolicyError, decideRoute, sharingAllowed } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
@@ -79,6 +79,9 @@ export function createOrchestratorHandler({
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
   const nativeStore = new NativeProtocolStore(dataDir);
+  nativeStore.primaryWorker = () => ledger.load().primaryWorkerId;
+  ledger.retainsPersonalAccess = worker => nativeStore.retainsPersonalAccess(worker);
+  ledger.bindingForWorker = worker => nativeStore.getActiveBindingForWorker(worker);
   const routines = new RoutineStore(dataDir);
   const memberStore = new MemberStore(dataDir);
   const native = createNativeMuseProtocol({
@@ -108,7 +111,7 @@ export function createOrchestratorHandler({
       if (id === 't3') return true;
       const binding = nativeStore.getActiveBindingForWorker(id);
       const owner = state.workers[id]?.ownerMemberId;
-      return id === 'omi' ? isReady(binding, owner) : canAutoAssign(binding, owner, state, nowMs);
+      return id === state.primaryWorkerId ? isReady(binding, owner) : canAutoAssign(binding, owner, state, nowMs);
     }) };
   }
 
@@ -128,12 +131,12 @@ export function createOrchestratorHandler({
     const sources = isOwner
       ? loadMemorySources(ledger.memoryConfigPath)
       : memberStore.getMemberMemorySources(actorMemberId);
-    const contextSlice = sliceMemory({
+    const contextSlice = isCrossMember || body.includeMemory !== true ? null : sliceMemory({
       project: isOwner ? (body.project || '') : '*',
       query: `${body.title || ''} ${body.prompt || ''}`,
       maxChars: Number(body.maxChars) || 2400,
       // Never inject owner personal memory when task runs on a lent worker or non-omi worker
-      includePersonal: isOwner && !isCrossMember && preview.target === 'omi',
+      includePersonal: false,
       memberId: actorMemberId,
       sources,
     });
@@ -206,6 +209,7 @@ export function createOrchestratorHandler({
         const summary = ledger.getSummary();
         const nowMs = Date.now();
         const state = ledger.load();
+        summary.primaryWorkerId = state.primaryWorkerId;
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
@@ -450,7 +454,9 @@ export function createOrchestratorHandler({
 
       if (req.method === 'POST' && sub === '/routines') {
         const body = await readJsonBody(req);
-        const created = routines.create({ ...body, ownerMemberId: OWNER_MEMBER_ID });
+        const pin = body.requestedTarget && body.requestedTarget !== 'auto'
+          ? ledger.recipient(body.requestedTarget, body).bindingId : undefined;
+        const created = routines.create({ ...body, expectedBindingId: pin, ownerMemberId: OWNER_MEMBER_ID });
         ledger.appendEvent('routine-created', {
           routineId: created.routineId,
           name: created.name,
@@ -497,8 +503,27 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method === 'POST' && sub === '/native/primary') {
+        const body = await readJsonBody(req);
+        const state = ledger.load();
+        const candidate = nativeStore.getActiveBindingForWorker(body.workerId);
+        const worker = state.workers[body.workerId];
+        if (!isReady(candidate, OWNER_MEMBER_ID) || candidate.bindingId !== body.bindingId ||
+            worker?.ownerMemberId !== OWNER_MEMBER_ID || worker.channel === 't3' || !worker.enabled || worker.revoked ||
+            worker.lendable || memberStore.listGrants().some(g => g.workerId === worker.id &&
+              (g.effectiveActive || g.status.startsWith('proposed_'))) ||
+            state.tasks.some(t => t.team && !['done', 'cancelled'].includes(t.status))) {
+          throw new PolicyError('primary-not-ready', '請選擇已連線且未出借的自有助理，並先結束進行中的協作');
+        }
+        state.primaryWorkerId = worker.id;
+        ledger.save(state);
+        ledger.appendEvent('primary-selected', { workerId: worker.id, bindingId: candidate.bindingId });
+        sendJson(res, 200, { primaryWorkerId: worker.id });
+        return true;
+      }
+
       if (req.method === 'GET' && sub === '/native/team') {
-        const primary = nativeStore.getActiveBindingForWorker('omi');
+        const primary = nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker());
         if (!isReady(primary, OWNER_MEMBER_ID) || !primary.teamEnabled) {
           throw new PolicyError('team-offline', '請先啟用 Omi 協作');
         }
@@ -508,13 +533,13 @@ export function createOrchestratorHandler({
 
       if (req.method === 'POST' && sub === '/native/team') {
         const body = await readJsonBody(req);
-        const primary = nativeStore.getActiveBindingForWorker('omi');
+        const primary = nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker());
         if (!isReady(primary, OWNER_MEMBER_ID) || body.bindingId !== primary.bindingId) {
           throw new PolicyError('primary-not-ready', '請先連接 Omi 並等待背景測試成功');
         }
         const enabled = body.enabled === true;
-        if (enabled && (ledger.load().workers.omi.lendable || memberStore.listGrants().some(g =>
-          g.workerId === 'omi' && (g.effectiveActive || g.status.startsWith('proposed_'))))) {
+        if (enabled && (ledger.load().workers[primary.workerId].lendable || memberStore.listGrants().some(g =>
+          g.workerId === primary.workerId && (g.effectiveActive || g.status.startsWith('proposed_'))))) {
           throw new PolicyError('primary-shared', '請先關閉 Omi 的出借設定，並撤回尚有效的借用或申請');
         }
         nativeStore.mutate(s => {
@@ -658,12 +683,12 @@ export function createOrchestratorHandler({
         }
         const targetWorker = decision.target ? state.workers[decision.target] : null;
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const sources = body.includeMemory === false ? [] : loadMemorySources(ledger.memoryConfigPath);
+        const sources = isCrossMember || body.includeMemory === false ? [] : loadMemorySources(ledger.memoryConfigPath);
         const contextSlice = sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
-          includePersonal: !isCrossMember && decision.target === 'omi',
+          includePersonal: !isCrossMember && (body.requiresPersonalContext === true || body.kind === 'personal') && targetWorker?.personalContextAllowed,
           memberId: OWNER_MEMBER_ID,
           sources,
         });
@@ -673,10 +698,14 @@ export function createOrchestratorHandler({
 
       if (req.method === 'POST' && sub === '/tasks') {
         const body = await readJsonBody(req);
-        const team = body.teamMode ? teamRequest(body.teamMode, nativeStore.getActiveBindingForWorker('omi')) : null;
-        if (team) Object.assign(body, { requestedTarget: 'omi', kind: 'background', t3Allowed: false, live: true, requireReady: true });
+        const team = body.teamMode ? teamRequest(body.teamMode, nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker())) : null;
+        if (team && body.requestedTarget && !['auto', nativeStore.primaryWorker()].includes(body.requestedTarget)) {
+          throw new PolicyError('route-refused', '協作模式與指定助理不一致');
+        }
+        if (team) Object.assign(body, { requestedTarget: nativeStore.primaryWorker(), kind: 'background', t3Allowed: false, live: true, requireReady: true });
         const state = ledger.load();
         if (team?.mode === 'project') {
+          if (!sharingAllowed(body)) throw new PolicyError('sharing-forbidden', '不分享時請改用單一助理');
           if (roster(state, nativeStore, Date.now()).length < 2) {
             throw new PolicyError('route-refused', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
           }
@@ -693,11 +722,11 @@ export function createOrchestratorHandler({
           throw new PolicyError('route-refused', '這位 Muse 還沒連線，請到「我的 Muse」確認');
         }
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const contextSlice = team || body.includeMemory === false ? null : sliceMemory({
+        const contextSlice = team || isCrossMember || body.includeMemory === false ? null : sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
-          includePersonal: !isCrossMember && preview.target === 'omi',
+          includePersonal: !isCrossMember && (body.requiresPersonalContext === true || body.kind === 'personal') && targetWorker?.personalContextAllowed,
           memberId: OWNER_MEMBER_ID,
           sources: loadMemorySources(ledger.memoryConfigPath),
         });
@@ -759,7 +788,7 @@ export function createOrchestratorHandler({
         const [, taskId, action] = actionMatch;
         const body = await readJsonBody(req);
         if (action === 'lesson') {
-          const result = changeLesson(ledger, taskId, body, nativeStore.getActiveBindingForWorker('omi'));
+          const result = changeLesson(ledger, taskId, body, nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker()));
           sendJson(res, 200, { ok: true, ...result });
           return true;
         }
@@ -768,14 +797,14 @@ export function createOrchestratorHandler({
           let reference;
           if (action === 'reference') {
             const task = state.tasks.find(t => t.taskId === taskId);
-            const binding = nativeStore.getActiveBindingForWorker('omi');
+            const binding = nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker());
             if (task?.ownerMemberId !== OWNER_MEMBER_ID || task.team?.mode !== 'project' ||
                 task.team.bindingId !== binding?.bindingId || task.grantId) {
               throw new PolicyError('task-forbidden', '只能補充自己的協作任務');
             }
             teamRequest('project', binding);
             if (task.currentAttemptId !== body.attemptId || !['blocked', 'in_progress'].includes(task.status) ||
-                task.pendingQuestion || state.paused.active || task.attempts.find(a => a.attemptId === body.attemptId)?.stopState !== 'none') {
+                task.pendingQuestion || state.paused.active || task.attempts.find(a => a.attemptId === body.attemptId)?.stopState !== (task.status === 'blocked' ? 'stop_confirmed' : 'none')) {
               throw new PolicyError('revision-refused', '請先更新或回覆待決問題');
             }
             reference = ownerReference(body.reference);
@@ -783,16 +812,18 @@ export function createOrchestratorHandler({
               task.team.reference = reference;
               ledger.save(state);
               ledger.appendEvent('team-reference', { taskId, attemptId: body.attemptId });
-              const doorbell = await native.maybeRingDoorbell('omi', taskId).catch(() => null);
+              const doorbell = await native.maybeRingDoorbell(state.primaryWorkerId, taskId).catch(() => null);
               sendJson(res, 200, { ok: true, doorbell });
               return true;
             }
           }
           const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
           const revised = ledger.requestRevision(taskId, {
+            baseAttemptId: body.baseAttemptId ?? body.attemptId,
             reference,
             feedback: reference ? '已補上核對原件，請重新查看核對結果。' : body.feedback,
-            target: reference ? 'omi' : body.target || null,
+            expectedBindingId: body.expectedBindingId,
+            target: reference ? state.primaryWorkerId : body.target || null,
             t3Allowed: body.t3Allowed !== false,
             actorMemberId: OWNER_MEMBER_ID,
             allowedWorkerIds,
@@ -851,9 +882,9 @@ export function createOrchestratorHandler({
         }
         if (action === 'stop-confirm') {
           const result = ledger.confirmStop(taskId, body.attemptId, {
-            confirmed: body.confirmed !== false,
-            uncertainExternalAction: Boolean(body.uncertainExternalAction),
-            progressShareable: body.progressShareable !== false,
+            confirmed: body.confirmed,
+            uncertainExternalAction: body.uncertainExternalAction,
+            progressShareable: body.progressShareable,
             note: body.note || null,
           });
           sendJson(res, 200, { ok: true, ...result });
@@ -863,6 +894,7 @@ export function createOrchestratorHandler({
           const state = ledger.load();
           const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
           const handed = ledger.handoffTask(taskId, body.to, {
+            expectedBindingId: body.expectedBindingId, baseAttemptId: body.baseAttemptId,
             reason: body.reason,
             t3Allowed: body.t3Allowed !== false,
             actorMemberId: OWNER_MEMBER_ID,
@@ -883,7 +915,7 @@ export function createOrchestratorHandler({
       const workerQuotaMatch = /^\/workers\/([a-z0-9_-]+)\/quota$/.exec(sub);
       if (req.method === 'POST' && workerQuotaMatch) {
         const body = await readJsonBody(req);
-        if (workerQuotaMatch[1] === 'omi' && body.lendable === true && nativeStore.getActiveBindingForWorker('omi')?.teamEnabled) {
+        if (workerQuotaMatch[1] === nativeStore.primaryWorker() && body.lendable === true && nativeStore.getActiveBindingForWorker(nativeStore.primaryWorker())?.teamEnabled) {
           throw new PolicyError('primary-coordinator', '請先停用 Omi 的智慧分工，避免與朋友共用帶隊權限');
         }
         const worker = ledger.setWorkerQuota(workerQuotaMatch[1], body.status, {

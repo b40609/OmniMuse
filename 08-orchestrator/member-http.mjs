@@ -231,6 +231,7 @@ export function createMemberHandler({
             grantCapabilities: grant?.capabilities || null,
             grantExpiresAt: grant?.expiresAt || null,
             nativeBindingStatus: activeBinding?.status || null,
+            bindingGeneration: binding?.generation ?? null,
             nativeBindingId: activeBinding?.bindingId || null,
             backgroundReplyVerified: Boolean(activeBinding?.backgroundReplyVerified),
           };
@@ -283,7 +284,7 @@ export function createMemberHandler({
             ...taskInbox,
             pendingGrantApprovals,
             pendingInspections,
-            totalItems: taskInbox.questions.length + pendingGrantApprovals.length + pendingInspections.length,
+            totalItems: taskInbox.questions.length + taskInbox.blockers.length + pendingGrantApprovals.length + pendingInspections.length,
           },
           tasks,
           notes,
@@ -311,7 +312,9 @@ export function createMemberHandler({
           return canAutoAssign(binding, ledgerState.workers[id]?.ownerMemberId, ledgerState);
         });
         const memberSources = memberStore.getMemberMemorySources(memberId);
-        const contextSlice = sliceMemory({
+        const borrowing = body.requestedTarget && body.requestedTarget !== 'auto' &&
+          ledgerState.workers[body.requestedTarget]?.ownerMemberId !== memberId;
+        const contextSlice = borrowing || body.includeMemory === false ? null : sliceMemory({
           project: '*',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
@@ -326,6 +329,10 @@ export function createMemberHandler({
             kind: body.kind === 'personal' ? 'background' : (body.kind || 'background'),
             requestedTarget: body.requestedTarget || 'auto',
             priority: body.priority || 'medium',
+            allowSharing: body.allowSharing,
+            requiresFile: body.requiresFile,
+            expectedGeneration: body.expectedGeneration,
+            includeMemory: body.includeMemory,
             idempotencyKey: body.idempotencyKey || null,
             t3Allowed: false,
             requiresPersonalContext: false,
@@ -373,6 +380,7 @@ export function createMemberHandler({
           const ledgerState = ledger.load();
           const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(memberId, ledgerState.workers);
           const revised = ledger.requestRevision(taskId, {
+            baseAttemptId: body.baseAttemptId ?? body.attemptId,
             feedback: body.feedback,
             target: body.target || null,
             t3Allowed: false,

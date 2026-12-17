@@ -113,6 +113,10 @@ async function teamFixture(t) {
   const publicOrigin = 'https://' + publicHost;
   const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0 });
   t.after(async () => { await srv.close(); rmSync(dir, { recursive: true, force: true }); });
+  return fixtureClients(srv, publicHost, publicOrigin);
+}
+
+function fixtureClients(srv, publicHost, publicOrigin) {
   const owner = (path, body) => reqJson(srv.privatePort, body ? 'POST' : 'GET', '/operator/api/' + path, { body });
   let seq = 0;
   async function pair(body) {
@@ -568,6 +572,14 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   const reference = value => owner('tasks/' + taskId + '/reference', { attemptId, reference: '私人文件，基本版每月 ' + value + ' 元' });
   assert.equal((await reference(550)).status, 200);
   assert.equal((await omi.poll()).team.jobs[0].comparison.status, 'contradicted');
+  const ambiguous = await owner('tasks/' + taskId + '/reference', {
+    attemptId, reference: '基本版每月 550 元；進階版每月 520 元',
+  });
+  assert.equal(ambiguous.status, 200);
+  const rejected = (await omi.poll()).team.jobs[0].comparison;
+  assert.equal(rejected.status, 'contradicted');
+  assert.ok(rejected.gap);
+  assert.equal((await omi.cmd('task.complete', { ...root, summary: '月費 520 元' })).json.error, 'cross-check-failed');
   assert.equal((await reference(520)).status, 200);
   assert.ok(!JSON.stringify(await omi.poll()).includes('私人文件'));
   assert.equal((await omi.poll()).team.jobs[0].comparison.status, 'match');
@@ -653,6 +665,10 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   assert.equal((await omi.poll()).team.jobs.find(j => j.taskId === projectIds.taskId).comparison.status, 'unknown');
   assert.equal((await omi.cmd('task.complete', { ...projectIds, summary: '已完成' })).json.error, 'cross-check-failed');
   assert.equal((await omi.cmd('task.complete', { ...projectIds, disposition: 'blocked', summary: '兩份資料都找不到月費。' })).json.status, 'blocked');
+  assert.equal((await owner('tasks/' + projectIds.taskId + '/reference', { ...projectIds, reference: '基本版 520 元' })).status, 409);
+  assert.equal((await owner('tasks/' + projectIds.taskId + '/stop-confirm', {
+    ...projectIds, confirmed: true, uncertainExternalAction: false, progressShareable: true,
+  })).status, 200);
   const resubmit = await owner('tasks/' + projectIds.taskId + '/reference', { ...projectIds, reference: '基本版 520 元' });
   assert.equal(resubmit.status, 200);
   assert.equal(resubmit.json.attempt.status, 'queued');
@@ -892,6 +908,8 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     assert.equal(lendOmi.status, 403);
     assert.equal(lendOmi.json.error, 'worker-not-lendable');
 
+    const { pair } = fixtureClients(srv, publicHost, publicOrigin);
+    const lender = await pair({ workerId: 'muse-trial' });
     // Owner proposes lending non-primary muse-trial to Alice (dailyTaskCap: 2)
     const propose = await reqJson(srv.privatePort, 'POST', '/operator/api/grants/propose', {
       body: { workerId: 'muse-trial', borrowerMemberId: aliceId, dailyTaskCap: 2, note: '借你跑背景查詢' },
@@ -917,7 +935,7 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     assert.equal(approve.status, 200);
     assert.equal(approve.json.grant.status, 'active');
 
-    // Alice submits task to lent muse-trial -> receives ONLY Alice's note, ZERO owner memory
+    // Alice submits task to lent muse-trial -> neither member shares private notes
     const submit1 = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
       host: publicHost,
       headers: { origin: publicOrigin, cookie: aliceCookie },
@@ -926,8 +944,19 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     assert.equal(submit1.status, 201);
     const aliceTaskId = submit1.json.task.taskId;
     const sliceText = JSON.stringify(submit1.json.task.contextSlice || {});
-    assert.match(sliceText, /ALICE_PRIVATE_KYOTO_NOTE/);
+    assert.doesNotMatch(sliceText, /ALICE_PRIVATE_KYOTO_NOTE/);
     assert.doesNotMatch(sliceText, /OWNER_PRIVATE_TOKEN_999/);
+
+    const [entry] = (await lender.poll()).queuedTasks;
+    assert.equal(entry.taskId, aliceTaskId);
+    const claim = () => lender.cmd('task.claim', {
+      taskId: aliceTaskId, attemptId: entry.attemptId,
+    }, 'borrow-claim');
+    const received = (await claim()).json.promptBody;
+    assert.equal(received, entry.promptBody);
+    assert.match(received, /整理京都旅遊/);
+    assert.doesNotMatch(received, /ALICE_PRIVATE_KYOTO_NOTE|OWNER_PRIVATE_TOKEN_999/);
+    assert.ok(!received.includes(dir));
 
     // Simulate worker asking a question on Alice's task -> goes to Alice's inbox, NOT owner's inbox
     srv.handler.ledger.askQuestion(aliceTaskId, submit1.json.attempt.attemptId, {
@@ -1036,6 +1065,9 @@ test('P2 mutual lending grant, privacy-by-default redaction, consented & emergen
     assert.equal(revokeGrantOk.json.haltedTasks.length, 1);
     const haltedTask = srv.handler.ledger.getTask(aliceTaskId);
     assert.equal(haltedTask.attempts[0].stopState, 'stop_requested');
+    const replay = await claim();
+    assert.equal(replay.status, 409);
+    assert.ok(!replay.json.promptBody);
 
     const afterRevokeSubmit = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
       host: publicHost,
@@ -1358,4 +1390,120 @@ test('proxy.mjs exposes public /app and /api/member/v1/* while keeping /operator
     await proxies.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('R1 R2 原生接單與排程鎖定連線，只有同身分能看舊協作，改主助理不沿用歷史', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const { nativeStore, ledger } = srv.handler;
+  const connect = async (worker, who) => {
+    nativeStore.confirmIdentity(worker.bindingId, 'fixture', who);
+    assert.equal((await owner('native/team', { bindingId: worker.bindingId, enabled: true })).status, 200);
+    assert.equal((await worker.cmd('team.connect')).status, 200);
+    return (await worker.poll()).team;
+  };
+  const first = await pair({ workerId: 'omi' });
+  await connect(first, 'A');
+  const helper = await pair({ workerLabel: '新主持' });
+  const root = await first.cmd('team.start', { goal: '整理會議紀錄', steps: [] });
+  const ids = { taskId: root.json.taskId, attemptId: root.json.attemptId };
+  assert.equal((await first.cmd('task.complete', { ...ids, summary: 'HISTORY_A' })).json.status, 'done');
+  const body = { title: '測試', prompt: 'OLD_PENDING', requestedTarget: 'omi', expectedBindingId: first.bindingId };
+  const old = (await owner('tasks', body)).json;
+  const routine = (await owner('routines', { ...body, name: '早報', schedule: { type: 'daily', time: '08:30' } })).json.routine;
+  const same = await pair({ workerId: 'omi', workerLabel: '新名稱' });
+  assert.match(JSON.stringify((await connect(same, 'A')).recent), /HISTORY_A/);
+  assert.equal(ledger.load().workers.omi.personalContextAllowed, true);
+  const other = await pair({ workerId: 'omi', workerLabel: '新名稱' });
+  assert.deepEqual((await connect(other, 'B')).recent, []);
+  assert.equal(ledger.load().workers.omi.personalContextAllowed, false);
+  assert.doesNotMatch(JSON.stringify(await other.poll()), /OLD_PENDING|HISTORY_A/);
+  assert.equal((await other.cmd('task.claim', { taskId: old.task.taskId, attemptId: old.attempt.attemptId })).status, 403);
+  assert.equal((await owner('tasks', body)).status, 409);
+  await owner('routines/' + routine.routineId + '/run', {});
+  assert.equal(ledger.listTasks().length, 2);
+  assert.equal((await owner('native/primary', { workerId: helper.workerId, bindingId: helper.bindingId })).status, 200);
+  assert.deepEqual((await connect(helper, 'A')).recent, []);
+  assert.equal((await other.cmd('team.connect')).status, 403);
+  const noShare = await helper.cmd('team.start', { goal: '整理會議', allowSharing: false,
+    steps: [{ prompt: '摘要', criterion: '三項' }] });
+  assert.equal(noShare.json.error, 'sharing-forbidden');
+  assert.equal(ledger.listTasks().length, 2);
+});
+
+test('R3 R5 R6 原生實收、斷線重送、跨頁回答、修訂與排程資料邊界', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const { ledger } = srv.handler;
+  const worker = await pair({ workerId: 'omi' });
+  const helper = await pair({ workerId: 'muse-trial' });
+  const sources = ['甲', '乙', '私人'].map(project => {
+    const path = join(ledger.dataDir, project + '.md');
+    writeFileSync(path, project + '_MARK');
+    return { id: project, project: project === '私人' ? '*' : project, personalOnly: project === '私人', path, tags: [] };
+  });
+  writeFileSync(ledger.memoryConfigPath, JSON.stringify({ sources }));
+  const body = { requestedTarget: 'omi', title: '合成報告', prompt: '整理報告', kind: 'background', projectPath: ledger.dataDir };
+  const clean = text => {
+    assert.doesNotMatch(text, /乙_MARK|私人_MARK/);
+    assert.ok(!text.includes(ledger.dataDir));
+  };
+  const receive = async (who, pattern) => {
+    const [entry] = (await who.poll()).queuedTasks;
+    const ids = { taskId: entry.taskId, attemptId: entry.attemptId };
+    const claim = await who.cmd('task.claim', ids, 'claim-' + entry.attemptId);
+    assert.equal(claim.json.promptBody, entry.promptBody);
+    clean(entry.promptBody);
+    if (pattern) assert.match(entry.promptBody, pattern);
+    else assert.doesNotMatch(entry.promptBody, /甲_MARK/);
+    return ids;
+  };
+  const send = () => owner('tasks', { ...body, idempotencyKey: 'same' });
+  const first = (await send()).json;
+  assert.equal((await send()).json.task.taskId, first.task.taskId);
+  assert.equal(ledger.listTasks().length, 1);
+  const ids = await receive(worker);
+  const taskPath = 'tasks/' + ids.taskId;
+  const ask = question => worker.cmd('task.ask', { ...ids, requestId: 'same', question });
+  await ask('第一題');
+  const answer = (requestId, answer) => owner(taskPath + '/answer', { requestId, answer });
+  assert.equal((await answer('same', '手機決定')).status, 200);
+  const second = (await ask('第二題')).json.question;
+  assert.notEqual(second.requestId, 'same');
+  assert.ok((await answer('same', '舊桌機')).status >= 400);
+  assert.equal(ledger.getTask(ids.taskId).pendingQuestion.question, '第二題');
+  await answer(second.requestId, '第二決定');
+  assert.doesNotMatch(JSON.stringify(await worker.poll()), /舊桌機/);
+  await worker.cmd('task.complete', { ...ids, summary: '字'.repeat(2050) + '必要限制' });
+  let current = ids;
+  for (const feedback of ['改一', '改二']) {
+    assert.equal((await owner(taskPath + '/revise', { feedback, baseAttemptId: current.attemptId })).status, 200);
+    current = await receive(worker, /必要限制/);
+    await worker.cmd('task.complete', { ...current, summary: '新版' });
+  }
+  assert.equal((await owner(taskPath + '/revise', { feedback: '過期', baseAttemptId: ids.attemptId })).status, 409);
+  await owner('tasks', { ...body, project: '甲' });
+  const from = await receive(worker, /甲_MARK/);
+  const path = 'tasks/' + from.taskId;
+  await owner(path + '/stop-confirm', { ...from, confirmed: true, uncertainExternalAction: false, progressShareable: true });
+  assert.equal((await owner(path + '/handoff', { to: 'muse-trial' })).status, 200);
+  await receive(helper);
+  assert.equal((await worker.cmd('task.claim', from, 'claim-' + from.attemptId)).status, 409);
+  const routine = (await owner('routines', { ...body, project: '甲', name: '早報', schedule: { type: 'daily', time: '08:30' } })).json.routine;
+  await owner('routines/' + routine.routineId + '/run', {});
+  const report = await receive(worker);
+  await worker.cmd('task.complete', { ...report, summary: '已交付早報' });
+  await owner('tasks', { ...body, prompt: '請提供 PDF 檔案' });
+  const file = await receive(worker);
+  const missing = await worker.cmd('task.complete', { ...file, summary: '已提供 PDF', verifiedArtifactId: 'self-reported' });
+  assert.equal(missing.json.status, 'blocked');
+  assert.equal(missing.json.disposition, 'blocked');
+  const blocker = ledger.getAttentionInbox().blockers.find(b => b.taskId === file.taskId);
+  assert.match(blocker.reason, /缺少已驗證/);
+  assert.ok(blocker.nextStep);
+  const blockedPath = 'tasks/' + file.taskId;
+  await owner(blockedPath + '/stop-confirm', { ...file, confirmed: true,
+    uncertainExternalAction: true, progressShareable: false });
+  assert.equal((await owner(blockedPath + '/handoff', { to: 'muse-trial' })).status, 409);
+  assert.equal((await owner(blockedPath + '/revise', { feedback: '重做', baseAttemptId: file.attemptId })).status, 409);
+  assert.equal(ledger.getTask(file.taskId).attempts.length, 1);
+  assert.doesNotMatch(JSON.stringify(await helper.poll()), /PDF/);
 });

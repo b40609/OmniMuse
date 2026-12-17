@@ -50,24 +50,62 @@ export function ownerReference(text) {
 
 // Trust only material outside the pair. A web goal comes from the owner. A chat goal
 // is composed by Omi and therefore cannot serve as an independent source.
-export function comparePair(pair, team, goal) {
+// Match the value in its own clause. A number elsewhere on the page
+// cannot establish a plan, currency or billing period.
+function scopeTerms(text) {
+  const normalized = clean(text).toLowerCase().replace(/方案\s+([a-z甲乙丙丁])/gu, '方案$1').replace(/月費|月繳/g, '每月').replace(/年費|年繳/g, '每年')
+    .replace(/新?台幣|新臺幣|twd|nt\$/g, '台幣').replace(/usd|美金/g, '美元');
+  return [
+    normalized.match(/基本版|標準版|進階版|專業版|企業版|免費版|入門版|高階版|方案[a-z甲乙丙丁]|[甲乙丙丁]方案|[a-z]+版/gu),
+    normalized.match(/台幣|美元|人民幣|歐元|日圓|港幣|cny|jpy|eur/gu),
+    normalized.match(/每月|每年|每季|每日|每週|一次性/gu),
+    normalized.match(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d+\s*(?:天|個月|年期)/gu),
+  ].map(group => [...new Set(group || [])]);
+}
+
+function contextualSupport(reference, check, value, evidence) {
+  const requested = scopeTerms(check);
+  const clauses = reference.split(/[；;。\n，、|]|,(?!\d{3})/u).filter(c => /\d/.test(c) || supports(c, value));
+  const matches = clauses.filter(c => supports(c, value) && scopeTerms(c).every((terms, i) =>
+    terms.length <= 1 && (!requested[i].length || (requested[i].length === 1 && terms.includes(requested[i][0])))));
+  if (matches.length !== 1) return false;
+  const actual = scopeTerms(matches[0]);
+  if (clauses.length > 1 && !requested.some(group => group.length)) return false;
+  return evidence.every(e => scopeTerms(e.quote).every((terms, i) => terms.every(term => (!actual[i].length && !requested[i].length) || actual[i].includes(term))));
+}
+
+export function comparePair(pair, team, goal, others = []) {
   const attempts = pair.map(t => t?.attempts.find(a => a.attemptId === t.currentAttemptId));
   const values = pair.map((t, i) => t?.status === 'done' ? checkValue(attempts[i]?.summary) : null);
   const distinctWorkers = !!attempts[0]?.worker && !!attempts[1]?.worker && attempts[0].worker !== attempts[1].worker;
   const evidence = attempts.map(a => parseEvidence(a?.summary || ''));
-  const result = { question: team.check, values, distinctWorkers, evidence };
+  const dissent = others.filter(Boolean).flatMap(task => {
+    const attempt = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    const summary = attempt?.summary || '';
+    const value = checkValue(summary);
+    return (value && normalize(value) !== normalize(values[0] || '')) || /有異議|不同意|不一致|有誤|相矛盾|待釐清/u.test(summary)
+      ? [{ worker: attempt.worker, summary }] : [];
+  });
+  const result = { question: team.check, values, distinctWorkers, evidence, dissent };
+  if (dissent.length) return { ...result, status: 'conflict', gap: '其他助理提出異議，需釐清差異' };
   if (values.length !== 2 || values.includes(null)) return { ...result, status: 'pending' };
   if (!distinctWorkers) return { ...result, status: 'same-worker' };
   if (values.some(missing)) return { ...result, status: 'unknown' };
   if (normalize(values[0]) !== normalize(values[1])) return { ...result, status: 'conflict' };
   if (!evidence.every(Boolean)) return { ...result, status: 'incomplete' };
-  if (team.reference && !supports(team.reference, values[0])) return { ...result, status: 'contradicted' };
+  if (team.reference && !contextualSupport(team.reference, team.check, values[0], evidence))
+    return { ...result, status: 'contradicted', gap: '原件未能唯一支持指定條件與核對值' };
   if (attempts.some(a => a.sourceCheck === 'mismatch')) return { ...result, status: 'contradicted' };
+  const confirmed = attempts.findIndex(a => a.sourceCheck === 'confirmed');
+  const quotedGoal = team.origin !== 'chat' && evidence.some(e => e.source === '任務原文' && clean(goal).includes(e.quote));
   const basis = team.reference ? 'reference'
-    : attempts.some(a => a.sourceCheck === 'confirmed') ? 'page'
-    : team.origin !== 'chat' && evidence.some(e => e.source === '任務原文' && clean(goal).includes(e.quote)) ? 'goal'
-    : null;
-  return { ...result, basis, status: basis ? 'match' : 'unverified' };
+    : confirmed >= 0 ? 'page' : quotedGoal ? 'goal' : null;
+  const source = basis === 'page' ? evidence[confirmed].quote : basis === 'goal' ? goal : null;
+  if (source && !contextualSupport(source, team.check, values[0], evidence)) {
+    return { ...result, status: 'contradicted', gap: '引文未能唯一支持指定條件與核對值' };
+  }
+  return { ...result, basis, status: basis ? 'match' : 'unverified',
+    ...(basis ? { reason: '兩位助理的核對值一致，符合' + ({ reference: '補充原文', page: '核准網頁', goal: '交辦原文' })[basis] } : { gap: '缺少可核對的原件' }) };
 }
 
 // A model may select an exact, operator-approved public document. It cannot choose
@@ -121,7 +159,10 @@ export async function verifyDocument(evidence, approved = process.env.OMNIMUSE_R
     const url = new URL(evidence.source);
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash ||
         isIP(url.hostname) || !url.hostname.includes('.') || url.href !== evidence.source) return 'unavailable';
-    return clean(await read(url)).includes(evidence.quote) ? 'confirmed' : 'mismatch';
+    const document = await read(url);
+    if (!clean(document).includes(evidence.quote)) return 'mismatch';
+    if (evidence.check && !contextualSupport(document, evidence.check, evidence.value, [evidence])) return 'mismatch';
+    return 'confirmed';
   } catch {
     return 'unavailable';
   }

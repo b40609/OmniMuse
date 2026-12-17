@@ -207,8 +207,8 @@ export function countGrantTasksToday(tasks = [], grantId, nowMs = Date.now()) {
   const dayPrefix = new Date(nowMs).toISOString().slice(0, 10);
   let count = 0;
   for (const task of tasks) {
-    if (task.grantId !== grantId) continue;
     for (const attempt of task.attempts || []) {
+      if ((Object.hasOwn(attempt, 'grantId') ? attempt.grantId : task.grantId) !== grantId) continue;
       if (typeof attempt.createdAt === 'string' && attempt.createdAt.startsWith(dayPrefix)) {
         count++;
       }
@@ -279,6 +279,11 @@ export function countActiveAttempts(tasks = [], workerId) {
   return count;
 }
 
+export function sharingAllowed(input) {
+  return input.allowSharing !== false && !/不要分享|不分享|不得分享|禁止分享|只給你|不要轉交|不可轉交|不可分享|不准分享|不要分派/u.test(
+    [input.title, input.prompt].join(' '));
+}
+
 export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
   const workers = state.workers || {};
   const tasks = state.tasks || [];
@@ -317,6 +322,9 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
     if (!w) return { worker: null, dailyUsed: 0, eligible: false, reasons: ['unknown-worker'] };
     const dailyUsed = countWorkerTasksToday(tasks, id, nowMs);
     const activeT3 = (id === 't3' || w.channel === 't3') ? countActiveAttempts(tasks, 't3') : 0;
+    if ((w.ownerMemberId || OWNER_MEMBER_ID) !== actorMemberId && !sharingAllowed(input)) {
+      return { worker: w, eligible: false, reasons: ['sharing-forbidden'] };
+    }
     const grant = grantsByWorker[id] || null;
     const grantDailyUsed = grant ? countGrantTasksToday(tasks, grant.grantId, nowMs) : 0;
     return {
@@ -358,15 +366,8 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
       };
     }
 
-    const candidates = (allowedWorkerIds || []).filter(id => id !== 't3' && Boolean(lookupWorker(id)));
-    // Prefer member's own workers first, then lent workers
-    candidates.sort((a, b) => {
-      const wa = lookupWorker(a);
-      const wb = lookupWorker(b);
-      const ownA = (wa?.ownerMemberId || OWNER_MEMBER_ID) === actorMemberId ? 0 : 1;
-      const ownB = (wb?.ownerMemberId || OWNER_MEMBER_ID) === actorMemberId ? 0 : 1;
-      return ownA - ownB;
-    });
+    const candidates = (allowedWorkerIds || []).filter(id =>
+      id !== 't3' && lookupWorker(id)?.ownerMemberId === actorMemberId);
 
     let lastBlocked = ['no-accessible-worker'];
     for (const candidate of candidates) {
@@ -417,7 +418,7 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
     preferred = 't3';
     routeReason = 'code-to-single-t3-gate';
   } else if (kind === 'personal') {
-    preferred = 'omi';
+    preferred = state.primaryWorkerId || 'omi';
     routeReason = 'personal-to-primary-omi';
   } else {
     preferred = 'muse-trial';
@@ -445,9 +446,9 @@ export function decideRoute(input = {}, state = {}, nowMs = Date.now()) {
   // Safe fallback rules: only when caller did not forbid fallback and not explicitly pinned
   const allowFallback = input.allowFallback !== false && !requestedTarget;
   const fallbackOrder = kind === 'background'
-    ? ['omi']
+    ? [state.primaryWorkerId || 'omi']
     : kind === 'code'
-      ? ['omi']
+      ? [state.primaryWorkerId || 'omi']
       : []; // personal tasks never silently downgrade to secondary or T3
 
   if (allowFallback) {
@@ -508,6 +509,7 @@ export function evaluateHandoff({
 } = {}) {
   const reasons = [];
   if (!task) return { allowed: false, reasons: ['task-not-found'] };
+  if (!sharingAllowed(task) && currentAttempt?.worker !== targetWorker?.id) reasons.push('sharing-forbidden');
   if (task.status === 'done' || task.status === 'cancelled') {
     reasons.push(`task-already-${task.status}`);
   }
@@ -521,9 +523,7 @@ export function evaluateHandoff({
       reasons.push('current-attempt-already-done');
     } else if (currentAttempt.status === 'queued') {
       // Safe: confirmed not yet started on worker
-      if (currentAttempt.stopState === 'stop_unknown') {
-        reasons.push('stop-state-unknown');
-      }
+      if (currentAttempt.stopState !== 'none') reasons.push('stop-state-unknown');
     } else {
       // Dispatched, in_progress, failed, timed_out, or stopped must prove safe stop
       if (currentAttempt.stopState === 'none') {

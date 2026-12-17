@@ -1,10 +1,11 @@
-import { OWNER_MEMBER_ID } from '../policy.mjs';
+import { OWNER_MEMBER_ID, sharingAllowed } from '../policy.mjs';
 import { skillFor } from './guidance.mjs';
 import { requirementsFor } from './requirements.mjs';
 
 // Advice for Omi only. Never create tasks, weaken a requested check or transmit the goal.
 export function planningAdvice(task, available) {
   const goal = task.prompt;
+  if (!sharingAllowed(task)) return { action: 'solo', reason: '此任務不可轉交。' };
   if (task.team?.mode === 'project') {
     return { action: available >= 2 ? 'verify' : 'wait', reason: '需兩位自有助手各自核對同一項事實，缺人時請先告知。' };
   }
@@ -28,9 +29,9 @@ const privateDone = task => task.ownerMemberId === OWNER_MEMBER_ID && task.execu
 
 // Count only reviewed work from this Omi and assistant connection. A revision is
 // a signal of effort, not a correctness label. Never return historical content.
-function history(tasks, bindingId, skillId) {
+function history(tasks, bindingId, skillId, primaryWorkerId) {
   const roots = new Map(tasks.filter(t => privateDone(t) && t.team?.bindingId === bindingId &&
-    current(t)?.worker === 'omi').map(t => [t.taskId, t]));
+    current(t)?.worker === primaryWorkerId).map(t => [t.taskId, t]));
   const stats = new Map();
   for (let i = tasks.length - 1; i >= 0; i--) {
     const child = tasks[i];
@@ -48,11 +49,11 @@ function history(tasks, bindingId, skillId) {
   return stats;
 }
 
-export function selectAssistant({ candidates, tasks, bindingId, skill, requested, assigned, reserved }) {
+export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId = 'omi', skill, requested, assigned, reserved }) {
   if (requested) return { target: candidates.find(w => w.id === requested), reason: '依分工計畫指定' };
   const pool = candidates.filter(w => w.id !== reserved);
   const unused = pool.filter(w => !assigned.has(w.id));
-  const stats = skill ? history(tasks, bindingId, skill.id) : new Map();
+  const stats = skill ? history(tasks, bindingId, skill.id, primaryWorkerId) : new Map();
   const ranked = (unused.length ? unused : pool).map(w => {
     const match = skill && (w.specialty?.includes(skill.title) || skillFor(w.specialty || '')?.id === skill.id);
     const { first, total } = stats.get(w.bindingId) || { first: 0, total: 0 };

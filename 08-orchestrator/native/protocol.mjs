@@ -64,13 +64,21 @@ async function readBody(req, limit) {
 }
 
 // Signal, poll, claim and wake recovery must agree on the same eligible head.
+function sameRecipient(attempt, binding) {
+  if (!attempt || attempt.worker !== binding.workerId) return false;
+  const pin = Object.hasOwn(attempt, 'bindingId') ? attempt : attempt.externalRef;
+  // Legacy unclaimed work must never flow to a replacement pairing.
+  if (!pin) return binding.generation === 1;
+  return pin.bindingId === binding.bindingId && pin.generation === binding.generation;
+}
+
 function queueHead(state, binding, memberStore, nowMs) {
   if (state.paused?.active || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
   let head = null;
   for (const task of state.tasks) {
     if (['done', 'cancelled'].includes(task.status)) continue;
     const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
-    if (cur?.worker !== binding.workerId) continue;
+    if (!sameRecipient(cur, binding)) continue;
     if (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown') return null;
     if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.status === 'in_progress') return null;
@@ -125,7 +133,7 @@ function computeSignalReference({ binding, state, memberStore = null, nowMs = Da
     }
     if (task.status === 'done' || task.status === 'cancelled') continue;
     const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
-    if (!cur || cur.worker !== binding.workerId) continue;
+    if (!sameRecipient(cur, binding)) continue;
     if (task.team && cur.stopState !== 'stop_requested' &&
         (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.stopState === 'stop_requested') {
@@ -247,7 +255,7 @@ export function createNativeMuseProtocol({
       // Collect terminal delegated child results initiated by this worker for active parent tasks
       if (task.initiatedByWorkerId === binding.workerId && ['done', 'blocked', 'failed', 'cancelled'].includes(task.status)) {
         const parent = task.parentTaskId ? ledgerState.tasks.find(p => p.taskId === task.parentTaskId) : null;
-        if (parent && !['done', 'cancelled'].includes(parent.status) &&
+        if (parent && sameRecipient(parent.attempts.find(a => a.attemptId === parent.currentAttemptId), binding) && !['done', 'cancelled'].includes(parent.status) &&
             (!parent.team || (coordinator(binding) && binding.teamConnected && parent.team.bindingId === binding.bindingId))) {
           const childCur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
           delegatedResults.push({
@@ -264,7 +272,7 @@ export function createNativeMuseProtocol({
       }
       if (task.status === 'done' || task.status === 'cancelled') continue;
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
-      if (!cur || cur.worker !== binding.workerId) continue;
+      if (!sameRecipient(cur, binding)) continue;
 
       if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId) && cur.stopState !== 'stop_requested') continue;
       if (cur.stopState === 'stop_requested') {
@@ -353,6 +361,18 @@ export function createNativeMuseProtocol({
       if (existingReceipt.requestHash !== requestHash) {
         return { status: 409, payload: { ok: false, error: 'idempotency-key-payload-mismatch', commandKey } };
       }
+      // A claim receipt contains the original private prompt. Do not replay
+      // it after the task has moved, stopped or lost its grant.
+      if (command === 'task.claim' && existingReceipt.response.promptBody) {
+        const task = ledger.getTask(body.taskId);
+        const attempt = task?.attempts.find(a => a.attemptId === body.attemptId);
+        if (task?.currentAttemptId !== body.attemptId || !sameRecipient(attempt, binding) ||
+            attempt.stopState !== 'none' || !['in_progress', 'waiting_input'].includes(attempt.status) ||
+            (task.grantId && memberStore?.findActiveGrant(task.ownerMemberId, attempt.worker, nowMs)?.grantId !== task.grantId) ||
+            (task.team && (!coordinator(binding) || !binding.teamConnected))) {
+          return { status: 409, payload: { ok: false, error: 'claim-no-longer-active' } };
+        }
+      }
       return { status: existingReceipt.status, payload: { ...existingReceipt.response, replayed: true } };
     }
 
@@ -440,7 +460,7 @@ export function createNativeMuseProtocol({
     const task = ledger.getTask(taskId);
     if (!task) return { status: 404, payload: { ok: false, error: 'task-not-found' } };
     const attempt = task.attempts.find(a => a.attemptId === attemptId);
-    if (!attempt || attempt.worker !== auth.workerId) {
+    if (!sameRecipient(attempt, binding) || attempt.worker !== auth.workerId) {
       return { status: 403, payload: { ok: false, error: 'attempt-out-of-scope' } };
     }
     if (task.currentAttemptId !== attemptId && command !== 'worker.quiescent') {
@@ -495,7 +515,7 @@ export function createNativeMuseProtocol({
         question: body.question,
         options: body.options || [],
       }, nowMs);
-      if (task.teamRoot) maybeRingDoorbell('omi', task.teamRoot).catch(() => {});
+      if (task.teamRoot) maybeRingDoorbell(ledger.load().primaryWorkerId, task.teamRoot).catch(() => {});
       return saveAndReturn(200, { ok: true, command, taskId, attemptId, status: 'waiting_input', question: asked.question });
     }
 
@@ -532,7 +552,7 @@ export function createNativeMuseProtocol({
           if (sourceCheck === null && task.teamRoot && task.ownerMemberId === OWNER_MEMBER_ID &&
               binding.ownerMemberId === OWNER_MEMBER_ID && !task.grantId) {
             // Recheck the binding, receipt, attempt and stop state after any network wait.
-            return verifyDocument(citation).then(result => handleCommand(auth, body, now(), result));
+            return verifyDocument({ ...citation, check: task.check, value: checkValue(body.summary) }).then(result => handleCommand(auth, body, now(), result));
           }
         }
         if (task.team) review = reviewTeam(ledger.load(), binding, body);
@@ -554,18 +574,19 @@ export function createNativeMuseProtocol({
         summary: body.summary ? String(body.summary).slice(0, 4000) : null,
         error: disposition === 'blocked' ? String(body.error || 'worker-blocked').slice(0, 400) : null,
       }, nowMs);
-      if (task.teamRoot) maybeRingDoorbell('omi', task.teamRoot).catch(() => {});
+      if (task.teamRoot) maybeRingDoorbell(ledger.load().primaryWorkerId, task.teamRoot).catch(() => {});
       return saveAndReturn(200, {
         ok: true,
         command,
         taskId,
         attemptId,
         status: updated.task.status,
-        disposition,
+        disposition: updated.task.status === 'blocked' ? 'blocked' : disposition,
       });
     }
 
     if (command === 'agent.delegate') {
+      if (task.allowSharing === false) return { status: 403, payload: { error: 'sharing-forbidden' } };
       const targetWorkerId = String(body.targetWorkerId || '').trim();
       const childTitle = String(body.title || '').trim();
       const childPrompt = String(body.prompt || '').trim();
@@ -676,11 +697,11 @@ export function createNativeMuseProtocol({
       if (attempt.stopNonce && stopNonce !== attempt.stopNonce) {
         return { status: 409, payload: { ok: false, error: 'stop-nonce-mismatch' } };
       }
-      const nativeEffectsUnknown = body.nativeEffectsUnknown === true;
+      const nativeEffectsUnknown = body.nativeEffectsUnknown !== false || attempt.uncertainExternalAction === true;
       const confirmed = ledger.confirmStop(taskId, attemptId, {
         confirmed: true,
         uncertainExternalAction: nativeEffectsUnknown,
-        progressShareable: body.progressShareable !== false,
+        progressShareable: body.progressShareable === true && attempt.progressShareable !== false,
         note: 'worker-quiescent-reported',
       }, nowMs);
       store.mutate(s => {
@@ -821,12 +842,12 @@ export function createNativeMuseProtocol({
         // Do not cache private notes in receipts. A replay after rollback must
         // resolve the current version under the current binding.
         if (result.status === 200 && ['team.prepare', 'team.start', 'team.plan', 'task.claim'].includes(result.payload.command) &&
-            auth.workerId === 'omi') {
+            auth.workerId === ledger.load().primaryWorkerId) {
           const state = ledger.load();
           const task = state.tasks.find(t => t.taskId === result.payload.taskId);
-          const binding = store.getActiveBindingForWorker('omi');
+          const binding = store.getActiveBindingForWorker(state.primaryWorkerId);
           if (result.payload.command === 'team.prepare' && binding?.bindingId === auth.bindingId) {
-            result.payload.guidance = prepareGoal(state, body.goal, binding, now());
+            result.payload.guidance = prepareGoal(state, body.goal, binding, now(), body.project);
             if (coordinator(binding) && binding.teamConnected && !state.paused.active) {
               result.payload.requirements = requirementsFor({ prompt: body.goal });
               result.payload.planning = planningAdvice({ prompt: body.goal }, roster(state, store, now()).length);

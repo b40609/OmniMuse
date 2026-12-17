@@ -162,6 +162,20 @@ export class NativeProtocolStore {
     });
   }
 
+  // Called only by a trusted identity verifier. Pairing requests, labels and
+  // self-reported client fields never establish continuity.
+  confirmIdentity(bindingId, issuer, subject) {
+    if (![issuer, subject].every(v => typeof v === 'string' && v.trim())) throw new Error('missing-identity');
+    return this.mutate(state => {
+      const b = state.bindings[bindingId];
+      if (b?.status !== 'ready') throw new Error('inactive-binding');
+      const key = sha256Hex(JSON.stringify([b.ownerMemberId, issuer, subject]));
+      if (b.identityKey && b.identityKey !== key) throw new Error('identity-changed');
+      b.identityKey = key;
+      return this.publicBinding(b);
+    });
+  }
+
   publicBinding(b) {
     if (!b) return null;
     const copy = { ...b };
@@ -170,6 +184,7 @@ export class NativeProtocolStore {
     if (!Object.hasOwn(b, 'ownerMemberId') && ['omi', 'muse-trial'].includes(b.workerId)) {
       copy.ownerMemberId = 'owner';
     }
+    copy.isPrimary = copy.workerId === (this.primaryWorker?.() || 'omi');
     delete copy.ticketHash;
     return copy;
   }
@@ -185,6 +200,16 @@ export class NativeProtocolStore {
       .map(b => this.publicBinding(b))
       .filter(b => !ownerMemberId || b.ownerMemberId === ownerMemberId)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }
+
+  // Read raw records here. publicBinding asks the ledger for the current primary.
+  retainsPersonalAccess(workerId) {
+    const bindings = Object.values(this.load().bindings).filter(b => b.workerId === workerId);
+    if (!bindings.length) return true;
+    const first = bindings.find(b => b.generation === 1);
+    const latest = bindings.reduce((a, b) => a.generation > b.generation ? a : b);
+    return latest.status === 'ready' && (latest === first ||
+      (!!first?.identityKey && first.identityKey === latest.identityKey));
   }
 
   getActiveBindingForWorker(workerId) {

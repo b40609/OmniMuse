@@ -2,7 +2,7 @@
 // Preserves strict taskId / attemptId isolation, dynamic multi-member worker registry,
 // privacy-by-default redaction for owner views, and mutual-lending guardrails.
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -20,6 +20,7 @@ import {
   countWorkerTasksToday,
   decideRoute,
   evaluateHandoff,
+  sharingAllowed,
   normalizeWorkerProfile,
 } from './policy.mjs';
 
@@ -35,6 +36,7 @@ function defaultState() {
   for (const id of WORKERS) workers[id] = normalizeWorkerProfile(id);
   return {
     schemaVersion: SCHEMA_VERSION,
+    primaryWorkerId: 'omi',
     paused: { active: false, reason: null, updatedAt: null },
     workers,
     tasks: [],
@@ -148,6 +150,14 @@ export class OrchestratorLedger {
         // Skip malformed worker record safely
       }
     }
+    const primary = raw.primaryWorkerId || 'omi';
+    for (const worker of Object.values(workers)) {
+      worker.primary = worker.id === primary;
+      // Choosing a coordinator does not grant access to personal memory.
+      if (!worker.primary || (worker.personalContextAllowed && this.retainsPersonalAccess?.(worker.id) === false)) {
+        worker.personalContextAllowed = false;
+      }
+    }
     const tasks = Array.isArray(raw.tasks)
       ? raw.tasks.map(t => ({
         ...t,
@@ -156,6 +166,7 @@ export class OrchestratorLedger {
       : [];
     return {
       schemaVersion: SCHEMA_VERSION,
+      primaryWorkerId: raw.primaryWorkerId || 'omi',
       paused: {
         active: Boolean(raw.paused?.active),
         reason: raw.paused?.reason ?? null,
@@ -262,6 +273,7 @@ export class OrchestratorLedger {
   // Strictly scoped by memberId so friend questions never leak into owner's inbox and vice versa.
   getAttentionInbox(preloadedState = null, memberId = OWNER_MEMBER_ID) {
     const state = preloadedState || this.load();
+    const blockers = [];
     const questions = [];
     const stopConfirmations = [];
     const limitGroups = new Map();
@@ -272,6 +284,13 @@ export class OrchestratorLedger {
       if (task.status === 'done' || task.status === 'cancelled') continue;
       const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
       if (!cur) continue;
+      const overdue = task.status === 'queued' && Date.now() - Date.parse(cur.createdAt) >= 300_000;
+      if (task.status === 'blocked' || overdue) {
+        blockers.push({ taskId: task.taskId, title: task.title, worker: cur.worker,
+          reason: overdue ? '超過五分鐘仍未接單' : cur.uncertainExternalAction ? '外部操作結果未知' :
+            cur.progressShareable === false ? '目前進度不可分享' : cur.error || '工作已停止或受阻',
+          nextStep: overdue ? '檢查指定助理連線，確認是否仍可接單' : '檢查交付內容與外部結果，確認停止後再決定下一步' });
+      }
       if (task.status === 'waiting_input' && task.pendingQuestion) {
         questions.push({
           kind: 'question',
@@ -334,7 +353,8 @@ export class OrchestratorLedger {
     }));
 
     return {
-      totalItems: questions.length + stopConfirmations.length + providerLimits.length,
+      blockers,
+      totalItems: blockers.length + questions.length + stopConfirmations.length + providerLimits.length,
       questions,
       stopConfirmations,
       providerLimits,
@@ -419,6 +439,19 @@ export class OrchestratorLedger {
     return result;
   }
 
+  recipient(worker, input = {}, previous = null) {
+    if (!this.bindingForWorker || worker === 't3') return {};
+    const active = this.bindingForWorker(worker);
+    const bindingId = active?.bindingId ?? null;
+    const generation = active?.generation ?? null;
+    if ((input.expectedBindingId !== undefined && input.expectedBindingId !== bindingId) ||
+        (input.expectedGeneration !== undefined && input.expectedGeneration !== generation) ||
+        (previous?.worker === worker && (previous.bindingId ?? previous.externalRef?.bindingId ?? null) !== bindingId)) {
+      throw new PolicyError('route-refused', '指定助理的連線已更換，請重新選擇');
+    }
+    return { bindingId, generation };
+  }
+
   submitTask(
     input = {},
     {
@@ -456,11 +489,17 @@ export class OrchestratorLedger {
       }
     }
     const idempotencyKey = input.idempotencyKey ? String(input.idempotencyKey).trim().slice(0, 120) : null;
+    const requestDigest = idempotencyKey && createHash('sha256').update(JSON.stringify([
+      title, prompt, input.requestedTarget, input.kind, priority, input.project, input.projectPath,
+      input.requiresPersonalContext, input.requiresFile, input.includeMemory, input.allowSharing,
+      input.expectedGeneration, input.expectedBindingId, input.teamMode, input.reference, parentTaskId,
+    ])).digest('hex');
     if (idempotencyKey) {
       const existing = state.tasks.find(
         t => t.idempotencyKey === idempotencyKey && (t.ownerMemberId || OWNER_MEMBER_ID) === effectiveOwner,
       );
       if (existing) {
+        if (existing.requestDigest !== requestDigest) throw new PolicyError('revision-refused', '相同送出識別已用於不同內容');
         return { task: existing, attempt: existing.attempts.find(a => a.attemptId === existing.currentAttemptId) || null, deduplicated: true };
       }
     }
@@ -493,6 +532,8 @@ export class OrchestratorLedger {
       attemptId,
       sequence: 1,
       worker: decision.target,
+      ...this.recipient(decision.target, input),
+      grantId: decision.grantId || null,
       channel: decision.channel,
       status: 'queued',
       stopState: 'none',
@@ -517,10 +558,13 @@ export class OrchestratorLedger {
       delegationDepth: Number.isInteger(input.delegationDepth) ? input.delegationDepth : 0,
       initiatedByWorkerId: input.initiatedByWorkerId ? String(input.initiatedByWorkerId).trim().slice(0, 60) : null,
       idempotencyKey,
+      requestDigest,
+      allowSharing: sharingAllowed(input),
+      requiresFile: input.requiresFile === true || /(?:交付|提供|產出|製作|附上|匯出|生成|輸出|給我).{0,20}(?:檔案|附件|PDF|\.docx|\.xlsx|\.pptx)/iu.test(prompt),
       title: title.slice(0, 160),
       prompt,
-      project: input.project ? String(input.project).trim().slice(0, 80) : null,
-      projectPath: isOwner && input.projectPath ? String(input.projectPath).trim().slice(0, 260) : null,
+      project: !isCrossMember && input.project ? String(input.project).trim().slice(0, 80) : null,
+      projectPath: !isCrossMember && isOwner && input.projectPath ? String(input.projectPath).trim().slice(0, 260) : null,
       kind: decision.kind,
       priority,
       sourceTrust,
@@ -530,7 +574,7 @@ export class OrchestratorLedger {
       pendingQuestion: null,
       answeredQuestions: [],
       revisions: [],
-      contextSlice,
+      contextSlice: isCrossMember ? null : contextSlice,
       attempts: [attempt],
       createdAt,
       updatedAt: createdAt,
@@ -548,7 +592,7 @@ export class OrchestratorLedger {
       routeReason: decision.routeReason,
       fallbackFrom: decision.fallbackFrom,
       delegationDepth: task.delegationDepth,
-      sliceCount: contextSlice?.sliceCount ?? 0,
+      sliceCount: task.contextSlice?.sliceCount ?? 0,
     };
     if (batch) batch.events.push(['task-submitted', submittedEvent, nowMs]);
     else this.appendEvent('task-submitted', submittedEvent, nowMs);
@@ -619,6 +663,10 @@ export class OrchestratorLedger {
     if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, 4000) : null;
     if (patch.error !== undefined) attempt.error = patch.error ? String(patch.error).slice(0, 1000) : null;
+    if (attempt.status === 'done' && task.requiresFile && !attempt.verifiedArtifactId) {
+      attempt.status = 'failed';
+      attempt.error = '缺少已驗證的交付檔案';
+    }
     if (typeof patch.uncertainExternalAction === 'boolean') {
       attempt.uncertainExternalAction = patch.uncertainExternalAction;
     }
@@ -738,12 +786,15 @@ export class OrchestratorLedger {
       throw new PolicyError('stale-attempt', 'Cannot ask question from a non-current attempt');
     }
     const attempt = task.attempts.find(a => a.attemptId === attemptId);
-    if (!attempt || attempt.status === 'done' || attempt.status === 'cancelled') {
+    if (!attempt || ['done', 'failed', 'stopped', 'timed_out', 'cancelled'].includes(attempt.status) || attempt.stopState !== 'none') {
       throw new PolicyError('attempt-not-active', 'Attempt is not active');
     }
     const ts = nowIso(nowMs);
+    if (task.pendingQuestion) throw new PolicyError('stale-attempt', '請先回答目前的問題');
+    const used = (task.answeredQuestions || []).some(q => q.requestId === cleanReqId);
     task.pendingQuestion = {
-      requestId: cleanReqId,
+      requestId: used ? randomUUID() : cleanReqId,
+      externalRequestId: cleanReqId,
       attemptId,
       question: cleanQuestion.slice(0, 2000),
       options: cleanOptions,
@@ -758,7 +809,7 @@ export class OrchestratorLedger {
       taskId,
       attemptId,
       ownerMemberId: task.ownerMemberId || OWNER_MEMBER_ID,
-      requestId: cleanReqId,
+      requestId: task.pendingQuestion.requestId,
     }, nowMs);
     return { task, attempt, question: task.pendingQuestion };
   }
@@ -772,7 +823,8 @@ export class OrchestratorLedger {
     if (actorMemberId && (task.ownerMemberId || OWNER_MEMBER_ID) !== actorMemberId) {
       throw new PolicyError('task-forbidden', 'Only the task owner can answer this question');
     }
-    if (!task.pendingQuestion || task.pendingQuestion.requestId !== requestId) {
+    if (task.status !== 'waiting_input' || task.pendingQuestion?.attemptId !== task.currentAttemptId ||
+        task.pendingQuestion.requestId !== requestId || task.attempts.find(a => a.attemptId === task.currentAttemptId)?.stopState !== 'none') {
       throw new PolicyError('question-not-found', `Pending question not found: ${requestId}`);
     }
     const attempt = task.attempts.find(a => a.attemptId === task.currentAttemptId);
@@ -848,9 +900,9 @@ export class OrchestratorLedger {
   }
 
   confirmStop(taskId, attemptId, {
-    confirmed = true,
-    uncertainExternalAction = false,
-    progressShareable = true,
+    confirmed,
+    uncertainExternalAction,
+    progressShareable,
     note = null,
   } = {}, nowMs = Date.now()) {
     const state = this.load();
@@ -859,15 +911,17 @@ export class OrchestratorLedger {
     const attempt = task.attempts.find(a => a.attemptId === attemptId);
     if (!attempt) throw new PolicyError('attempt-not-found', `Attempt not found: ${attemptId}`);
 
+    confirmed = confirmed === true;
     attempt.stopState = confirmed ? 'stop_confirmed' : 'stop_unknown';
-    attempt.uncertainExternalAction = Boolean(uncertainExternalAction);
-    attempt.progressShareable = Boolean(progressShareable);
+    attempt.uncertainExternalAction = typeof uncertainExternalAction === 'boolean' ? uncertainExternalAction : true;
+    attempt.progressShareable = typeof progressShareable === 'boolean' ? progressShareable : false;
     if (confirmed && !['done', 'failed', 'timed_out', 'cancelled'].includes(attempt.status)) {
       attempt.status = 'stopped';
     }
     if (note) attempt.stopNote = String(note).slice(0, 300);
     attempt.updatedAt = nowIso(nowMs);
-    if (task.currentAttemptId === attemptId && confirmed) {
+    if (task.currentAttemptId === attemptId && confirmed && attempt.status !== 'done') {
+      task.pendingQuestion = null;
       task.status = 'blocked';
       task.updatedAt = nowIso(nowMs);
     }
@@ -892,7 +946,7 @@ export class OrchestratorLedger {
       nowMs = Date.now(),
       actorMemberId = null,
       allowedWorkerIds = null,
-      grant = null,
+      grant = null, expectedBindingId, baseAttemptId,
     } = {},
   ) {
     const state = this.load();
@@ -910,6 +964,7 @@ export class OrchestratorLedger {
     const currentAttempt = task.attempts.find(a => a.attemptId === task.currentAttemptId) || null;
     const grantDailyUsed = grant ? countGrantTasksToday(state.tasks, grant.grantId, nowMs) : 0;
 
+    if (baseAttemptId && baseAttemptId !== task.currentAttemptId) throw new PolicyError('handoff-refused', '工作輪次已更新，請重新確認');
     const check = evaluateHandoff({
       task,
       currentAttempt,
@@ -947,6 +1002,8 @@ export class OrchestratorLedger {
       attemptId: nextAttemptId,
       sequence: nextSeq,
       worker: targetWorkerId,
+      ...this.recipient(targetWorkerId, { expectedBindingId }, currentAttempt),
+      grantId: grant?.grantId || null,
       channel: targetWorker.channel,
       status: 'queued',
       stopState: 'none',
@@ -962,6 +1019,13 @@ export class OrchestratorLedger {
       updatedAt: ts,
     };
     task.executorMemberId = targetWorker.ownerMemberId || OWNER_MEMBER_ID;
+    for (const previous of task.attempts) {
+      if (!Object.hasOwn(previous, 'grantId')) previous.grantId = task.grantId || null;
+    }
+    task.pendingQuestion = null;
+    if (currentAttempt.worker !== targetWorkerId) {
+      task.contextSlice = task.projectPath = task.project = null;
+    }
     task.grantId = grant?.grantId || null;
     task.attempts.push(nextAttempt);
     task.currentAttemptId = nextAttemptId;
@@ -983,6 +1047,7 @@ export class OrchestratorLedger {
     taskId,
     {
       feedback,
+      baseAttemptId, expectedBindingId,
       reference = null,
       target = null,
       t3Allowed = true,
@@ -1009,6 +1074,15 @@ export class OrchestratorLedger {
     const currentAttempt = task.attempts.find(a => a.attemptId === task.currentAttemptId) || null;
     if (!currentAttempt) {
       throw new PolicyError('attempt-not-found', `Current attempt not found for task: ${taskId}`);
+    }
+    if ((baseAttemptId || task.revisions?.length) && baseAttemptId !== task.currentAttemptId) {
+      throw new PolicyError('revision-refused', '版本已更新，請比較最新交件後再修訂', {
+        baseAttemptId, expectedBindingId, currentAttemptId: task.currentAttemptId, latestSummary: currentAttempt.summary });
+    }
+    if ((currentAttempt.status !== 'done' && currentAttempt.stopState !== 'stop_confirmed') ||
+        currentAttempt.uncertainExternalAction || currentAttempt.progressShareable === false ||
+        (!sharingAllowed(task) && target && target !== currentAttempt.worker)) {
+      throw new PolicyError('revision-refused', '請先確認停止、外部結果與分享權限');
     }
     const revisableStatuses = ['done', 'failed', 'timed_out', 'stopped'];
     if (!revisableStatuses.includes(currentAttempt.status)) {
@@ -1074,13 +1148,15 @@ export class OrchestratorLedger {
       fromAttemptId: currentAttempt.attemptId,
       toAttemptId: nextAttemptId,
       feedback: cleanFeedback.slice(0, 4000),
-      previousSummary: currentAttempt.summary ? String(currentAttempt.summary).slice(0, 2000) : null,
+      previousSummary: currentAttempt.worker === targetWorkerId ? currentAttempt.summary : null,
       requestedAt: ts,
     };
     const nextAttempt = {
       attemptId: nextAttemptId,
       sequence: nextSeq,
       worker: targetWorkerId,
+      ...this.recipient(targetWorkerId, { expectedBindingId }, currentAttempt),
+      grantId: grant?.grantId || null,
       channel: targetWorker.channel,
       status: 'queued',
       stopState: 'none',
@@ -1097,6 +1173,13 @@ export class OrchestratorLedger {
       updatedAt: ts,
     };
     task.executorMemberId = workerOwner;
+    for (const previous of task.attempts) {
+      if (!Object.hasOwn(previous, 'grantId')) previous.grantId = task.grantId || null;
+    }
+    task.pendingQuestion = null;
+    if (currentAttempt.worker !== targetWorkerId) {
+      task.contextSlice = task.projectPath = task.project = null;
+    }
     task.grantId = grant?.grantId || null;
     task.revisions.push(revisionRecord);
     if (reference && task.team?.mode === 'project') {

@@ -220,6 +220,7 @@ def main():
                 assert page.input_value('#goal') == '保留我正在寫的目標'
                 assert 'Omi 智慧分工' in page.inner_text('#mode-name')
                 page.fill('#goal', '')
+                page.fill('#goal', '試派不可夾帶的原草稿')
                 page.click('#home-add')
                 page.fill('#new-name', '小禾')
                 page.fill('#new-skill', '查價格')
@@ -249,11 +250,13 @@ def main():
                 assert '小禾' in page.inner_text('#mode-name')
                 assert page.is_enabled('#quick-submit')
                 assert '自我介紹' in page.input_value('#goal')
+                assert '原草稿' not in page.input_value('#goal')
                 assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
                 page.unroute("**/operator/api/status", ready_fixture)
                 page.click('#refresh-btn')
                 page.wait_for_selector('#quick-submit:disabled')
                 page.click('#use-team')
+                assert page.input_value('#goal') == '試派不可夾帶的原草稿'
                 page.fill('#goal', '')
                 page.click('.mob-nav [data-tab="workers"]')
                 worker = page.locator('#workers-list article').filter(has_text='小禾')
@@ -278,6 +281,9 @@ def main():
                 page.click('#sample')
                 page.click('#source-option summary')
                 page.fill('#reference', '甲每月 500 元')
+                page.check('#goal-private')
+                assert page.is_disabled('#quick-submit') and page.is_hidden('#copy-goal')
+                page.uncheck('#goal-private')
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 page.click('#quick-submit')
                 page.wait_for_selector('#tasks .step-track')
@@ -525,7 +531,10 @@ def main():
                 fpage.unroute("**/api/member/v1/me", member_ready)
                 fpage.click('#refresh-btn')
                 fpage.wait_for_selector('#dispatch-btn:disabled')
-                fpage.click('#dispatch-target-track .seg-opt span:has-text("自動選擇")')
+                fpage.click('#refresh-btn')
+                fpage.wait_for_load_state('networkidle')
+                assert not fpage.locator('#dispatch-target-track input:checked').count()
+                assert fpage.is_disabled('#dispatch-target-track input[value="auto"]')
                 fpage.click('.mob-nav [data-tab="dispatch"]')
                 assert fpage.is_disabled('#dispatch-btn')
 
@@ -553,6 +562,9 @@ def main():
                 assert m_f_dispatch["minInputFont"] >= 16.0, m_f_dispatch
                 fpage.fill('#dispatch-form input[name="title"]', "小明的私密京都行程")
                 fpage.fill('#dispatch-form textarea[name="prompt"]', "幫我規劃三天行程")
+                fpage.check('#member-private')
+                assert fpage.is_disabled('#dispatch-btn') and fpage.is_visible('#member-private-hint')
+                fpage.uncheck('#member-private')
                 fpage.click('#dispatch-btn')
                 fpage.wait_for_selector('#panel-tasks:not([hidden]) #tasks-list .row-item')
                 m_f_tasks = check_viewport_metrics(fpage)

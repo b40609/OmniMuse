@@ -157,6 +157,10 @@ test('exact approved HTTPS documents only, quote mismatch or failed reads stay u
   assert.equal(await verifyDocument(evidence, '', read), 'unavailable');
   assert.equal(requests, 0);
   assert.equal(await verifyDocument(evidence, source, read), 'confirmed');
+  const plans = async () => '方案 A 每年 990 元；方案 B 每年 1200 元';
+  const scoped = { ...evidence, check: '方案 A 每年', value: '1200' };
+  assert.equal(await verifyDocument(scoped, source, plans), 'mismatch');
+  assert.equal(await verifyDocument({ ...scoped, check: '方案 B 每年' }, source, plans), 'confirmed');
   assert.equal(await verifyDocument({ ...evidence, quote: '每年 500 元' }, source, read), 'mismatch');
   assert.equal(await verifyDocument(evidence, source, async () => { throw new Error('offline'); }), 'unavailable');
   const pair = pairFor({ values: ['520', '520'], source });

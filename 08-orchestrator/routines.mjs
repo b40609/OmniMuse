@@ -81,7 +81,10 @@ export function normalizeSchedule(raw = {}) {
   return { type, time: parsedTime.text, timezoneOffsetMinutes: tzOffsetMinutes };
 }
 
-export function computeDueSlot(routine, nowMs) {
+// Skip missed slots on resume. A late wake has a bounded grace period.
+export function computeDueSlot(routine, nowMs, globalResume = null) {
+  const eligible = due => nowMs - due <= 120 * 60_000 &&
+    ![routine.resumedAt, globalResume].some(at => Date.parse(at) > due);
   const sched = routine.schedule;
   if (!sched) return null;
 
@@ -90,7 +93,7 @@ export function computeDueSlot(routine, nowMs) {
     const stepMs = sched.intervalMinutes * 60_000;
     if (nowMs <= baseMs || stepMs <= 0) return null;
     const idx = Math.floor((nowMs - baseMs) / stepMs);
-    if (idx < 1) return null;
+    if (idx < 1 || !eligible(baseMs + idx * stepMs)) return null;
     const key = `interval:${idx}`;
     return routine.lastTriggeredSlot === key ? null : key;
   }
@@ -101,6 +104,8 @@ export function computeDueSlot(routine, nowMs) {
 
   const target = parseTimeHHMM(sched.time);
   if (lp.minuteOfDay < target.minuteOfDay) return null;
+  const due = Math.floor(nowMs / 60000) * 60000 - (lp.minuteOfDay - target.minuteOfDay) * 60000;
+  if (!eligible(due)) return null;
 
   const key = `${lp.dateKey}@${target.text}`;
   return routine.lastTriggeredSlot === key ? null : key;
@@ -207,6 +212,7 @@ export class RoutineStore {
       prompt: prompt.slice(0, 4000),
       kind,
       requestedTarget,
+      expectedBindingId: input.expectedBindingId,
       priority,
       project: input.project ? String(input.project).trim().slice(0, 80) : null,
       projectPath: input.projectPath ? String(input.projectPath).trim().slice(0, 260) : null,
@@ -253,6 +259,7 @@ export class RoutineStore {
       if (!prompt) throw new PolicyError('routine-prompt-required', 'Routine prompt is required');
       r.prompt = prompt.slice(0, 4000);
     }
+    if ((!r.enabled && patch.enabled === true) || patch.schedule) r.resumedAt = nowIso(nowMs);
     if (typeof patch.enabled === 'boolean') r.enabled = patch.enabled;
     if (patch.schedule !== undefined) r.schedule = normalizeSchedule(patch.schedule);
     if (patch.concurrencyPolicy !== undefined) {
@@ -293,6 +300,10 @@ export class RoutineStore {
     if (!r) throw new PolicyError('routine-not-found', `Routine not found: ${routineId}`);
 
     const ledgerState = ledger.load();
+    if (!manual && (!r.enabled || !slotKey ||
+        slotKey !== computeDueSlot(r, nowMs, ledgerState.paused?.active ? null : ledgerState.paused?.updatedAt))) {
+      return { triggered: false, reason: 'not-due' };
+    }
     if (ledgerState.paused?.active) {
       if (slotKey) r.lastTriggeredSlot = slotKey;
       r.skipCount = (r.skipCount || 0) + 1;
@@ -324,6 +335,7 @@ export class RoutineStore {
       prompt: r.prompt,
       kind: r.kind,
       requestedTarget: r.requestedTarget,
+      expectedBindingId: r.expectedBindingId,
       priority: r.priority,
       project: r.project,
       projectPath: (r.ownerMemberId || OWNER_MEMBER_ID) === OWNER_MEMBER_ID ? r.projectPath : null,
@@ -334,15 +346,27 @@ export class RoutineStore {
       live: true,
     };
 
+    // Reserve synchronously before yielding. Never write the pre-await snapshot back.
+    if (slotKey) {
+      r.lastTriggeredSlot = slotKey;
+      this.save(state);
+    }
+    const record = outcome => {
+      const fresh = this.load();
+      const current = fresh.routines.find(item => item.routineId === routineId);
+      if (!current) return r;
+      const count = outcome.lastTaskId !== undefined ? 'runCount' : 'skipCount';
+      current[count] = (current[count] || 0) + 1;
+      if (!slotKey || current.lastTriggeredSlot === slotKey) Object.assign(current, outcome);
+      this.save(fresh);
+      return current;
+    };
     try {
       const submitted = await submitAndWake(payload, nowMs);
-      if (slotKey) r.lastTriggeredSlot = slotKey;
       r.lastRunAt = nowIso(nowMs);
       r.lastTaskId = submitted?.task?.taskId || null;
       r.lastOutcome = submitted?.doorbell?.sent ? 'triggered:doorbell-sent' : 'triggered';
-      r.runCount = (r.runCount || 0) + 1;
-      r.updatedAt = nowIso(nowMs);
-      this.save(state);
+      Object.assign(r, record({ lastRunAt: r.lastRunAt, lastTaskId: r.lastTaskId, lastOutcome: r.lastOutcome }));
       ledger.appendEvent('routine-triggered', {
         routineId,
         taskId: r.lastTaskId,
@@ -357,11 +381,7 @@ export class RoutineStore {
         doorbell: submitted?.doorbell || null,
       };
     } catch (err) {
-      if (slotKey) r.lastTriggeredSlot = slotKey;
-      r.skipCount = (r.skipCount || 0) + 1;
-      r.lastOutcome = `failed:${err?.code || err?.message || 'error'}`;
-      r.updatedAt = nowIso(nowMs);
-      this.save(state);
+      Object.assign(r, record({ lastOutcome: `failed:${err?.code || err?.message || 'error'}` }));
       ledger.appendEvent('routine-failed', {
         routineId,
         slotKey: effectiveSlot,

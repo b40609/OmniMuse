@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // isolated workspace (tasks, private notes, own native Muse pairing, mutual lending grants, break-glass consent & audit).
 
+import { dispatchScript } from './dispatch-ui.mjs';
 import { coast, coastCss, mark, personScript, portraits } from './coast.mjs';
 import { createHash } from 'node:crypto';
 
@@ -302,6 +303,7 @@ const css = `
 
 const js = `
   ${personScript}
+  ${dispatchScript}
   const $ = id => document.getElementById(id);
   const state = {
     tab: 'inbox',
@@ -501,6 +503,7 @@ const js = `
         const target = [...$('dispatch-target-track').querySelectorAll('input')].find(r => r.value === w.id);
         if (!target) return;
         target.checked = true;
+        target.dispatchEvent(new Event('change'));
         switchTab('dispatch');
         $('dispatch-form').elements.title.focus();
       }));
@@ -560,7 +563,7 @@ const js = `
     const box = $('inbox-list');
     box.textContent = '';
     const attn = state.me.attention || {};
-    const itemsCount = (attn.pendingInspections?.length || 0) + (attn.pendingGrantApprovals?.length || 0) + (attn.questions?.length || 0);
+    const itemsCount = (attn.blockers?.length || 0) + (attn.pendingInspections?.length || 0) + (attn.pendingGrantApprovals?.length || 0) + (attn.questions?.length || 0);
     if (itemsCount === 0) {
       const e = document.createElement('div');
       e.className = 'empty-state';
@@ -614,6 +617,7 @@ const js = `
       box.append(row);
     }
 
+    appendBlockers(box, attn);
     for (const g of attn.pendingGrantApprovals || []) {
       const row = document.createElement('div');
       row.className = 'row-item';
@@ -697,14 +701,24 @@ const js = `
     }
   }
 
+  function updateDispatchAccess() {
+    const selected = $('dispatch-target-track').querySelector('input:checked:not(:disabled)')?.value;
+    const borrowed = state.me.accessibleWorkers.some(w => w.id === selected && w.ownership !== 'own');
+    const blocked = $('member-private').checked && borrowed;
+    $('member-private-hint').hidden = !blocked;
+    $('dispatch-btn').disabled = !selected || blocked || !!state.me.paused?.active;
+  }
+  $('member-private').onchange = updateDispatchAccess;
+
   function renderDispatchForm() {
     const track = $('dispatch-target-track');
-    const prev = $('dispatch-form').querySelector('input[name="target"]:checked')?.value || 'auto';
+    const prev = state.chosenTarget === undefined ? 'auto' : state.chosenTarget;
+    const ownReady = state.me.accessibleWorkers.some(w => w.ready && w.ownership === 'own');
     track.textContent = '';
     const options = [
-      { value: 'auto', label: '自動選擇（優先自有 Muse）' },
+      { value: 'auto', label: '自動選擇（僅限自有 Muse）' },
       ...(state.me.accessibleWorkers || []).filter(w => w.ready).map(w => ({
-        value: w.id,
+        value: w.id, generation: w.bindingGeneration,
         label: museName(w.id, w.label) + '（' + (w.ownership === 'own' ? '自有' : '獲借') + '）',
       })),
     ];
@@ -713,21 +727,27 @@ const js = `
       lbl.className = 'seg-opt';
       const r = document.createElement('input');
       r.type = 'radio'; r.name = 'target'; r.value = opt.value;
-      if (opt.value === prev) r.checked = true;
+      r.disabled = opt.value === 'auto' && !ownReady;
+      r.checked = !r.disabled && opt.value === prev && opt.generation === state.chosenGeneration;
+      r.onchange = () => {
+        state.chosenTarget = r.value;
+        state.chosenGeneration = opt.generation;
+        updateDispatchAccess();
+      };
       const sp = document.createElement('span');
       sp.textContent = opt.label;
       lbl.append(r, sp);
       track.append(lbl);
     }
     if (!track.querySelector(':checked')) {
-      track.querySelector('input').required = true;
+      state.chosenTarget = null;
       const msg = document.createElement('span');
       msg.textContent = '原本指定的 Muse 目前無法接單，請重新選擇。';
       track.append(msg);
     }
     const available = state.me.accessibleWorkers.some(w => w.ready);
     $('no-worker-hint').classList.toggle('hidden', available);
-    $('dispatch-btn').disabled = !available || !!state.me.paused?.active;
+    updateDispatchAccess();
     $('find-muse').onclick = () => switchTab('access');
   }
 
@@ -957,7 +977,7 @@ const js = `
           send.disabled = true;
           send.textContent = '送出中…';
           try {
-            await api('/tasks/' + encodeURIComponent(t.taskId) + '/revise', 'POST', { feedback: fb });
+            await api('/tasks/' + encodeURIComponent(t.taskId) + '/revise', 'POST', { feedback: fb, baseAttemptId: t.currentAttemptId });
             state.revisingTaskId = null;
             state.reviseDrafts.delete(t.taskId);
             showToast('已送出退回修訂');
@@ -1155,6 +1175,7 @@ const js = `
           const radio = [...$('dispatch-target-track').querySelectorAll('input')].find(r => r.value === target.id);
           if (!radio) return;
           radio.checked = true;
+          radio.dispatchEvent(new Event('change'));
           clearPair();
           switchTab('dispatch');
           $('dispatch-form').elements.title.focus();
@@ -1517,19 +1538,23 @@ const js = `
     ev.preventDefault();
     const f = $('dispatch-form');
     const btn = $('dispatch-btn');
-    const targetVal = f.querySelector('input[name="target"]:checked')?.value || 'auto';
+    const targetVal = f.querySelector('input[name="target"]:checked:not(:disabled)')?.value;
+    if (!targetVal) return pushAlert('請重新選擇可接單的 Muse');
     const prioVal = f.querySelector('input[name="priority"]:checked')?.value || 'medium';
     btn.disabled = true;
     btn.textContent = '送出中…';
     try {
-      const res = await api('/tasks', 'POST', {
+      const res = await sendTask(f, {
         title: f.elements.title.value.trim(),
         prompt: f.elements.prompt.value.trim(),
         requestedTarget: targetVal,
+        expectedGeneration: state.chosenGeneration,
+        allowSharing: !f.elements.noSharing.checked,
         priority: prioVal,
         live: true,
       });
       f.reset();
+      state.chosenTarget = state.chosenGeneration = undefined;
       showToast('已排隊，等待 Muse 接單');
       await refresh();
       state.taskFilter = 'all';
@@ -1540,7 +1565,7 @@ const js = `
       pushAlert('派單失敗：' + err.message);
     } finally {
       btn.textContent = '送出任務';
-      btn.disabled = !!state.me?.paused?.active || !state.me?.accessibleWorkers.some(w => w.ready);
+      updateDispatchAccess();
     }
   });
 
@@ -1754,6 +1779,8 @@ ${portraits}
                 <label class="seg-opt"><input type="radio" name="priority" value="low"><span>low</span></label>
               </div>
             </fieldset>
+            <label class="check-row"><input id="member-private" name="noSharing" type="checkbox"><span>不分享，僅限自有助理處理，禁止轉交</span></label>
+            <p id="member-private-hint" class="hint" hidden>目前選到借用的助理，請重新選擇自有助理。</p>
             <button id="dispatch-btn" type="submit" class="primary">送出任務</button>
           </form>
         </div>

@@ -45,7 +45,7 @@ export function canAutoAssign(binding, owner, state, nowMs = Date.now()) {
 }
 
 export function coordinator(binding) {
-  return binding?.workerId === 'omi' && isReady(binding, OWNER) && binding.teamEnabled === true;
+  return (binding?.isPrimary ?? binding?.workerId === 'omi') && isReady(binding, OWNER) && binding.teamEnabled === true;
 }
 
 function candidatesFor(state, store, nowMs, continuing = false) {
@@ -71,14 +71,14 @@ function required(value, max) {
 export function teamRequest(mode, binding) {
   if (!coordinator(binding) || !binding.teamConnected) refuse('team-offline', '請先到「我的 Muse」啟用 Omi 協作');
   if (!['smart', 'project'].includes(mode)) refuse('invalid-team-mode', '請選擇智慧分工或大型任務');
-  return { mode, bindingId: binding.bindingId, steps: null };
+  return { mode, bindingId: binding.bindingId, identityKey: binding.identityKey, steps: null };
 }
 
 export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
   return ledger.submitBatch((state, submit) => {
     const chat = body.command === 'team.start';
-    const opts = { nowMs, actorMemberId: OWNER, allowedWorkerIds: ['omi'] };
-    if (chat && !decideRoute({ ...workerInput, requestedTarget: 'omi' }, state, nowMs).allowed) {
+    const opts = { nowMs, actorMemberId: OWNER, allowedWorkerIds: [binding.workerId] };
+    if (chat && !decideRoute({ ...workerInput, requestedTarget: binding.workerId }, state, nowMs).allowed) {
       refuse('team-paused', 'Omi 目前無法接單');
     }
     let root;
@@ -87,7 +87,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
       const team = teamRequest(body.mode || 'smart', binding);
       team.origin = 'chat';
       const result = submit({
-        ...workerInput, title: goal.slice(0, 80), prompt: goal, requestedTarget: 'omi',
+        ...workerInput, title: goal.slice(0, 80), prompt: goal, allowSharing: body.allowSharing, requestedTarget: binding.workerId,
         idempotencyKey: 'team:' + sha256Hex(JSON.stringify([binding.bindingId, commandKey])),
       }, { ...opts, team });
       if (result.deduplicated) refuse('team-already-created', '請先查詢進度');
@@ -99,6 +99,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
       if (root.team.steps) refuse('already-planned', '這件事已分工');
     }
     const steps = body.steps;
+    if (steps?.length && root.allowSharing === false) refuse('sharing-forbidden', '這個任務禁止轉交');
     if (!Array.isArray(steps) || steps.length > 5 || (root.team.mode === 'project' && steps.length < 2)) {
       refuse('invalid-plan-size', '大型任務需拆出 2 至 5 項，日常任務最多 5 項');
     }
@@ -111,7 +112,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
       const prompt = required(step.prompt, 4000);
       const skill = skillFor(prompt, root.prompt);
       const { target, reason } = selectAssistant({
-        candidates: candidatesFor(state, store, nowMs), tasks: state.tasks, bindingId: binding.bindingId,
+        candidates: candidatesFor(state, store, nowMs), tasks: state.tasks, bindingId: binding.bindingId, primaryWorkerId: binding.workerId,
         skill, requested: step.workerId, assigned, reserved: check && index === 0 ? steps[1]?.workerId : null,
       });
       if (!target) refuse('worker-unavailable', '指定的 Muse 無法接單，未改派其他人');
@@ -130,7 +131,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
           (skill ? '\n' + skill.title + '：' + skill.guide : '') +
           (fields.length ? '\n逐行寫「欄位：內容」，缺資料請回報 blocked：' + fields.join('、') : '') +
           (verify ? '\n請獨立核對「' + check + '」。分行寫「來源：https://完整網址或文件名」「原文：含答案的逐字摘錄（4–500 字）」，引用使用者提供的資料時寫「來源：任務原文」。最後一行寫「核對值：答案」，最多 100 字。無法判定寫「核對值：待查」。' : ''),
-        initiatedByWorkerId: 'omi', delegationDepth: 1,
+        initiatedByWorkerId: binding.workerId, delegationDepth: 1,
       }, { ...opts, allowedWorkerIds: [target.id] });
       task.teamRoot = root.taskId;
       task.assignmentSkill = skill?.id;
@@ -143,16 +144,16 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
 }
 export function comparison(state, root) {
   if (!root.team.check || !root.team.steps) return null;
-  const pair = root.team.steps.slice(0, 2).map(s =>
+  const pair = root.team.steps.map(s =>
     state.tasks.find(t => own(t) && t.teamRoot === root.taskId && t.taskId === s.taskId));
-  return comparePair(pair, root.team, root.prompt);
+  return comparePair(pair.slice(0, 2), root.team, root.prompt, pair.slice(2));
 }
 
 
 function activeRoot(state, binding, body) {
   const root = state.tasks.find(t => t.taskId === body.taskId);
   if (!own(root) || root.team?.bindingId !== binding.bindingId || root.currentAttemptId !== body.attemptId ||
-      current(root)?.worker !== 'omi' || current(root).stopState !== 'none' || root.status !== 'in_progress' ||
+      current(root)?.worker !== binding.workerId || current(root).stopState !== 'none' || root.status !== 'in_progress' ||
       root.pendingQuestion || state.paused.active) refuse('team-not-active', '這項分工已停止或正在等待答覆');
   return root;
 }
@@ -174,7 +175,7 @@ export function followUp({ ledger, store, binding, body, nowMs }) {
     refuse('revision-limit', '請告知使用者仍有缺口，停止自動重試');
   }
   const result = ledger.requestRevision(child.taskId, {
-    feedback: required(body.feedback, 2000), nowMs, t3Allowed: false, actorMemberId: OWNER, allowedWorkerIds: [workerId],
+    baseAttemptId: body.childAttemptId, feedback: required(body.feedback, 2000), nowMs, t3Allowed: false, actorMemberId: OWNER, allowedWorkerIds: [workerId],
   });
   return { taskId: child.taskId, attemptId: result.attempt.attemptId, workerId, status: 'queued' };
 }
@@ -211,7 +212,7 @@ export function reviewTeam(state, binding, body) {
 export function teamInbox(state, binding, store, nowMs) {
   const available = roster(state, store, nowMs);
   const jobs = state.tasks.filter(t => own(t) && t.team?.bindingId === binding.bindingId &&
-    !['done', 'cancelled'].includes(t.status) && current(t)?.worker === 'omi');
+    !['done', 'cancelled'].includes(t.status) && current(t)?.worker === binding.workerId);
   return {
     workflow: teamWorkflow,
     roster: available,
@@ -227,7 +228,9 @@ export function teamInbox(state, binding, store, nowMs) {
         return { ...s, attemptId: child?.currentAttemptId, status: child?.status, question: child?.pendingQuestion };
       }) ?? null,
     })),
-    recent: state.tasks.filter(t => own(t) && t.team?.bindingId === binding.bindingId && t.status === 'done')
+    recent: state.tasks.filter(t => own(t) && !t.grantId && t.executorMemberId === OWNER &&
+      current(t)?.worker === binding.workerId && t.status === 'done' && t.team &&
+      (binding.identityKey ? t.team.identityKey === binding.identityKey : t.team.bindingId === binding.bindingId))
       .slice(-5).map(t => ({ taskId: t.taskId, title: t.title, summary: current(t).summary })),
   };
 }

@@ -433,6 +433,14 @@ test('private proxy mounts /operator/orchestrator & /operator/api/* securely, st
     headers: ownerPostHeaders,
     body: JSON.stringify({ attemptId: created.attempt.attemptId, confirmed: true }),
   });
+  const unknown = await httpReq(privPort, `/operator/api/tasks/${created.task.taskId}/handoff`, {
+    method: 'POST', headers: ownerPostHeaders, body: JSON.stringify({ to: 'omi' }),
+  });
+  assert.equal(unknown.code, 409);
+  await httpReq(privPort, `/operator/api/tasks/${created.task.taskId}/stop-confirm`, {
+    method: 'POST', headers: ownerPostHeaders,
+    body: JSON.stringify({ attemptId: created.attempt.attemptId, confirmed: true, uncertainExternalAction: false, progressShareable: true }),
+  });
   const okHandoff = await httpReq(privPort, `/operator/api/tasks/${created.task.taskId}/handoff`, {
     method: 'POST',
     headers: ownerPostHeaders,

@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // tabbed navigation, one-tap clipboard copy with iOS fallback, live 3-step pairing tracker, light/dark themes.
 
+import { dispatchScript } from './dispatch-ui.mjs';
 import { coast, coastCss, mark, personScript, portraits } from './coast.mjs';
 import { createHash } from 'node:crypto';
 
@@ -882,6 +883,7 @@ const css = `
 
 const js = `
   ${personScript}
+  ${dispatchScript}
   const $ = id => document.getElementById(id);
   const state = {
     tab: 'inbox',
@@ -1042,6 +1044,13 @@ const js = `
     });
   }
 
+  function stopDecision(attemptId) {
+    if (!window.confirm('已確認這位助理停止執行？取消會保留原狀。')) return null;
+    const uncertainExternalAction = !window.confirm('已查明所有外部操作結果，確定可以重做？取消代表仍有未知結果。');
+    const progressShareable = window.confirm('目前進度可以分享給接手者？取消代表不可分享。');
+    return { attemptId, confirmed: true, uncertainExternalAction, progressShareable };
+  }
+
   function focusTask(taskId) {
     state.highlightedTaskId = taskId;
     const el = $('job-' + taskId);
@@ -1174,6 +1183,7 @@ const js = `
       return;
     }
 
+    appendBlockers(list, attn);
     for (const g of attn.pendingGrantApprovals || []) {
       const item = document.createElement('div');
       item.className = 'row-item';
@@ -1287,13 +1297,13 @@ const js = `
       const okBtn = document.createElement('button');
       okBtn.type = 'button';
       okBtn.className = 'primary';
-      okBtn.textContent = '確認已安全停止';
+      okBtn.textContent = '確認停止與外部結果';
       okBtn.addEventListener('click', async () => {
+        const decision = stopDecision(s.attemptId);
+        if (!decision) return;
         try {
-          await api('/tasks/' + encodeURIComponent(s.taskId) + '/stop-confirm', 'POST', {
-            attemptId: s.attemptId, confirmed: true, uncertainExternalAction: false, progressShareable: true,
-          });
-          showToast('已確認停止，可安全交接');
+          await api('/tasks/' + encodeURIComponent(s.taskId) + '/stop-confirm', 'POST', decision);
+          showToast('已記錄停止與分享狀態');
           await refresh();
         } catch (err) { pushAlert(err.message); }
       });
@@ -1608,7 +1618,7 @@ const js = `
           rTargetGroup.className = 'seg-track';
           rTargetGroup.setAttribute('role', 'radiogroup');
           rTargetGroup.setAttribute('aria-label', '修訂指派對象');
-          for (const w of task.team || task.teamRoot ? [cur.worker] : new Set([cur.worker, ...eligibleIds()])) {
+          for (const w of task.team || task.teamRoot || task.allowSharing === false ? [cur.worker] : new Set([cur.worker, ...eligibleIds()])) {
             const lbl = document.createElement('label');
             lbl.className = 'seg-opt';
             const radio = document.createElement('input');
@@ -1636,8 +1646,8 @@ const js = `
             sendRevBtn.textContent = '送出修訂中…';
             try {
               const res = await api('/tasks/' + encodeURIComponent(task.taskId) + '/revise', 'POST', {
-                feedback: fb,
-                target: revTarget,
+                feedback: fb, baseAttemptId: task.currentAttemptId,
+                target: revTarget, expectedBindingId: active(revTarget)?.bindingId,
                 live: true,
               });
               state.revisingTaskId = null;
@@ -1680,7 +1690,7 @@ const js = `
         const stopNote = document.createElement('div');
         stopNote.className = 'row-meta';
         stopNote.textContent = cur.stopState === 'stop_confirmed'
-          ? '已確認原執行者安全停止，現在可以選擇下方交接目標轉派。'
+          ? '已確認停止。' + (cur.uncertainExternalAction ? '外部結果未知。' : '') + (cur.progressShareable === false ? '進度不可分享。' : '')
           : '需要改派其他 Muse 前，請先要求原執行者停止並確認安全停工。目前停止狀態：' + stopLabel(cur.stopState) + '。';
         cBody.append(stopNote);
 
@@ -1709,16 +1719,16 @@ const js = `
         const stopOkBtn = document.createElement('button');
         stopOkBtn.type = 'button';
         stopOkBtn.className = cur.stopState === 'stop_requested' ? 'primary sm' : 'sm';
-        stopOkBtn.textContent = cur.stopState === 'stop_confirmed' ? '已確認安全停止' : '確認已停止';
-        stopOkBtn.disabled = cur.stopState === 'stop_confirmed';
+        stopOkBtn.textContent = cur.stopState === 'stop_confirmed' ? '更新外部結果與分享狀態' : '確認已停止';
+        stopOkBtn.disabled = cur.stopState === 'stop_confirmed' && !cur.uncertainExternalAction && cur.progressShareable;
         stopOkBtn.addEventListener('click', async () => {
+          const decision = stopDecision(cur.attemptId);
+          if (!decision) return;
           stopOkBtn.disabled = true;
           stopOkBtn.textContent = '確認中…';
           try {
-            await api('/tasks/' + encodeURIComponent(task.taskId) + '/stop-confirm', 'POST', {
-              attemptId: cur.attemptId, confirmed: true, uncertainExternalAction: false, progressShareable: true,
-            });
-            showToast('已確認安全停止');
+            await api('/tasks/' + encodeURIComponent(task.taskId) + '/stop-confirm', 'POST', decision);
+            showToast('已記錄停止與分享狀態');
             await refresh();
           } catch (err) {
             pushAlert(err.message);
@@ -1749,7 +1759,9 @@ const js = `
         cBody.append(actions);
 
         const alternatives = eligibleIds().filter(id => id !== cur.worker);
-        if (!task.team && !task.teamRoot && alternatives.length) {
+        if (!task.team && !task.teamRoot && alternatives.length && task.allowSharing !== false &&
+            !cur.uncertainExternalAction && cur.progressShareable !== false &&
+            (cur.status === 'queued' ? cur.stopState === 'none' : cur.stopState === 'stop_confirmed')) {
           const handoffBlock = document.createElement('div');
           handoffBlock.className = 'setting-group';
           const hTitle = document.createElement('div');
@@ -1783,7 +1795,7 @@ const js = `
             handoffBtn.disabled = true;
             try {
               await api('/tasks/' + encodeURIComponent(task.taskId) + '/handoff', 'POST', {
-                to: selectedTarget, reason: 'operator-ui-handoff',
+                to: selectedTarget, baseAttemptId: cur.attemptId, expectedBindingId: active(selectedTarget)?.bindingId, reason: 'operator-ui-handoff',
               });
               showToast('已交接至 ' + displayName(selectedTarget));
               await refresh();
@@ -1925,7 +1937,7 @@ const js = `
     const helpers = summary?.teamHelperIds || [];
     const order = Object.values(summary.workers).filter(w => w.ownerMemberId === 'owner')
       .map(w => ({ id: w.id, doorbell: active(w.id)?.doorbellEmail || null, supportsNative: w.channel !== 't3' }))
-      .sort((a, b) => Number(b.id === 'omi') - Number(a.id === 'omi') || Number(b.supportsNative) - Number(a.supportsNative));
+      .sort((a, b) => Number(b.id === primaryId()) - Number(a.id === primaryId()) || Number(b.supportsNative) - Number(a.supportsNative));
 
     const nativeWorkers = order.filter(o => o.supportsNative);
     const connectedCount = nativeWorkers.filter(o => ready(bindings.find(b => b.workerId === o.id && b.status !== 'revoked'))).length;
@@ -1946,7 +1958,7 @@ const js = `
     if (teamCard) teamCard.classList.toggle('online', Boolean(teamOnline()));
     const teamPill = $('team-status-pill');
     if (teamPill) {
-      const omiB = active('omi');
+      const omiB = active(primaryId());
       if (teamOnline()) {
         teamPill.className = 'pill ok';
         teamPill.textContent = '已啟用';
@@ -1985,7 +1997,7 @@ const js = `
       const icon = document.createElement('span');
       icon.className = 'muse-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = cfg.id === 'omi' ? 'O' : cfg.id === 't3' ? 'T3' : Array.from(w.label)[0];
+      icon.textContent = cfg.id === primaryId() ? 'O' : cfg.id === 't3' ? 'T3' : Array.from(w.label)[0];
       const nameCol = document.createElement('div');
       nameCol.className = 'worker-name-col';
 
@@ -2120,6 +2132,19 @@ const js = `
       const sBody = document.createElement('div');
       sBody.className = 'disclosure-body';
 
+      if (canHelp && isReady && !w.lendable) {
+        const choose = document.createElement('button');
+        choose.type = 'button';
+        choose.textContent = '設為主助理';
+        choose.onclick = async () => {
+          if (!window.confirm('改由 ' + displayName(cfg.id) + ' 擔任主助理？歷史與私人偏好不會轉移。')) return;
+          try {
+            await api('/native/primary', 'POST', { workerId: cfg.id, bindingId: activeBinding.bindingId });
+            await refresh();
+          } catch (err) { pushAlert(err.message); }
+        };
+        sBody.append(choose);
+      }
       if (canHelp) {
         const skillGroup = document.createElement('div');
         skillGroup.className = 'setting-group';
@@ -2808,6 +2833,7 @@ const js = `
   }
 
   const ready = b => b?.status === 'ready' && b.backgroundReplyVerified;
+  const primaryId = () => state.summary?.primaryWorkerId || 'omi';
   const active = id => state.summary?.nativeBindings.find(b => b.workerId === id && b.status !== 'revoked');
   const displayName = id => museName(id, state.summary?.workers[id]?.label);
   const eligibleIds = () => (state.summary?.accessibleWorkerIds || []).filter(id => {
@@ -2815,7 +2841,7 @@ const js = `
     return w?.enabled && w.grantActive && !w.revoked && w.providerQuota.status !== 'exhausted' &&
       w.dailyUsed < w.selfBudget.dailyTaskCap && (id === 't3' || ready(active(id)));
   });
-  const teamOnline = () => ready(active('omi')) && active('omi').teamEnabled && active('omi').teamConnected;
+  const teamOnline = () => ready(active(primaryId())) && active(primaryId()).teamEnabled && active(primaryId()).teamConnected;
   const go = id => $(id).scrollIntoView({ block: 'start' });
   for (const button of document.querySelectorAll('[data-go]')) {
     button.addEventListener('click', () => switchTab(button.dataset.go));
@@ -2828,10 +2854,11 @@ const js = `
     $('panel-' + tab).prepend(back);
   }
 
+  $('goal-private').onchange = () => renderGoal();
   function renderGoal() {
     const mode = state.mode || 'smart';
     const direct = mode.startsWith('to:');
-    $('mode-name').textContent = direct ? '指定 ' + displayName(mode.slice(3)) : mode === 'project' ? '拆解與驗證' : 'Omi 智慧分工 · 換人';
+    $('mode-name').textContent = direct ? '指定 ' + displayName(mode.slice(3)) : mode === 'project' ? '拆解與驗證' : displayName(primaryId()) + ' 智慧分工 · 換人';
     for (const btn of $('choices').children) btn.setAttribute('aria-pressed', String(btn.value === mode));
     renderPeople();
     const target = mode.slice(3);
@@ -2844,17 +2871,27 @@ const js = `
     const helpers = state.summary?.teamHelperIds || [];
     const needsHelp = mode === 'project' && helpers.length < 2;
     $('source-option').hidden = mode !== 'project';
-    const allowed = direct ? ids.includes(target) : connected && ids.includes('omi') && !needsHelp;
-    const linked = ready(active('omi'));
-    $('primary-status').textContent = connected ? '分工已啟用' : linked ? 'Omi 已連接' : 'Omi 尚未連接';
+    const pin = active(direct ? target : primaryId())?.bindingId;
+    if (state.goalBinding === undefined && !$('goal').value) state.goalBinding = pin;
+    const changed = state.goalBinding !== pin;
+    const noShareConflict = $('goal-private').checked && (mode === 'project' ||
+      (direct && state.summary.workers[target]?.ownerMemberId !== 'owner'));
+    const allowed = !noShareConflict && !changed && (direct ? ids.includes(target) : connected && ids.includes(primaryId()) && !needsHelp);
+    const linked = ready(active(primaryId()));
+    const lead = displayName(primaryId());
+    $('primary-status').textContent = connected ? '分工已啟用' : lead + (linked ? ' 已連接' : ' 尚未連接');
+    $('path-link').textContent = '連接 ' + lead;
+    $('direct-omi').textContent = '只交給 ' + lead;
+    $('use-team').textContent = '改由 ' + lead + ' 帶隊';
+    $('copy-goal').textContent = '複製給 ' + lead;
     $('path-link').classList.toggle('met', !!linked);
     $('path-team').classList.toggle('met', !!connected);
     $('path-helpers').classList.toggle('met', !!helpers.length);
     $('path-helpers').textContent = helpers.length + ' 位助手可接單';
     const quiet = (state.summary?.nativeBindings || []).filter(b => b.ownerMemberId === 'owner' &&
-      ready(b) && b.workerId !== 'omi' && b.recentContact === false);
+      ready(b) && b.workerId !== primaryId() && b.recentContact === false);
     const stalled = (state.summary?.nativeBindings || []).filter(b => b.ownerMemberId === 'owner' &&
-      ready(b) && b.workerId !== 'omi' && b.recentContact && b.waitingForPoll);
+      ready(b) && b.workerId !== primaryId() && b.recentContact && b.waitingForPoll);
     $('quiet-workers').hidden = !quiet.length && !stalled.length;
     const names = group => group.map(b => displayName(b.workerId)).join('、');
     $('quiet-workers').textContent = [
@@ -2863,42 +2900,42 @@ const js = `
       '暫不自動分派。可請助手檢查待辦，不必重送。',
     ].filter(Boolean).join(' ');
     $('setup-link').hidden = !!connected;
-    $('setup-link').textContent = linked ? '設定 Omi 分工' : '連接 Omi';
-    $('direct-omi').hidden = !!connected || !ids.includes('omi') || mode === 'to:omi';
+    $('setup-link').textContent = linked ? '設定 ' + lead + ' 分工' : '連接 ' + lead;
+    $('direct-omi').hidden = !!connected || !ids.includes(primaryId()) || mode === 'to:' + primaryId();
     $('use-team').hidden = !connected || (!direct && !needsHelp);
-    $('copy-goal').hidden = !teamOnline() || (direct && !ids.includes(target));
+    $('copy-goal').hidden = changed || $('goal-private').checked || !teamOnline() || (direct && !ids.includes(target));
     $('quick-submit').disabled = !allowed || state.summary?.paused?.active || !!state.sending;
-    const selected = active(direct ? target : 'omi');
+    const selected = active(direct ? target : primaryId());
     $('path-link').closest('.team-path').classList.toggle('connected-team', !!connected);
-    $('goal-help').textContent = allowed && (selected?.recentContact === false || selected?.waitingForPoll)
+    $('goal-help').textContent = noShareConflict ? '不分享時請改選一位自有助理或使用智慧分工，由主助理獨立處理。' : changed ? '助理連線已變更，請重新選擇。' : allowed && (selected?.recentContact === false || selected?.waitingForPoll)
       ? displayName(selected.workerId) + ' 最近沒有回應。交辦後會先排隊，等它醒來查收。'
       : direct
       ? (allowed ? '只交給 ' + displayName(target) + '，不附加主機記憶，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
-      : !connected ? (linked ? 'Omi 可以直接接單。想讓它拆解工作、核對需求，請先設定分工。' : '先連接 Omi，或從選單指定已連接的 Muse。')
-      : !ids.includes('omi') ? 'Omi 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
-      : needsHelp ? '需要兩位可接單的助手。可先選「Omi 智慧分工」，或到「我的 Muse」新增助手。'
-      : mode === 'project' ? '兩位助手會分別查同一個關鍵事實。若缺少原文，Omi 會等你補上再結案。'
-      : !helpers.length ? '目前由 Omi 自己處理。送出後到「任務」查看進度。'
+      : !connected ? (linked ? '主助理 可以直接接單。想讓它拆解工作、核對需求，請先設定分工。' : '先連接 主助理，或從選單指定已連接的 Muse。')
+      : !ids.includes(primaryId()) ? '主助理 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
+      : needsHelp ? '需要兩位可接單的助手。可先選「主助理 智慧分工」，或到「我的 Muse」新增助手。'
+      : mode === 'project' ? '兩位助手會分別查同一個關鍵事實。若缺少原文，主助理 會等你補上再結案。'
+      : !helpers.length ? '目前由 主助理 自己處理。送出後到「任務」查看進度。'
       : '送出後可在「任務」查看接單、追問和成果。';
   }
 
   function renderPeople() {
     const box = $('people');
     const ids = Object.values(state.summary.workers)
-      .filter(w => w.ownerMemberId === 'owner' && w.channel !== 't3' && (w.id === 'omi' || active(w.id)))
-      .map(w => w.id).sort((a,b) => Number(b === 'omi') - Number(a === 'omi'));
+      .filter(w => w.ownerMemberId === 'owner' && w.channel !== 't3' && (w.id === primaryId() || active(w.id)))
+      .map(w => w.id).sort((a,b) => Number(b === primaryId()) - Number(a === primaryId()));
     const helpers = state.summary.teamHelperIds || [];
     const connected = ids.filter(id => ready(active(id))).length;
     $('team-count').textContent = connected + ' 位已連接　/　';
-    $('team-intro-text').textContent = teamOnline() && !helpers.length ? '目前由 Omi 接單。有助手可接單時，Omi 就能分工。' : teamOnline()
+    $('team-intro-text').textContent = teamOnline() && !helpers.length ? '目前由 主助理 接單。有助手可接單時，主助理 就能分工。' : teamOnline()
       ? '說出目標，或選一位助手。進度和成果都在「任務」。'
-      : ready(active('omi')) ? '可直接交給 Omi。啟用智慧分工後，Omi 就能幫你找助手。'
+      : ready(active(primaryId())) ? '可直接交給 主助理。啟用智慧分工後，主助理 就能幫你找助手。'
       : '先連接你的主 Muse，再加入其他帳號。已經有助手也能直接點名。';
     const canPick = eligibleIds();
     const buttons = ids.map(id => {
       const b = active(id);
       const label = !ready(b) ? (b ? '等候連接' : '尚未連接') :
-        id === 'omi' ? '主 Muse' : helpers.includes(id) ? '可以接任務' :
+        id === primaryId() ? '主 Muse' : helpers.includes(id) ? '可以接任務' :
         !b.recentContact || b.waitingForPoll ? '等待查收' : '暫不可接單';
       const btn = person(id, displayName(id), label, () => {
         state.person = state.person === id ? null : id;
@@ -2943,7 +2980,7 @@ const js = `
   };
 
   function renderWorkspace() {
-    const b = active('omi');
+    const b = active(primaryId());
     const linked = teamOnline();
     $('chat-start').textContent = !linked ? '首次使用請先到「我的 Muse」連接 Omi、啟用分工，將協作指令貼到 Omi 私人對話並確認名單。'
       : state.summary.teamHelperIds?.length ? '分工已啟用。直接在 Omi 私人對話說出目標即可，例如'
@@ -2964,7 +3001,7 @@ const js = `
       : !b.teamEnabled ? '啟用智慧分工' : $('setup-text').hidden ? '顯示協作指令' : '收起協作指令';
     $('enable-team').className = linked ? 'sm' : 'primary sm';
     const ids = eligibleIds();
-    const options = [['smart', 'Omi 智慧分工'], ['project', '拆解與驗證']];
+    const options = [['smart', displayName(primaryId()) + ' 智慧分工'], ['project', '拆解與驗證']];
     for (const id of ids) {
       if (id !== 't3' && state.summary.workers[id].ownerMemberId === 'owner') options.push(['to:' + id, '指定 ' + displayName(id)]);
     }
@@ -2974,7 +3011,7 @@ const js = `
       btn.value = value;
       btn.textContent = label;
       btn.onclick = () => {
-        state.mode = value;
+        selectMode(value);
         $('mode').open = false;
         renderGoal();
         $('mode-name').focus();
@@ -2985,7 +3022,8 @@ const js = `
     for (const name of ['target', 'requestedTarget']) {
       const auto = document.querySelector('input[name="' + name + '"][value="auto"]');
       const group = auto.closest('.seg-track');
-      const selected = group.querySelector(':checked')?.value || 'auto';
+      const previous = group.querySelector(':checked');
+      const selected = previous?.value;
       group.replaceChildren(auto.parentElement);
       for (const id of ids) {
         const label = document.createElement('label');
@@ -2994,13 +3032,14 @@ const js = `
         radio.type = 'radio';
         radio.name = name;
         radio.value = id;
-        radio.checked = id === selected;
+        radio.dataset.binding = active(id)?.bindingId || '';
+        radio.checked = id === selected && previous.dataset.binding === radio.dataset.binding;
         const span = document.createElement('span');
         span.textContent = displayName(id);
         label.append(radio, span);
         group.append(label);
       }
-      if (selected !== 'auto' && !ids.includes(selected)) {
+      if (selected !== 'auto' && !group.querySelector('input:checked:not([value="auto"])')) {
         auto.checked = false;
         auto.required = true;
       }
@@ -3061,7 +3100,7 @@ const js = `
     const view = task.team?.learning;
     if (!view || task.redacted || (!view.eligible && !view.versions.length)) return;
     const active = view.versions.find(v => v.active);
-    const title = view.eligible ? '下次也這樣做' : active ? 'Omi 已記住 · 第 ' + active.version + ' 版' : '查看修正紀錄';
+    const title = view.eligible && !view.versions.some(v => v.attemptId === task.currentAttemptId) ? '下次也這樣做' : active ? displayName(primaryId()) + ' 已記住 · 第 ' + active.version + ' 版' : '查看修正紀錄';
     const panel = teamPanel(item, title + ' · ' + view.title);
     if (view.eligible) {
       const form = document.createElement('div');
@@ -3074,13 +3113,48 @@ const js = `
       text.setAttribute('aria-label', '下次沿用的做法');
       text.value = cur.revisionFeedback.length <= 200 ? cur.revisionFeedback.replace(/\\s+/g, ' ') : '';
       text.placeholder = '用一句話寫下你想保留的做法';
-      form.append(help, text, teamAction(task, 'lesson', '讓 Omi 記住 30 天',
-        () => ({ action: 'approve', text: text.value, latest: view.latest }), '已保留這項做法，可隨時撤回'));
-      panel.append(form);
+      const field = document.createElement('div');
+      field.className = 'seg-track';
+      field.setAttribute('role', 'radiogroup');
+      field.setAttribute('aria-label', '偏好欄位');
+      for (const [value, label] of [['default', '一般做法'], ['格式', '格式'], ['語氣', '語氣']]) {
+        if (view.versions.some(v => !v.action && v.attemptId === task.currentAttemptId && (v.field || 'default') === value)) continue;
+        const option = document.createElement('label');
+        option.className = 'seg-opt';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'lesson-' + task.taskId;
+        radio.value = value;
+        radio.checked = !field.childElementCount;
+        const name = document.createElement('span');
+        name.textContent = label;
+        option.append(radio, name);
+        field.append(option);
+      }
+      form.append(help, field, text, teamAction(task, 'lesson', '讓 ' + displayName(primaryId()) + ' 記住 30 天',
+        () => ({ action: 'approve', field: field.querySelector(':checked').value, text: text.value, latest: view.latest }), '已保留這項做法，可隨時撤回'));
+      if (field.childElementCount) panel.append(form);
+    }
+    for (const field of new Set(view.versions.map(v => v.field || 'default'))) {
+      const controls = document.createElement('div');
+      controls.className = 'revise-box';
+      const inherited = view.inherited?.[field] || '無預設做法';
+      controls.textContent = (field === 'default' ? '一般做法' : field) + ' · 恢復後將套用「' + inherited + '」';
+      for (const [action, label] of [['disable', '不再套用'], ['reset', '恢復預設']]) {
+        controls.append(teamAction(task, 'lesson', label,
+          () => ({ action, field, latest: view.latest }), action === 'disable' ? '已停用這項偏好' : '恢復為「' + inherited + '」'));
+      }
+      panel.append(controls);
     }
     for (const version of view.versions) {
       const row = document.createElement('div');
       row.className = 'revise-box';
+      if (version.action) {
+        row.textContent = '第 ' + version.version + ' 版 · ' + (version.field === 'default' ? '一般做法' : version.field) +
+          (version.action === 'disable' ? '已停用' : '已恢復預設');
+        panel.append(row);
+        continue;
+      }
       const expired = version.expiresAt <= Date.now();
       const status = version.revokedAt ? '已撤回' : expired ? '已到期' : version.active
         ? '使用至 ' + new Date(version.expiresAt).toLocaleDateString('zh-TW') : '未套用';
@@ -3134,6 +3208,11 @@ const js = `
       issue.textContent = check.question + ' · ' + check.values.map(v => v || '待交件').join(' ／ ') +
         (check.distinctWorkers ? '' : '（由同一位 Muse 核對）');
       section.append(flag, issue);
+      if (check.reason || check.gap) {
+        const detail = document.createElement('p');
+        detail.textContent = check.reason || check.gap;
+        section.append(detail);
+      }
       if (check.evidence?.some(Boolean) || task.team.reference) {
         const sources = teamPanel(section, '查看核對依據');
         for (const e of check.evidence || []) {
@@ -3214,10 +3293,10 @@ const js = `
   };
   $('setup-link').onclick = () => { switchTab('workers'); go('team-setup'); };
   async function setTeam(enabled) {
-    const b = active('omi');
+    const b = active(primaryId());
     if (!ready(b)) {
       if (b && state.activePair?.bindingId === b.bindingId) return go('pair-wizard');
-      return $('pair-omi').click();
+      return $('pair-' + primaryId()).click();
     }
     try {
       const display = enabled && b.teamEnabled;
@@ -3270,15 +3349,25 @@ const js = `
       showToast('請複製選取的指令');
     }
   };
+  function selectMode(mode, example = '') {
+    if (example) {
+      state.savedGoal ??= $('goal').value;
+      $('goal').value = example;
+    } else if (state.savedGoal !== undefined) {
+      $('goal').value = state.savedGoal;
+      delete state.savedGoal;
+    }
+    state.mode = mode;
+    state.goalBinding = active(mode.startsWith('to:') ? mode.slice(3) : primaryId())?.bindingId;
+  }
   function composeFor(mode, example = '') {
     switchTab('inbox');
-    state.mode = mode;
-    if (!$('goal').value.trim()) $('goal').value = example;
+    selectMode(mode, example);
     renderGoal();
     $('goal').focus();
     $('goal').scrollIntoView({ block: 'center' });
   }
-  $('direct-omi').onclick = () => composeFor('to:omi');
+  $('direct-omi').onclick = () => composeFor('to:' + primaryId());
   $('use-team').onclick = $('start-team').onclick = () => composeFor('smart');
   $('pair-team').onclick = () => {
     $('close-pair-btn').click();
@@ -3302,7 +3391,7 @@ const js = `
   $('copy-goal').onclick = async () => {
     const text = $('goal').value.trim();
     if (!text) { $('goal').focus(); showToast('先寫下目標，或試填例子'); return; }
-    const request = (state.mode === 'to:omi' ? '請你親自處理這件事，不用分派。' : state.mode?.startsWith('to:') ? '請只交給「' + displayName(state.mode.slice(3)) + '」處理，無法接單時請告訴我，不要改派。' : state.mode === 'project' ? '請拆成多項工作交叉驗證，附上依據後給我結論。' : '請幫我安排這件事。') + text;
+    const request = (state.mode === 'to:' + primaryId() ? '請你親自處理這件事，不用分派。' : state.mode?.startsWith('to:') ? '請只交給「' + displayName(state.mode.slice(3)) + '」處理，無法接單時請告訴我，不要改派。' : state.mode === 'project' ? '請拆成多項工作交叉驗證，附上依據後給我結論。' : '請幫我安排這件事。') + text;
     if (await copyText(request)) showToast('已複製，貼到 Omi 私人對話即可');
     else { $('goal').select(); showToast('請複製選取的目標'); }
   };
@@ -3312,11 +3401,13 @@ const js = `
     if (!prompt || $('quick-submit').disabled) return;
     const mode = state.mode || 'smart';
     const route = mode.startsWith('to:') ? { requestedTarget: mode.slice(3), kind: 'background', includeMemory: false } : { teamMode: mode };
+    route.expectedBindingId = state.goalBinding;
+    route.allowSharing = !$('goal-private').checked;
     if (mode === 'project') route.reference = $('reference').value.trim();
     state.sending = true;
     renderGoal();
     try {
-      const res = await api('/tasks', 'POST', { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
+      const res = await sendTask($('quick-form'), { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
       if ($('goal').value.trim() === prompt) $('goal').value = '';
       $('reference').value = '';
       $('source-option').open = false;
@@ -3439,6 +3530,12 @@ const js = `
   }
 
   // Dispatch form
+  function selectedBinding(form, name) {
+    const choice = form.querySelector('input[name="' + name + '"]:checked');
+    if (!choice) throw new Error('請重新選擇可接單的 Muse');
+    return choice.dataset.binding || undefined;
+  }
+
   function formPayload() {
     const f = $('task-form');
     return {
@@ -3448,6 +3545,8 @@ const js = `
       projectPath: f.elements.projectPath.value.trim() || null,
       kind: f.elements.kind.value,
       requestedTarget: f.elements.target.value,
+      expectedBindingId: selectedBinding(f, 'target'),
+      allowSharing: !f.elements.noSharing.checked,
       priority: f.elements.priority.value,
       live: true, requireReady: true,
     };
@@ -3484,7 +3583,7 @@ const js = `
     const btn = $('submit-btn');
     btn.disabled = true;
     try {
-      const res = await api('/tasks', 'POST', formPayload());
+      const res = await sendTask($('task-form'), formPayload());
       $('task-form').reset();
       $('route-preview').classList.add('hidden');
       showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
@@ -3532,6 +3631,7 @@ const js = `
         name: f.elements.name.value.trim(),
         prompt: f.elements.prompt.value.trim(),
         requestedTarget: f.elements.requestedTarget.value,
+        expectedBindingId: selectedBinding(f, 'requestedTarget'),
         kind: f.elements.kind.value,
         schedule,
         concurrencyPolicy: f.elements.skipIfActive.checked ? 'skip_if_active' : 'allow_overlap',
@@ -3691,7 +3791,7 @@ ${portraits}
       <div class="coast">
         ${coast}
         <small><span id="team-count">我的 Muse</span><span id="primary-status"></span></small>
-        <h1>讓 Omi 幫你分擔</h1>
+        <h1>讓主助理幫你分擔</h1>
         <p id="team-intro-text">說出目標，或選一位助手。進度和成果都在「任務」。</p>
       </div>
       <div class="people" id="people" aria-label="我的 Muse 帳號"></div>
@@ -3717,6 +3817,7 @@ ${portraits}
           <button class="primary" type="submit" id="quick-submit" disabled>送出交辦 ›</button>
         </div>
       </div>
+      <label class="check-row"><input id="goal-private" type="checkbox"><span>不分享，僅限自有助理處理，禁止轉交</span></label>
       <p class="hint" id="goal-help" aria-live="polite"></p>
       <div class="team-path" aria-label="Omi 分工準備狀態">
         <span id="path-link">連接 Omi</span><span id="path-team">啟用分工</span><span id="path-helpers">助手</span>
@@ -3830,6 +3931,7 @@ ${portraits}
               <label class="seg-opt"><input type="radio" name="priority" value="low"><span>low</span></label>
             </div>
           </fieldset>
+          <label class="check-row"><input type="checkbox" name="noSharing"><span>不分享，僅限自有助理處理，禁止轉交</span></label>
           <p class="hint">送出後會立即排隊。若選本機 T3，請先填專案路徑。</p>
           <div class="actions-row">
             <button id="preview-btn" type="button">試算分派與切片</button>

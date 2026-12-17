@@ -66,48 +66,67 @@ export function skillFor(goal, parentGoal = '') {
 
 const lifetime = 30 * 86400000;
 const current = task => task.attempts.find(a => a.attemptId === task.currentAttemptId);
-const privateRoot = (task, bindingId) => task?.ownerMemberId === OWNER && task.executorMemberId === OWNER &&
-  !task.grantId && !task.parentTaskId && bindingId && task.team?.bindingId === bindingId && current(task)?.worker === 'omi';
+// A display label and a worker slot are never proof of identity. Without a
+// trusted subject, the scope ends with the pairing.
+const scope = record => record?.identityKey ? 'id:' + record.identityKey : 'binding:' + record?.bindingId;
+const fieldOf = lesson => lesson.field || 'default';
+const privateRoot = (task, binding) => task?.ownerMemberId === OWNER && task.executorMemberId === OWNER &&
+  !task.grantId && !task.parentTaskId && binding?.bindingId && task.team?.bindingId &&
+  scope(task.team) === scope(binding) && current(task)?.worker === binding.workerId;
 
-function history(state, bindingId, skillId) {
-  return state.tasks.filter(t => privateRoot(t, bindingId)).flatMap(t =>
+function history(state, binding, skillId, project) {
+  return state.tasks.filter(t => privateRoot(t, binding) && (!t.project || t.project === project)).flatMap(t =>
     (t.team.lessons || []).filter(l => l.skillId === skillId).map(l => ({ task: t, lesson: l })))
     .sort((a, b) => b.lesson.version - a.lesson.version);
 }
 
-function active(entries, nowMs) {
-  return entries.find(({ task, lesson }) => !lesson.revokedAt && lesson.expiresAt > nowMs &&
-    task.status === 'done' && task.attempts.some(a => a.attemptId === lesson.attemptId && a.status === 'done'))?.lesson;
+function active(entries, nowMs, project) {
+  const selected = [];
+  for (const field of new Set(entries.map(e => fieldOf(e.lesson)))) {
+    for (const level of project ? [project, null] : [null]) {
+      const match = entries.find(({ task, lesson }) => (task.project || null) === level &&
+        fieldOf(lesson) === field && !lesson.revokedAt && (lesson.action ||
+          (lesson.expiresAt > nowMs && task.status === 'done' &&
+           task.attempts.some(a => a.attemptId === lesson.attemptId && a.status === 'done'))));
+      if (!match || match.lesson.action === 'reset') continue;
+      if (match.lesson.action !== 'disable') selected.push(match.lesson);
+      break;
+    }
+  }
+  return selected;
 }
 
-// Never persist a merged prompt. Re-evaluate scope, expiry and rollback at delivery.
 export function guidance(state, task, binding, nowMs) {
-  if (!privateRoot(task, binding?.bindingId)) return null;
-  return prepareGoal(state, task.prompt, binding, nowMs);
+  if (!privateRoot(task, binding)) return null;
+  return prepareGoal(state, task.prompt, binding, nowMs, task.project);
 }
 
-export function prepareGoal(state, goal, binding, nowMs) {
-  if (binding?.workerId !== 'omi' || binding.ownerMemberId !== OWNER || !binding.teamEnabled ||
+export function prepareGoal(state, goal, binding, nowMs, project = null) {
+  if (binding?.workerId !== (state.primaryWorkerId || 'omi') || binding.ownerMemberId !== OWNER || !binding.teamEnabled ||
       !binding.teamConnected || binding.status !== 'ready' || !binding.backgroundReplyVerified || state.paused.active) return null;
   const skill = skillFor(goal);
   if (!skill) return null;
-  const lesson = active(history(state, binding.bindingId, skill.id), nowMs);
-  return lesson ? { ...skill, ownerNote: { text: lesson.text, version: lesson.version } } : skill;
+  const applied = active(history(state, binding, skill.id, project), nowMs, project);
+  return applied.length ? { ...skill, ownerNote: {
+    text: applied.map(l => l.text).join('\n'), version: applied[0].version,
+  } } : skill;
 }
 
 export function lessonView(state, task, nowMs) {
-  if (!privateRoot(task, task.team?.bindingId)) return null;
+  const binding = { ...task.team, workerId: state.primaryWorkerId || 'omi' };
+  if (!privateRoot(task, binding)) return null;
   const skill = skillFor(task.prompt);
   if (!skill) return null;
   const revised = task.status === 'done' && !!current(task).revisionFeedback && !current(task).referenceRetry;
   if (!revised && !task.team.lessons?.length) return { title: skill.title, versions: [], eligible: false };
-  const entries = history(state, task.team.bindingId, skill.id);
-  const applied = active(entries, nowMs);
+  const entries = history(state, binding, skill.id, task.project);
+  const applied = active(entries, nowMs, task.project);
+  const defaults = task.project ? active(entries, nowMs, null) : [];
   const versions = entries.filter(e => e.task.taskId === task.taskId).map(({ lesson }) => ({
-    ...lesson, active: applied === lesson,
+    ...lesson, active: applied.includes(lesson),
   }));
-  const eligible = revised && !versions.some(l => l.attemptId === task.currentAttemptId);
-  return { title: skill.title, versions, eligible, latest: entries[0]?.lesson.version ?? 0 };
+  const eligible = revised;
+  return { title: skill.title, versions, eligible, inherited: Object.fromEntries(defaults.map(l => [fieldOf(l), l.text])), latest: entries[0]?.lesson.version ?? 0 };
 }
 
 export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) {
@@ -117,13 +136,23 @@ export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) 
   if (!view) throw new PolicyError('task-forbidden', '只能管理自己的 Omi 協作任務');
   const at = new Date(nowMs).toISOString();
   let version;
-  if (body.action === 'revoke') {
+  const field = body.field ?? 'default';
+  if (typeof field !== 'string' || !/^[a-zA-Z0-9_一-龥-]{1,40}$/u.test(field)) throw new PolicyError('invalid-lesson', '偏好欄位無效');
+  const control = ['disable', 'reset'].includes(body.action);
+  if (control) {
+    if (body.latest !== view.latest || body.attemptId !== task.currentAttemptId || !guidance(state, task, binding, nowMs))
+      throw new PolicyError('revision-refused', '請更新偏好紀錄');
+    version = view.latest + 1;
+    (task.team.lessons ??= []).push({ skillId: skillFor(task.prompt).id, attemptId: task.currentAttemptId,
+      field, version, action: body.action, approvedAt: at });
+  } else if (body.action === 'revoke') {
     const previous = task.team.lessons?.find(l => l.version === body.version && l.attemptId === body.attemptId);
-    if (!previous || previous.revokedAt) throw new PolicyError('revision-refused', '請更新修正紀錄');
+    if (!previous || previous.action || previous.revokedAt) throw new PolicyError('revision-refused', '請更新修正紀錄');
     previous.revokedAt = at;
     version = previous.version;
   } else {
-    if (body.action !== 'approve' || !view.eligible || body.attemptId !== task.currentAttemptId ||
+    if (body.action !== 'approve' || task.status !== 'done' || !current(task).revisionFeedback || current(task).referenceRetry ||
+        view.versions.some(l => !l.action && l.attemptId === task.currentAttemptId && fieldOf(l) === field) || body.attemptId !== task.currentAttemptId ||
         body.latest !== view.latest || !guidance(state, task, binding, nowMs)) {
       throw new PolicyError('revision-refused', '請確認 Omi 已連線，並重新檢查最新一次交件與修正紀錄');
     }
@@ -134,10 +163,10 @@ export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) 
     version = view.latest + 1;
     (task.team.lessons ??= []).push({
       skillId: skillFor(task.prompt).id, attemptId: task.currentAttemptId,
-      text, version, approvedAt: at, expiresAt: nowMs + lifetime,
+      field, text, version, approvedAt: at, expiresAt: nowMs + lifetime,
     });
   }
   ledger.save(state);
   ledger.appendEvent('owner-lesson-' + body.action, { taskId, attemptId: body.attemptId, version }, nowMs);
-  return { version };
+  return { version, ...(body.action === 'reset' ? { inherited: view.inherited?.[field] ?? null } : {}) };
 }

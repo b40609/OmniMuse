@@ -118,7 +118,7 @@ export function sliceMemory({
     if (srcOwner !== effectiveMemberId) continue;
     if (!isAllowedMemoryPath(src.path)) continue;
     if (src.personalOnly && !effectivePersonal) continue;
-    if (targetProject && src.project.toLowerCase() !== targetProject && src.project !== '*') continue;
+    if (src.project.toLowerCase() !== targetProject && src.project !== '*') continue;
     if (!existsSync(src.path)) continue;
     let stat;
     try { stat = statSync(src.path); } catch { continue; }
