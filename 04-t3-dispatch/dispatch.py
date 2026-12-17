@@ -128,12 +128,12 @@ def classify(err):
 
 def parse_reset_sec(err):
     import re
-    m = re.search(r"resets in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?",
+    m = re.search(r"resets in\s+(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?",
                   (err or "").lower())
     if not m or not any(m.groups()):
         return None
-    h, mi, sec = (int(g or 0) for g in m.groups())
-    return h * 3600 + mi * 60 + sec
+    days, h, mi, sec = (int(g or 0) for g in m.groups())
+    return (days * 24 + h) * 3600 + mi * 60 + sec
 
 def historical_run(thread_id, run_id):
     # CLI show only exposes the latest status. Never borrow it for an older run.
@@ -303,6 +303,9 @@ def checkpoint(data):
 def dispatch_task():
     attempts = []
     for idx, cand in enumerate(cfg["candidates"]):
+        if any(a["provider"] == cand["provider"] and a["result"] in ("quota", "provider_disabled")
+               for a in attempts):
+            continue
         # Do not let a disconnect during rotation revive the previous candidate.
         checkpoint({"starting": True, "attempts": attempts})
         # Message via stdin ("-"): putting it on the t3.cmd command line lets
@@ -423,6 +426,8 @@ def record_quota(attempts):
         for att in attempts:
             if att.get("result") == "quota":
                 reset = att.get("reset_sec") or COOLDOWN_SEC
+                if exhausted_until(st, att["provider"]) >= now + reset:
+                    continue
                 st[att["provider"]] = {"until": now + reset,
                                        "reason": (att.get("error") or "")[:200],
                                        "recorded_at": now}
@@ -439,9 +444,10 @@ def rotation_candidates():
               "option": "thought_level=medium"} for p in pool]
     cands += [{"provider": p, "model": "claude-sonnet-5-5",
                "option": "thought_level=medium"} for p in pool]
-    cands.append({"provider": "codex", "model": "gpt-6.3-astra",
-                  "options": ["reasoningEffort=high",
-                              f"serviceTier={codex_service_tier()}"]})
+    if exhausted_until(st, "codex") <= now:
+        cands.append({"provider": "codex", "model": "gpt-6.3-astra",
+                      "options": ["reasoningEffort=high",
+                                  f"serviceTier={codex_service_tier()}"]})
     return cands
 
 
@@ -634,6 +640,9 @@ def main(argv=None):
         print(json.dumps(plan, ensure_ascii=False))
         return 0
 
+    if not candidates:
+        print(json.dumps({"ok": False, "error": "all_providers_cooling_down"}))
+        return 1
     result = submit(cfg)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result.get("ok") else 1

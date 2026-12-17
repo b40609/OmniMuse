@@ -227,6 +227,7 @@ export function createNativeMuseProtocol({
         throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
       }
       b.lastWorkerActivityAt = new Date(nowMs).toISOString();
+      if (b.backgroundReplyVerified) b.lastPollAt = b.lastWorkerActivityAt;
       return store.publicBinding(b);
     });
 

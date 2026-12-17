@@ -32,6 +32,13 @@ let server;
 let handler;
 server = http.createServer((req, res) => {
   const path = req.url.split('?')[0];
+  if (path === '/fixture/question') {
+    const ledger = handler.ledger;
+    const task = ledger.listTasks().find(t => !t.team && t.title === '行動端整合實測任務');
+    ledger.askQuestion(task.taskId, task.currentAttemptId, { requestId: 'which', question: '哪一週？' });
+    res.end('ok');
+    return;
+  }
   if (path === '/fixture/revised') {
     const ledger = handler.ledger;
     const root = ledger.listTasks().find(t => t.team);
@@ -68,7 +75,7 @@ server.listen(0, '127.0.0.1', () => {
   for (const workerId of ['muse-trial', 'omi', 'fixture-second']) {
     const { binding } = handler.nativeStore.createPairing({ workerId });
     handler.nativeStore.mutate(s => Object.assign(s.bindings[binding.bindingId], {
-      status: 'ready', backgroundReplyVerified: true, teamEnabled: workerId === 'omi', teamConnected: workerId === 'omi',
+      status: 'ready', backgroundReplyVerified: true, lastSignalAt: new Date().toISOString(), teamEnabled: workerId === 'omi', teamConnected: workerId === 'omi',
     }));
   }
   console.log(JSON.stringify({ port, origin }));
@@ -121,6 +128,10 @@ def main():
             owner_url = f"{origin}/operator/orchestrator"
 
             console_errors = []
+            network_errors = []
+            def observe(context):
+                context.on('response', lambda r: network_errors.append((phase[0], r.status)) if r.status >= 400 else None)
+                context.on('requestfailed', lambda r: network_errors.append((phase[0], r.failure)))
             page_errors = []
             phase = ["init"]
 
@@ -130,6 +141,7 @@ def main():
 
                 # --- Context 1: Owner Private Console (4 tabs) ---
                 owner_ctx = browser.new_context(**device, color_scheme="dark")
+                observe(owner_ctx)
                 page = owner_ctx.new_page()
                 page.on("console", lambda m: console_errors.append({"app": "owner", "phase": phase[0], "text": m.text}) if m.type == "error" else None)
                 page.on("pageerror", lambda e: page_errors.append(f"owner:{e}"))
@@ -142,10 +154,26 @@ def main():
                 assert m_inbox["overflow"] <= 0, m_inbox
                 assert m_inbox["minTouchHeight"] >= 44.0, m_inbox
                 page.wait_for_selector('#quick-submit:enabled')
-                page.set_viewport_size({"width": 360, "height": 760})
+                page.set_viewport_size({"width": min(360, device['viewport']['width']), "height": 760})
                 assert check_viewport_metrics(page)["overflow"] <= 0
                 assert '新增 Muse' in page.inner_text('#home-add')
                 assert '2 位助手可接單' in page.inner_text('#path-helpers')
+                assert page.locator('#home-add').bounding_box()['y'] < 400
+                page.click('#chat-example summary')
+                assert '請另一位助手' in page.inner_text('#chat-example')
+                page.click('#chat-example summary')
+                def sleeping_fixture(route):
+                    data = route.fetch().json()
+                    binding = next(b for b in data["nativeBindings"] if b["workerId"] == "fixture-second")
+                    binding["recentContact"] = False
+                    data["teamHelperIds"].remove("fixture-second")
+                    route.fulfill(json=data)
+                page.route("**/operator/api/status", sleeping_fixture)
+                page.click('#refresh-btn')
+                page.wait_for_selector('#quiet-workers:has-text("松子")')
+                assert "1 位助手可接單" in page.inner_text('#path-helpers')
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                page.unroute("**/operator/api/status", sleeping_fixture)
                 def solo_fixture(route):
                     data = route.fetch().json()
                     data["teamHelperIds"] = []
@@ -186,7 +214,7 @@ def main():
                 def ready_fixture(route):
                     data = route.fetch().json()
                     new = next(b for b in data["nativeBindings"] if b["workerLabel"] == "小禾")
-                    new.update(status="ready", paired=True, backgroundReplyVerified=True)
+                    new.update(status="ready", paired=True, backgroundReplyVerified=True, recentContact=True)
                     data["teamHelperIds"].append(new["workerId"])
                     route.fulfill(json=data)
                 page.route("**/operator/api/status", ready_fixture)
@@ -232,6 +260,7 @@ def main():
                 page.click('#quick-submit')
                 page.wait_for_selector('#tasks .step-track')
                 assert '等待 Omi' in page.inner_text('#tasks .step-track')
+                assert '還沒接單' in page.inner_text('#tasks .queue-note')
                 def compare_fixture(route):
                     data = route.fetch().json()
                     team = data["tasks"][0]["team"]
@@ -294,6 +323,24 @@ def main():
                 m_tasks = check_viewport_metrics(page)
                 assert m_tasks["overflow"] <= 0, m_tasks
                 assert m_tasks["minTouchHeight"] >= 44.0, m_tasks
+                assert page.request.post(origin + "/fixture/question").ok
+                page.click('#refresh-btn')
+                page.click('#tasks button:has-text("哪一週")')
+                assert page.locator('#attention-list input').evaluate('(el) => el === document.activeElement')
+                assert '1 件事' in page.inner_text('#attention-jump')
+                page.fill('#attention-list input', '下週一')
+                draft = page.query_selector('#attention-list input')
+                with page.expect_response("**/operator/api/status"):
+                    page.click('#refresh-btn')
+                draft.wait_for_element_state("hidden")
+                assert page.input_value('#attention-list input') == '下週一'
+                page.set_viewport_size({"width": 1280, "height": 900})
+                assert check_viewport_metrics(page)["overflow"] <= 0
+                assert page.locator('#quick-form').bounding_box()['x'] < page.locator('#attention-list').bounding_box()['x']
+                page.set_viewport_size(device['viewport'])
+                page.click('#attention-jump')
+                page.click('#attention-list button:has-text("送出回覆")')
+                page.wait_for_selector('#attention-jump', state='hidden')
 
                 # Routines
                 phase[0] = "owner-routines"
@@ -332,6 +379,7 @@ def main():
 
                 # --- Context 2: Friend Public Portal (/app, 5 tabs) ---
                 friend_ctx = browser.new_context(**device, color_scheme="dark")
+                observe(friend_ctx)
                 fpage = friend_ctx.new_page()
                 fpage.on("console", lambda m: console_errors.append({"app": "friend", "phase": phase[0], "text": m.text}) if m.type == "error" else None)
                 fpage.on("pageerror", lambda e: page_errors.append(f"friend:{e}"))
@@ -378,6 +426,26 @@ def main():
                 fpage.fill('#worker-create-form input[name="label"]', "小明的 Muse")
                 fpage.click('#worker-create-form button[type="submit"]')
                 fpage.wait_for_selector('#own-workers-list .row-item')
+                fpage.click('#own-workers-list button:has-text("取得連接指令")')
+                fpage.wait_for_selector('#pair-help:has-text("Connect")')
+                assert fpage.is_hidden('#pair-next')
+                assert check_viewport_metrics(fpage)["overflow"] <= 0
+                def member_ready(route):
+                    data = route.fetch().json()
+                    worker = next(w for w in data["accessibleWorkers"] if w["ownership"] == "own")
+                    worker.update(ready=True, nativeBindingStatus="ready")
+                    route.fulfill(json=data)
+                fpage.route("**/api/member/v1/me", member_ready)
+                fpage.click('#refresh-btn')
+                fpage.wait_for_selector('#pair-next')
+                assert fpage.input_value('#pair-textarea') == ''
+                fpage.click('#pair-next')
+                assert fpage.input_value('#dispatch-target-track input:checked') != 'auto'
+                assert not fpage.request.get(origin + '/api/member/v1/tasks').json()['tasks']
+                fpage.unroute("**/api/member/v1/me", member_ready)
+                fpage.click('#refresh-btn')
+                fpage.wait_for_selector('#dispatch-btn:disabled')
+                fpage.click('#dispatch-target-track .seg-opt span:has-text("自動選擇")')
                 fpage.click('.mob-nav [data-tab="dispatch"]')
                 assert fpage.is_disabled('#dispatch-btn')
 
@@ -437,12 +505,18 @@ def main():
                 page.wait_for_function("() => document.querySelector('#owner-inspections-list')?.textContent.includes('小明的私密京都行程')")
 
                 # Strict CSP zero console/page errors BEFORE screenshots
+                assert not network_errors, network_errors
                 assert not console_errors, f"Console errors: {console_errors}"
                 assert not page_errors, f"Page errors: {page_errors}"
 
                 if shot_dir:
                     Path(shot_dir).mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(Path(shot_dir) / "owner-members-dark.png"))
+                    page.click('.mob-nav [data-tab="inbox"]')
+                    page.wait_for_selector('#toast.show', state='hidden')
+                    page.screenshot(path=str(Path(shot_dir) / "home.png"), scale="css")
+                    page.set_viewport_size({"width": 1280, "height": 900})
+                    page.screenshot(path=str(Path(shot_dir) / "desktop.png"), scale="css")
                     fpage.click('.mob-nav [data-tab="access"]')
                     fpage.wait_for_selector('#panel-access:not([hidden])')
                     fpage.screenshot(path=str(Path(shot_dir) / "friend-access-dark.png"))
@@ -464,6 +538,7 @@ def main():
                     "auth": m_f_auth, "inbox": m_f_inbox, "dispatch": m_f_dispatch,
                     "tasks": m_f_tasks, "notes": m_f_notes, "access": m_f_access,
                 },
+                "networkErrors": 0,
                 "consoleErrors": 0,
                 "pageErrors": 0,
             }, ensure_ascii=False))

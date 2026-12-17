@@ -4,7 +4,7 @@
 // and transparent break-glass inspection notices & consent.
 
 import { OWNER_MEMBER_ID, PolicyError, decideRoute } from './policy.mjs';
-import { isReady } from './native/team.mjs';
+import { canAutoAssign } from './native/team.mjs';
 import { sliceMemory } from './memory.mjs';
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { renderMemberPortalPage } from './member-ui.mjs';
@@ -214,7 +214,8 @@ export function createMemberHandler({
           const isOwn = (w.ownerMemberId || OWNER_MEMBER_ID) === memberId;
           const grant = grantsByWorker[id] || null;
           const activeBinding = isOwn ? (bindingsByWorker.get(id) || null) : null;
-          const ready = isReady(isOwn ? activeBinding : nativeStore.getActiveBindingForWorker(id), w.ownerMemberId) &&
+          const binding = isOwn ? activeBinding : nativeStore.getActiveBindingForWorker(id);
+          const ready = canAutoAssign(binding, w.ownerMemberId, ledgerState) &&
             decideRoute({ actorMemberId: memberId, requestedTarget: id, allowedWorkerIds, grantsByWorker,
               sourceTrust: 'member', kind: 'background', t3Allowed: false }, ledgerState).allowed;
           return {
@@ -305,8 +306,10 @@ export function createMemberHandler({
         if (body.requestedTarget === 't3') {
           throw new PolicyError('t3-permission-denied', 'Friends are not permitted to dispatch tasks to owner T3');
         }
-        const candidates = body.live === false ? allowedWorkerIds : allowedWorkerIds.filter(id =>
-          isReady(nativeStore.getActiveBindingForWorker(id), ledgerState.workers[id]?.ownerMemberId));
+        const candidates = body.live === false ? allowedWorkerIds : allowedWorkerIds.filter(id => {
+          const binding = nativeStore.getActiveBindingForWorker(id);
+          return canAutoAssign(binding, ledgerState.workers[id]?.ownerMemberId, ledgerState);
+        });
         const memberSources = memberStore.getMemberMemorySources(memberId);
         const contextSlice = sliceMemory({
           project: '*',

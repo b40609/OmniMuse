@@ -3,7 +3,7 @@
 // Also instantiates and exposes the isolated public Member Portal handler (/app, /api/member/v1/*).
 
 import { randomUUID } from 'node:crypto';
-import { comparison, coordinatorInstructions, isReady, roster, teamRequest } from './native/team.mjs';
+import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
 import { changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
 import { requirementsFor, missingRequirements } from './native/requirements.mjs';
@@ -99,11 +99,24 @@ export function createOrchestratorHandler({
     allowedOrigins: memberAllowedOrigins,
   });
 
+  // Preserve explicit queues (including a sleeping primary) and dry runs.
+  // Use the same candidate set for preview and submission.
+  function dispatchAccess(actor, state, body, nowMs = Date.now()) {
+    const access = memberStore.getAccessibleWorkers(actor, state.workers, nowMs);
+    if (!body.live || (body.requestedTarget && body.requestedTarget !== 'auto')) return access;
+    return { ...access, allowedWorkerIds: access.allowedWorkerIds.filter(id => {
+      if (id === 't3') return true;
+      const binding = nativeStore.getActiveBindingForWorker(id);
+      const owner = state.workers[id]?.ownerMemberId;
+      return id === 'omi' ? isReady(binding, owner) : canAutoAssign(binding, owner, state, nowMs);
+    }) };
+  }
+
   async function submitAndWake(body, nowMs = Date.now()) {
     const actorMemberId = body.actorMemberId || body.ownerMemberId || OWNER_MEMBER_ID;
     const isOwner = actorMemberId === OWNER_MEMBER_ID;
     const state = ledger.load();
-    const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(actorMemberId, state.workers, nowMs);
+    const { allowedWorkerIds, grantsByWorker } = dispatchAccess(actorMemberId, state, body, nowMs);
     const preview = decideRoute(
       { ...body, actorMemberId, allowedWorkerIds, grantsByWorker },
       state,
@@ -191,8 +204,14 @@ export function createOrchestratorHandler({
     try {
       if (req.method === 'GET' && sub === '/status') {
         const summary = ledger.getSummary();
-        summary.nativeBindings = nativeStore.listBindings();
-        summary.teamHelperIds = roster(ledger.load(), nativeStore, Date.now()).map(w => w.id);
+        const nowMs = Date.now();
+        const state = ledger.load();
+        summary.nativeBindings = nativeStore.listBindings().map(b => ({
+          ...b, recentContact: hasRecentContact(b, nowMs),
+          waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
+            waitingForPoll(b, state.tasks, nowMs),
+        }));
+        summary.teamHelperIds = roster(state, nativeStore, nowMs).map(w => w.id);
         summary.accessibleWorkerIds = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, summary.workers).allowedWorkerIds;
         const rList = routines.list();
         summary.routinesCount = rList.length;
@@ -631,7 +650,7 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && sub === '/route') {
         const body = await readJsonBody(req);
         const state = ledger.load();
-        const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
+        const { allowedWorkerIds, grantsByWorker } = dispatchAccess(OWNER_MEMBER_ID, state, body);
         const decision = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
         if (body.live === true && decision.target === 't3' && !body.projectPath?.trim()) {
           decision.allowed = false;
@@ -663,7 +682,7 @@ export function createOrchestratorHandler({
           }
           if (body.reference) team.reference = ownerReference(body.reference);
         }
-        const { allowedWorkerIds, grantsByWorker } = memberStore.getAccessibleWorkers(OWNER_MEMBER_ID, state.workers);
+        const { allowedWorkerIds, grantsByWorker } = dispatchAccess(OWNER_MEMBER_ID, state, body);
         const preview = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
         const targetWorker = preview.target ? state.workers[preview.target] : null;
         if (body.live === true && preview.target === 't3' && !body.projectPath?.trim()) {

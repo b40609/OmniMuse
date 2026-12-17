@@ -312,7 +312,7 @@ const css = `
   button.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #ffffff;
+    color: var(--surface);
   }
   button.primary:hover:not(:disabled) {
     background: var(--accent-hover);
@@ -799,7 +799,7 @@ const css = `
   .workspace-nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
   .workspace-nav button { justify-content: space-between; padding: 16px; }
   .progress-link { display: flex; width: 100%; align-items: center; justify-content: space-between; text-align: left; gap: 8px; padding: 14px; background: none; border-radius: 0; border-width: 0 0 1px; white-space: normal; }
-  .progress-link span:first-child { overflow-wrap: anywhere; }
+  .progress-link span:first-child { overflow-wrap: anywhere; line-height: 1.55; }
   .progress-link .pill { flex: none; }
   .muse-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 11px; background: var(--accent-soft); color: var(--accent-ink); margin-right: 8px; }
   .skill-form { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
@@ -819,6 +819,21 @@ const css = `
   .team-note button { justify-self: start; white-space: normal; }
   #add-muse, #pair-wizard, #team-setup, #tasks article, #attention-list { scroll-margin-top: 140px; }
   .goal-box .actions-row { gap: 8px; }
+  #home-add { background: var(--accent-ink); color: var(--surface); flex-shrink: 0; }
+  #attention-jump { width: 100%; justify-content: space-between; text-align: left;
+    background: var(--warn-soft); color: var(--warn); border-color: currentColor;
+    padding: 12px 16px; white-space: normal; line-height: 1.5; overflow-wrap: anywhere; }
+  .queue-note { padding: 10px 12px; border-inline-start: 3px solid var(--accent);
+    background: var(--surface-2); color: var(--ink); font-size: 14px; line-height: 1.55; }
+  .queue-note.delayed { border-color: var(--warn); background: var(--warn-soft); }
+  #chat-example { font-size: 14px; line-height: 1.6; color: var(--ink-2); }
+  #chat-example summary { cursor: pointer; color: var(--accent-ink); min-height: 44px; padding-block: 10px; }
+  @media (min-width: 960px) {
+    #panel-inbox:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+    #paused-banner, #attention-jump { grid-column: 1 / -1; }
+    #quick-form { grid-column: 1; grid-row: span 3; }
+    #panel-inbox > .section, #panel-inbox > .stat-strip { grid-column: 2; }
+  }
   .seg-opt span { overflow-wrap: anywhere; white-space: normal; }
   .panel > .back-link { justify-self: start; }
   @media (max-width: 440px) {
@@ -1014,7 +1029,7 @@ const js = `
     }
 
     // Inbox badge count
-    const n = (summary?.attention?.totalItems || 0) + (paused ? 1 : 0);
+    const n = summary?.attention?.totalItems || 0;
     for (const b of document.querySelectorAll('.inbox-badge')) {
       if (n > 0) {
         b.textContent = String(n);
@@ -1023,6 +1038,13 @@ const js = `
         b.classList.add('hidden');
       }
     }
+
+    const attention = summary.attention;
+    const first = attention.pendingGrantApprovals?.[0]?.workerLabel || attention.questions?.[0]?.title ||
+      attention.stopConfirmations?.[0]?.title || '檢查額度與待辦';
+    $('attention-jump').hidden = !attention.totalItems;
+    $('attention-jump').textContent = '有 ' + attention.totalItems + ' 件事等你處理　' + first.slice(0, 35) + '　查看 ↓';
+    $('attention-jump').onclick = () => go('attention-list');
 
     // KPI strip
     $('kpi-attention').textContent = String(summary?.attention?.totalItems || 0);
@@ -1033,6 +1055,7 @@ const js = `
 
   function renderInbox(summary) {
     const list = $('attention-list');
+    const drafts = new Map([...list.querySelectorAll('input[data-question]')].map(el => [el.dataset.question, el.value]));
     list.textContent = '';
     const attn = summary?.attention || { totalItems: 0, questions: [], stopConfirmations: [], providerLimits: [] };
 
@@ -1093,7 +1116,7 @@ const js = `
       top.className = 'row-top';
       const title = document.createElement('div');
       title.className = 'row-title';
-      title.textContent = q.title + '（' + q.worker + ' 提問）';
+      title.textContent = q.title + '（' + displayName(q.worker) + ' 提問）';
       const pill = document.createElement('span');
       pill.className = 'pill warn';
       pill.textContent = '等你回覆';
@@ -1105,6 +1128,10 @@ const js = `
       const input = document.createElement('input');
       input.type = 'text';
       input.placeholder = '輸入你的決定讓原任務接續執行…';
+      input.dataset.question = JSON.stringify([q.taskId, q.attemptId, q.requestId]);
+      input.id = 'reply-' + q.taskId;
+      input.setAttribute('aria-label', '回覆 ' + q.title);
+      input.value = drafts.get(input.dataset.question) || '';
 
       const row = document.createElement('div');
       row.className = 'actions-row';
@@ -1595,7 +1622,9 @@ const js = `
       const meta = document.createElement('div');
       meta.className = 'row-meta num';
       const parts = [w.specialty, '今日已派 ' + w.dailyUsed + ' / ' + w.selfBudget.dailyTaskCap, '進行中 ' + w.activeAttempts].filter(Boolean);
-      if (activeBinding?.lastSignalAt) parts.push('最近回應 ' + relTime(activeBinding.lastSignalAt));
+      if (activeBinding?.lastSignalAt) parts.push('最近訊號 ' + relTime(activeBinding.lastSignalAt));
+      if (activeBinding?.lastPollAt) parts.push('最近查收 ' + relTime(activeBinding.lastPollAt));
+      if (ready(activeBinding) && (!activeBinding.recentContact || activeBinding.waitingForPoll) && !w.primary) parts.push('暫停自動分派，請這位 Muse 檢查待辦');
       meta.textContent = parts.join(' · ');
 
       const row = document.createElement('div');
@@ -2264,25 +2293,42 @@ const js = `
     $('path-team').classList.toggle('met', !!connected);
     $('path-helpers').classList.toggle('met', !!helpers.length);
     $('path-helpers').textContent = helpers.length + ' 位助手可接單';
+    const quiet = (state.summary?.nativeBindings || []).filter(b => b.ownerMemberId === 'owner' &&
+      ready(b) && b.workerId !== 'omi' && b.recentContact === false);
+    const stalled = (state.summary?.nativeBindings || []).filter(b => b.ownerMemberId === 'owner' &&
+      ready(b) && b.workerId !== 'omi' && b.recentContact && b.waitingForPoll);
+    $('quiet-workers').hidden = !quiet.length && !stalled.length;
+    const names = group => group.map(b => displayName(b.workerId)).join('、');
+    $('quiet-workers').textContent = [
+      quiet.length && names(quiet) + ' 已連接，但近 5 分鐘沒有訊號或查收。',
+      stalled.length && names(stalled) + ' 有連線訊號，但已等 5 分鐘仍未查收。',
+      '暫不自動分派。可請助手檢查待辦，不必重送。',
+    ].filter(Boolean).join(' ');
     $('setup-link').hidden = !!connected;
     $('setup-link').textContent = linked ? '設定 Omi 分工' : '連接 Omi';
     $('direct-omi').hidden = !!connected || !ids.includes('omi') || mode === 'to:omi';
     $('use-team').hidden = !connected || (!direct && !needsHelp);
     $('copy-goal').hidden = !!direct;
     $('quick-submit').disabled = !allowed || state.summary?.paused?.active || !!state.sending;
-    $('goal-help').textContent = direct
+    const selected = active(direct ? target : 'omi');
+    $('goal-help').textContent = allowed && selected?.recentContact === false
+      ? displayName(selected.workerId) + ' 最近沒有回應。交辦後會先排隊，等它醒來查收。'
+      : direct
       ? (allowed ? '只交給 ' + displayName(target) + '，不附加主機記憶，不會自動改派。' : '這位 Muse 目前無法接單，請重新選擇。')
       : !connected ? (linked ? 'Omi 可以直接接單。想讓它拆解工作、核對需求，請先設定分工。' : '先連接 Omi，或從選單指定已連接的 Muse。')
       : !ids.includes('omi') ? 'Omi 目前無法接單，請到「我的 Muse」檢查額度或改成指定其他人。'
       : needsHelp ? '需要兩位可接單的助手。可先選「Omi 智慧分工」，或到「我的 Muse」新增助手。'
       : mode === 'project' ? '兩位助手會分別查同一個關鍵事實。若缺少原文，Omi 會等你補上再結案。'
-      : !helpers.length ? '目前由 Omi 自己處理。新增或重新連接助手後，就能一起分工。'
+      : !helpers.length ? '目前由 Omi 自己處理。助手可接單後就能一起分工。'
       : 'Omi 可自行處理，或依專長、過往交件與忙碌程度選人。需要兩人獨立核對，請選「拆解與驗證」。';
   }
 
   function renderWorkspace() {
     const b = active('omi');
     const linked = teamOnline();
+    $('chat-start').textContent = !linked ? '首次使用請先到「我的 Muse」連接 Omi、啟用分工，將協作指令貼到 Omi 私人對話並確認名單。'
+      : state.summary.teamHelperIds?.length ? '分工已啟用。直接在 Omi 私人對話說出目標即可，例如'
+      : '目前只有 Omi 能處理。先新增助手並等背景測試通過，就能這樣交辦。';
     $('start-team').hidden = !linked;
     $('team-help').textContent = linked
       ? (state.summary.teamHelperIds?.length ? '可接單的助手有 ' + state.summary.teamHelperIds.map(displayName).join('、') + '。可直接回首頁交辦，也能在 Omi 私人對話說出目標。'
@@ -2342,7 +2388,7 @@ const js = `
     const list = $('recent-tasks');
     list.replaceChildren();
     const mine = state.tasks.filter(t => !t.redacted && t.ownerMemberId === 'owner' && !t.teamRoot && t.status !== 'cancelled');
-    const finished = t => Number(t.status === 'done');
+    const finished = t => t.status === 'waiting_input' ? -1 : Number(t.status === 'done');
     mine.sort((a, b) => finished(a) - finished(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     $('recent-section').hidden = !mine.length;
     for (const t of mine.slice(0, 5)) {
@@ -2352,7 +2398,8 @@ const js = `
       title.textContent = t.title;
       const pill = document.createElement('span');
       pill.className = pillClass(t.status);
-      pill.textContent = statusLabel(t.status);
+      const attempt = t.attempts.find(a => a.attemptId === t.currentAttemptId);
+      pill.textContent = t.status === 'queued' ? '等 ' + displayName(attempt?.worker) + ' 接單' : statusLabel(t.status);
       btn.append(title, pill);
       btn.onclick = () => {
         document.querySelector('[data-filter="all"]').click();
@@ -2429,8 +2476,23 @@ const js = `
     if (task.pendingQuestion) {
       const answer = document.createElement('button');
       answer.textContent = '回覆問題 · ' + task.pendingQuestion.question;
-      answer.onclick = () => { switchTab('inbox'); go('attention-list'); };
+      answer.onclick = () => {
+        switchTab('inbox');
+        const reply = $('reply-' + task.taskId);
+        if (reply) { reply.focus(); reply.scrollIntoView({ block: 'center' }); }
+        else go('attention-list');
+      };
       item.append(answer);
+    }
+    if (task.status === 'queued' && cur?.stopState === 'none' && active(cur.worker) && !task.grantId) {
+      const note = document.createElement('div');
+      const mins = Math.max(0, Math.floor((Date.now() - Date.parse(cur.createdAt)) / 60000));
+      const quiet = !active(cur.worker).recentContact;
+      note.className = 'queue-note' + (quiet || mins >= 5 ? ' delayed' : '');
+      note.textContent = displayName(cur.worker) + ' 還沒接單，已等 ' + (mins ? mins + ' 分鐘。' : '不到 1 分鐘。') +
+        (quiet ? '最近沒有收到訊號。可在這位 Muse 的私人對話請它檢查待辦，不必重送。'
+          : mins >= 5 ? '有連線訊號，但還沒領取工作。可請它檢查待辦，不必重送。' : '接單後會顯示執行中。');
+      item.append(note);
     }
     if (!task.team) return;
     const track = document.createElement('div');
@@ -2772,7 +2834,7 @@ const js = `
       const res = await api('/tasks', 'POST', formPayload());
       $('task-form').reset();
       $('route-preview').classList.add('hidden');
-      showToast('已送出，等待 ' + displayName(res.attempt.worker) + ' 回報');
+      showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
       await refresh();
       switchTab('tasks');
     } catch (err) {
@@ -2901,7 +2963,7 @@ const js = `
         !['inbox', 'workers', 'tasks'].includes(state.tab) || state.confirmingRevokeId ||
         state.revisingTaskId || state.inspectingTaskId || document.querySelector('.panel:not([hidden]) details[open]') ||
         document.activeElement?.matches('input, textarea, select') ||
-        document.querySelector('#attention-list textarea:not(:placeholder-shown)')) return;
+        document.querySelector('#attention-list input:not(:placeholder-shown)')) return;
     refresh();
   }, 8000);
 `;
@@ -2970,6 +3032,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
       </div>
     </div>
 
+    <button type="button" id="attention-jump" hidden></button>
     <form class="goal-box" id="quick-form">
       <div class="row-top">
         <div class="identity">
@@ -2998,6 +3061,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
       <div class="team-path" aria-label="Omi 分工準備狀態">
         <span id="path-link">連接 Omi</span><span id="path-team">啟用分工</span><span id="path-helpers">助手</span>
       </div>
+      <div id="quiet-workers" class="queue-note delayed" hidden></div>
       <details class="team-note" id="source-option" hidden>
         <summary>提供核對原文（選填）</summary>
         <label class="hint" for="reference">貼上含關鍵事實的原句，僅供系統比對。兩位助手不會收到這段文字。</label>
@@ -3010,6 +3074,12 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
         <button type="button" id="sample" class="sm">試填一個例子</button>
         <button type="button" id="copy-goal" class="sm">複製給 Omi</button>
       </div>
+      <details id="chat-example">
+        <summary>想在 Omi 私人對話直接交辦？</summary>
+        <p id="chat-start"></p>
+        <p>「請另一位助手比較這兩份報價，你再核對設定費，告訴我第一年哪個便宜。缺資料先問我。」</p>
+        <p>在這裡按「複製給 Omi」只會複製文字。貼到私人對話送出後，可在「任務」追蹤進度，不必再按一次交辦。</p>
+      </details>
     </form>
     <div class="stat-strip" aria-label="核心指標">
       <div class="stat-cell"><span class="stat-label">待你拍板</span><span id="kpi-attention" class="stat-val">0</span></div>

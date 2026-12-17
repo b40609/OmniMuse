@@ -178,6 +178,22 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual((event["dispatchId"], event["state"]), (first["dispatchId"], "ready"))
         self.assertEqual(self.calls.count("start"), 1)
 
+    def test_quota_skips_second_model_on_same_account_and_keeps_longest_reset(self):
+        self.config["candidates"].extend([{"provider": "example", "model": "another"},
+                                          {"provider": "backup", "model": "test"}])
+        result = self.run_helper({"error": "quota exceeded resets in 4d 2h 5m"},
+                                 START, show(providerInstanceId="backup"))
+        self.assertEqual(result["provider"], "backup")
+        self.assertEqual(self.calls.count("start"), 2)
+        self.assertEqual(result["attempts"][0]["reset_sec"], 98 * 3600 + 300)
+        with patch("time.time", return_value=1000):
+            dispatch.record_quota(result["attempts"])
+            dispatch.record_quota([{"provider": "example", "result": "quota", "reset_sec": 20},
+                                   {"provider": "codex", "result": "quota", "reset_sec": 60}])
+            self.assertEqual(dispatch.exhausted_until(dispatch.load_state(), "example"), 1000 + 98 * 3600 + 300)
+            with patch.dict("os.environ", {"OMI_DISPATCH_ORDER": "example"}):
+                self.assertEqual(dispatch.rotation_candidates(), [])
+
     def test_quota_not_extended_on_every_sweep(self):
         self.config["candidates"].append({"provider": "backup", "model": "test"})
         running = show("running", providerInstanceId="backup")

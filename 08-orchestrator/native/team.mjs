@@ -16,13 +16,42 @@ export function isReady(binding, owner) {
   return !!owner && binding?.ownerMemberId === owner && binding.status === 'ready' && binding.backgroundReplyVerified === true;
 }
 
+// A saved pairing survives sleep. Only recent detector or authenticated poll
+// activity makes an assistant eligible for a NEW automatic assignment.
+// A fresh readiness reply bridges the first poll on a new connection.
+const CONTACT_WINDOW_MS = 5 * 60_000;
+export function hasRecentContact(binding, nowMs = Date.now()) {
+  const cutoff = nowMs - CONTACT_WINDOW_MS;
+  return [binding?.lastSignalAt ?? binding?.lastVerifiedReplyAt, binding?.lastPollAt]
+    .some(value => Date.parse(value) > cutoff && Date.parse(value) <= nowMs);
+}
+
+// A detector can keep signalling while its worker never fetches the queue.
+// Do not pile new work on top of an uncollected job or replay the old job.
+export function waitingForPoll(binding, tasks, nowMs = Date.now()) {
+  if (!binding) return false;
+  const last = Date.parse(binding.lastPollAt);
+  return tasks.some(task => {
+    if (task.status !== 'queued') return false;
+    const attempt = current(task);
+    if (attempt?.worker !== binding.workerId || attempt.stopState !== 'none') return false;
+    const queued = Date.parse(attempt.createdAt);
+    return nowMs - queued >= CONTACT_WINDOW_MS && !(last >= queued && last <= nowMs);
+  });
+}
+
+export function canAutoAssign(binding, owner, state, nowMs = Date.now()) {
+  return isReady(binding, owner) && hasRecentContact(binding, nowMs) && !waitingForPoll(binding, state.tasks, nowMs);
+}
+
 export function coordinator(binding) {
   return binding?.workerId === 'omi' && isReady(binding, OWNER) && binding.teamEnabled === true;
 }
 
-function candidatesFor(state, store, nowMs) {
+function candidatesFor(state, store, nowMs, continuing = false) {
   const bindings = new Map(store.listBindings({ ownerMemberId: OWNER })
-    .filter(b => isReady(b, OWNER)).map(b => [b.workerId, b.bindingId]));
+    .filter(b => continuing ? isReady(b, OWNER) : canAutoAssign(b, OWNER, state, nowMs))
+    .map(b => [b.workerId, b.bindingId]));
   return Object.values(state.workers)
     .filter(w => own(w) && !w.primary && w.channel !== 't3' && bindings.has(w.id))
     .filter(w => decideRoute({ ...workerInput, requestedTarget: w.id }, state, nowMs).allowed)
@@ -141,7 +170,7 @@ export function followUp({ ledger, store, binding, body, nowMs }) {
     return { taskId: child.taskId, workerId: step.workerId, status: result.task.status };
   }
   const workerId = step.workerId;
-  if (child.attempts.length >= 3 || !roster(state, store, nowMs).some(w => w.id === workerId)) {
+  if (child.attempts.length >= 3 || !candidatesFor(state, store, nowMs, true).some(w => w.id === workerId)) {
     refuse('revision-limit', '請告知使用者仍有缺口，停止自動重試');
   }
   const result = ledger.requestRevision(child.taskId, {

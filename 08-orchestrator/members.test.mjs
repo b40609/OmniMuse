@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { canAutoAssign } from './native/team.mjs';
 import { startStandaloneServer } from './native/server.mjs';
 import { startProxies } from '../07-paperclip/service/proxy.mjs';
 
@@ -128,6 +129,51 @@ async function teamFixture(t) {
   }
   return { owner, pair, srv, publicHost };
 }
+
+test('a beacon alone cannot clear an overdue queue, and only the current attempt counts', () => {
+  const now = Date.now();
+  const ago = ms => new Date(now - ms).toISOString();
+  const binding = { workerId: 'helper', ownerMemberId: 'owner', status: 'ready',
+    backgroundReplyVerified: true, lastSignalAt: ago(0), lastPollAt: ago(301000) };
+  const attempt = { attemptId: 'new', worker: 'helper', createdAt: ago(300000), stopState: 'none' };
+  const task = { currentAttemptId: 'new', status: 'queued', attempts: [attempt] };
+  const eligible = () => canAutoAssign(binding, 'owner', { tasks: [task] }, now);
+  assert.equal(eligible(), false);
+  binding.lastPollAt = ago(1000);
+  assert.equal(eligible(), true);
+  binding.lastPollAt = null;
+  task.currentAttemptId = 'next';
+  task.attempts.push({ ...attempt, attemptId: 'next', createdAt: ago(100) });
+  assert.equal(eligible(), true);
+  binding.lastSignalAt = ago(300000);
+  assert.equal(eligible(), false);
+});
+
+test('silent helper is not auto-assigned, fresh poll restores it and pinned work is never silently rerouted', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const omi = await pair({ workerId: 'omi' });
+  const helper = await pair({ workerId: 'muse-trial' });
+  const other = await pair({ workerLabel: '可用助手' });
+  await owner('native/team', { bindingId: omi.bindingId, enabled: true });
+  await omi.cmd('team.connect');
+  const now = new Date(Date.now() - 86400000).toISOString();
+  srv.handler.nativeStore.mutate(s => { s.bindings[helper.bindingId].lastSignalAt = now; });
+  assert.deepEqual((await owner('status')).json.teamHelperIds, [other.workerId]);
+  assert.deepEqual((await omi.poll()).team.roster.map(w => w.id), [other.workerId]);
+  const step = { prompt: '找出費用', criterion: '列出費用' };
+  const pinned = await omi.cmd('team.start', { goal: '費用', steps: [{ ...step, workerId: helper.workerId }] });
+  assert.equal(pinned.json.error, 'worker-unavailable');
+  assert.equal((await owner('tasks', { teamMode: 'project', title: '核對', prompt: '費用' })).status, 409);
+  assert.equal((await owner('status')).json.counts.total, 0);
+  const plan = await omi.cmd('team.start', { goal: '費用', steps: [step] });
+  assert.equal(plan.json.steps[0].workerId, other.workerId);
+  const automatic = { title: '摘要', prompt: '摘要', kind: 'background', live: true, requireReady: true };
+  assert.equal((await owner('route', automatic)).json.decision.target, 'omi');
+  assert.equal((await owner('tasks', automatic)).json.attempt.worker, 'omi');
+  assert.deepEqual((await helper.poll()).queuedTasks, []);
+  assert.ok((await owner('status')).json.teamHelperIds.includes(helper.workerId));
+  assert.equal((await owner('route', automatic)).json.decision.target, helper.workerId);
+});
 
 test('legacy owner Omi can connect, plan, receive child signals and review without rewriting identity', async t => {
   const { owner, pair, srv, publicHost } = await teamFixture(t);
@@ -1069,6 +1115,20 @@ test('P2 friend custom Muse OAuth2 PKCE pairing and agent-to-agent delegation pe
       setupInstruction: pairB.json.setupInstruction, bindingId: pairB.json.binding.bindingId,
     });
 
+    const ageSignal = ms => srv.handler.nativeStore.mutate(s => {
+      s.bindings[pairA.json.binding.bindingId].lastSignalAt = new Date(Date.now() - ms).toISOString();
+    });
+    ageSignal(86400000);
+    const staleView = await reqJson(srv.publicPort, 'GET', '/api/member/v1/me', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie },
+    });
+    assert.equal(staleView.json.accessibleWorkers.find(w => w.id === aliceWorkerId).ready, false);
+    const refused = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
+      host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie },
+      body: { title: '失聯測試', prompt: '不要改派', requestedTarget: aliceWorkerId },
+    });
+    assert.equal(refused.status, 409);
+    ageSignal(0);
     const queued = await reqJson(srv.publicPort, 'POST', '/api/member/v1/tasks', {
       host: publicHost, headers: { origin: publicOrigin, cookie: aliceCookie },
       body: { title: '取消測試', prompt: '不應接單', requestedTarget: aliceWorkerId },
