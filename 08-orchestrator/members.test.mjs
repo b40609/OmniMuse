@@ -1798,3 +1798,52 @@ test('P3 source re-pairing blocks a pending excerpt and stale claim without chan
   await change(await latest(),'close');
   assert.equal(ledger.getTask(job.taskId).status,'cancelled');
 });
+
+test('P4 poll, claim and receipt replay recheck scope and remove a forgotten rule without forwarding it',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const who=await pair({workerId:'omi'});
+  const desk=async()=>(await owner('status')).json.desk;
+  const apply=async data=>owner('desk',{revision:(await desk()).revision,...data});
+  const pin=role(who);
+  const rule={action:'rule',confirm:true,scope:'project',field:'格式',days:1,project:'甲',value:'ONLY_SCOPE',...pin};
+  assert.equal((await apply(rule)).status,200);
+  const receipt=(await apply({action:'preview',project:'甲',...pin})).json;
+  const body={requestedTarget:'omi',expectedBindingId:who.bindingId,project:'甲',kind:'background',
+    title:'合成',prompt:'計算',requireContact:true,workspace:receipt,allowSharing:false,live:true};
+  assert.equal((await owner('tasks',{...body,project:'乙'})).status,409);
+  assert.equal((await owner('tasks',{...body,allowSharing:true})).status,409);
+  assert.equal((await owner('tasks',body)).status,201);
+  const [job]=(await who.poll()).queuedTasks;
+  assert.match(job.promptBody,/ONLY_SCOPE/);
+  const claim=()=>who.cmd('task.claim',{taskId:job.taskId,attemptId:job.attemptId},'p4-claim');
+  assert.match((await claim()).json.promptBody,/ONLY_SCOPE/);
+  assert.doesNotMatch(JSON.stringify(srv.handler.nativeStore.load().receipts),/ONLY_SCOPE/);
+  assert.equal((await apply({action:'forget',id:receipt.sources[0],confirm:true})).status,200);
+  const replay=await claim();
+  assert.equal(replay.status,200);
+  assert.doesNotMatch(replay.json.promptBody,/ONLY_SCOPE/);
+  assert.doesNotMatch(JSON.stringify(srv.handler.ledger.load()),/ONLY_SCOPE/);
+  assert.equal((await owner('tasks',body)).status,409);
+});
+
+test('P4 移轉排程禁止暫停時補做，啟用與送出都要重新核對原連線',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const original=await pair({workerId:'omi'});
+  const {routines,nativeStore,ledger}=srv.handler;
+  const r=routines.create({enabled:false,requestedTarget:'omi',expectedBindingId:original.bindingId,
+    name:'合成',prompt:'測試',schedule:{type:'interval',intervalMinutes:30}},Date.now(),'transfer-test');
+  const endpoint='routines/'+r.routineId;
+  const enable=()=>owner(endpoint+'/toggle',{enabled:true});
+  const run=()=>owner(endpoint+'/run',{});
+  assert.equal((await run()).status,409);
+  assert.equal((await enable()).status,200);
+  nativeStore.createPairing({workerId:'omi'});
+  const result=await run();
+  assert.equal(result.status,200);
+  assert.equal(result.json.triggered,false);
+  assert.equal(result.json.reason,'route-refused');
+  assert.equal((await owner(endpoint+'/toggle',{enabled:false})).status,200);
+  assert.equal((await enable()).status,409);
+  assert.equal(routines.get(r.routineId).enabled,false);
+  assert.deepEqual(ledger.listTasks(),[]);
+});

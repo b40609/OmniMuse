@@ -220,3 +220,27 @@ test('R8 跨兩項授權實際換手、額度分計、舊回報不能改變目�
   assert.equal(current.currentAttemptId, next.attempt.attemptId);
   for (const grant of Object.values(grantsByWorker)) assert.equal(countGrantTasksToday([current], grant.grantId), 1);
 });
+
+test('P4 原有修正偏好遵守記憶模式，忘記單一來源後保留不含原文的查核紀錄',()=>{
+  const ledger=fresh();
+  const state=ledger.load();
+  const task=lesson('甲',2,'ONLY_LESSON','format');
+  state.tasks=[lesson(null,1,'全域'),task];
+  const read=()=>guidance(ledger.load(),task,binding,100)?.ownerNote?.text;
+  state.desk.mode='project';
+  ledger.save(state);
+  assert.equal(read(),'ONLY_LESSON');
+  state.desk.mode='fresh';
+  ledger.save(state);
+  assert.equal(read(),undefined);
+  const apply=body=>changeLesson(ledger,'2',{attemptId:'a',version:2,...body},binding,100);
+  assert.throws(()=>apply({action:'approve',field:'new',latest:2,text:'new'}),/記憶模式/);
+  assert.throws(()=>apply({action:'forget'}),/確認/);
+  apply({action:'forget',confirm:true});
+  const after=ledger.load();
+  assert.equal(after.desk.forgotten[0].taskId,'2');
+  assert.doesNotMatch(JSON.stringify(after),/ONLY_LESSON/);
+  after.desk.mode='normal';
+  ledger.save(after);
+  assert.equal(read(),'全域');
+});

@@ -114,11 +114,15 @@ export const workspaceScript = `
   function switchDraft(mode, pin, example) {
     if (state.draftKey && !state.trial) draftsByTarget.set(state.draftKey, {
       text: $('goal').value, private: $('goal-private').checked, reference: $('reference').value,
-      pending: $('quick-form').pendingTask,
+      pending: $('quick-form').pendingTask, project:$('desk-project').value,once:$('desk-once').value,field:choice('once-field'),
     });
     state.draftKey = JSON.stringify([mode, pin]);
     state.trial = !!example;
     const draft = !example && draftsByTarget.get(state.draftKey);
+    resetWork();
+    $('desk-project').value=draft?.project||'';
+    $('desk-once').value=draft?.once||'';
+    if (draft?.field) $('once-field').selectChoice(draft.field);
     $('goal').value = example || draft?.text || '';
     $('goal-private').checked = !!draft?.private;
     $('reference').value = draft?.reference || '';

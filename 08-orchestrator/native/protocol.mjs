@@ -171,6 +171,17 @@ export function createNativeMuseProtocol({
   doorbellSender = sendNativeDoorbell,
   now = () => Date.now(),
 } = {}) {
+  function delivery(task,attempt,nowMs) {
+    if (task.ownerMemberId===OWNER_MEMBER_ID && task.contextSlice) {
+      const mode=ledger.load().desk?.mode;
+      if (mode==='fresh') task={...task,contextSlice:null};
+      if (mode==='project') {
+        const slices=task.contextSlice.slices.filter(s=>task.project && task.project!=='*' && s.project===task.project);
+        task={...task,contextSlice:{slices}};
+      }
+    }
+    return nativePrompt(task,attempt)+(task.workspace ? ledger.workspaceText(task,attempt,nowMs) : '');
+  }
   const oauth = createNativeOAuth({ store, publicOrigin, basePath });
   const assets = loadNativeAssets();
 
@@ -308,7 +319,7 @@ export function createNativeMuseProtocol({
           kind: task.kind,
           sourceTrust: task.sourceTrust || 'owner',
           project: task.project,
-          promptBody: nativePrompt(task, cur),
+          promptBody: delivery(task, cur, nowMs),
         });
       } else {
         const unconsumed = resumeAnswers(task, cur, binding, memberStore, nowMs);
@@ -320,7 +331,7 @@ export function createNativeMuseProtocol({
             sourceTrust: task.sourceTrust || 'owner',
             // A wake may start without the conversation that asked the question.
             // Restore the brief for this claim, without re-sending memory slices.
-            promptBody: nativePrompt({ ...task, contextSlice: null }, cur),
+            promptBody: delivery({ ...task, contextSlice: null }, cur, nowMs),
             answeredQuestions: unconsumed,
           });
         }
@@ -373,9 +384,8 @@ export function createNativeMuseProtocol({
       if (existingReceipt.requestHash !== requestHash) {
         return { status: 409, payload: { ok: false, error: 'idempotency-key-payload-mismatch', commandKey } };
       }
-      // A claim receipt contains the original private prompt. Do not replay
-      // it after the task has moved, stopped or lost its grant.
-      if (command === 'task.claim' && existingReceipt.response.promptBody) {
+      // Regenerate even legacy receipts so lost grants and withdrawn sources stay withdrawn.
+      if (command === 'task.claim') {
         const task = ledger.getTask(body.taskId);
         const attempt = task?.attempts.find(a => a.attemptId === body.attemptId);
         if (task?.currentAttemptId !== body.attemptId || !sameRecipient(attempt, binding) ||
@@ -384,6 +394,8 @@ export function createNativeMuseProtocol({
             (task.team && (!coordinator(binding) || !binding.teamConnected))) {
           return { status: 409, payload: { ok: false, error: 'claim-no-longer-active' } };
         }
+        return { status:existingReceipt.status, payload:{...existingReceipt.response,
+          promptBody:delivery(task,attempt,nowMs),replayed:true} };
       }
       return { status: existingReceipt.status, payload: { ...existingReceipt.response, replayed: true } };
     }
@@ -393,7 +405,8 @@ export function createNativeMuseProtocol({
         if (s.bindings[auth.bindingId]) {
           s.bindings[auth.bindingId].lastWorkerActivityAt = new Date(nowMs).toISOString();
         }
-        store.recordReceiptInState(s, auth.bindingId, auth.generation, commandKey, requestHash, status, payload, nowMs);
+        const cached = command==='task.claim' ? {...payload,promptBody:undefined} : payload;
+        store.recordReceiptInState(s, auth.bindingId, auth.generation, commandKey, requestHash, status, cached, nowMs);
       });
       return { status, payload };
     };
@@ -516,7 +529,7 @@ export function createNativeMuseProtocol({
         taskId,
         attemptId,
         status: updated.attempt.status,
-        promptBody: nativePrompt(updated.task, updated.attempt),
+        promptBody: delivery(updated.task, updated.attempt, nowMs),
         ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
       });
     }

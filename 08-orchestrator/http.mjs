@@ -2,6 +2,8 @@
 // Mounted exclusively behind Tailscale owner identity & Origin checks in proxy.mjs.
 // Also instantiates and exposes the isolated public Member Portal handler (/app, /api/member/v1/*).
 
+import { deskView, changeDesk, resolveRequest, pinRequest, attachment } from './continuity.mjs';
+import { transfer } from './transfer.mjs';
 import { randomUUID } from 'node:crypto';
 import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
 import { changeLesson, lessonView } from './native/guidance.mjs';
@@ -35,17 +37,17 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, limit=MAX_BODY_BYTES) {
   const contentLength = Number(req.headers['content-length'] || 0);
-  if (contentLength > MAX_BODY_BYTES) {
-    throw new PolicyError('payload-too-large', 'Request body exceeds 64 KiB limit');
+  if (contentLength > limit) {
+    throw new PolicyError('payload-too-large', 'Request body exceeds '+limit+' bytes');
   }
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
-      throw new PolicyError('payload-too-large', 'Request body exceeds 64 KiB limit');
+    if (size > limit) {
+      throw new PolicyError('payload-too-large', 'Request body exceeds '+limit+' bytes');
     }
     chunks.push(chunk);
   }
@@ -86,6 +88,10 @@ export function createOrchestratorHandler({
   ledger.bindingForWorker = worker => nativeStore.getActiveBindingForWorker(worker);
   const routines = new RoutineStore(dataDir);
   const library = new OwnerLibrary(dataDir);
+  const context = (state=ledger.load(),now=Date.now()) => ({
+    state,store:nativeStore,library:library.load(),now,routines,
+  });
+  ledger.workspaceText = (task,attempt,now) => attachment(context(ledger.load(),now),task,attempt);
   const memberStore = new MemberStore(dataDir);
   memberStore.bindingForGrant = id => nativeStore.getActiveBindingForWorker(id);
   // No external adapter is trusted by default. Tests install an isolated verifier in-process.
@@ -127,6 +133,18 @@ export function createOrchestratorHandler({
     }) };
   }
 
+  function allowedSources(state,project) {
+    if (state.desk.mode==='fresh') return [];
+    const sources = loadMemorySources(ledger.memoryConfigPath);
+    return state.desk.mode==='project' ? sources.filter(s=>project && project!=='*' && s.project===project) : sources;
+  }
+
+  function checkTransferTarget(target,pin,state,now) {
+    const binding=nativeStore.getActiveBindingForWorker(target);
+    if (!pin || binding?.bindingId!==pin || !canAutoAssign(binding,OWNER_MEMBER_ID,state,now))
+      throw new PolicyError('route-refused','移轉後的助理連線已變更或未回應，請重新核對。');
+  }
+
   async function submitAndWake(body, nowMs = Date.now()) {
     const actorMemberId = body.actorMemberId || body.ownerMemberId || OWNER_MEMBER_ID;
     const isOwner = actorMemberId === OWNER_MEMBER_ID;
@@ -140,8 +158,9 @@ export function createOrchestratorHandler({
     const targetWorker = preview.target ? state.workers[preview.target] : null;
     const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== actorMemberId;
 
+    if (body.requireContact) checkTransferTarget(preview.target,body.expectedBindingId,state,nowMs);
     const sources = isOwner
-      ? loadMemorySources(ledger.memoryConfigPath)
+      ? allowedSources(state,body.project)
       : memberStore.getMemberMemorySources(actorMemberId);
     const contextSlice = isCrossMember || body.includeMemory !== true ? null : sliceMemory({
       project: isOwner ? (body.project || '') : '*',
@@ -222,6 +241,7 @@ export function createOrchestratorHandler({
         const nowMs = Date.now();
         const state = ledger.load();
         summary.primaryWorkerId = state.primaryWorkerId;
+        summary.desk = deskView(context(state,nowMs));
         summary.rooms = roomsForOwner(state,nativeStore);
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
@@ -467,6 +487,25 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method === 'POST' && sub === '/desk') {
+        const body = await readJsonBody(req);
+        const ctx = context();
+        if (body.action === 'preview') {
+          sendJson(res,200,resolveRequest(ctx,body));
+          return true;
+        }
+        changeDesk(ctx,body);
+        ledger.save(ctx.state);
+        ledger.appendEvent('desk-'+body.action,{revision:ctx.state.desk.revision});
+        sendJson(res,200,{ok:true});
+        return true;
+      }
+      if (req.method === 'POST' && sub === '/transfer') {
+        const body = await readJsonBody(req, 8*1024*1024);
+        sendJson(res,200,transfer(context(),ledger,body));
+        return true;
+      }
+
       // --- Routines ---
 
       if (req.method === 'GET' && sub === '/routines') {
@@ -506,6 +545,8 @@ export function createOrchestratorHandler({
         }
         if (action === 'toggle') {
           const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : !owned.enabled;
+          if (owned.transferId && nextEnabled)
+            checkTransferTarget(owned.requestedTarget,owned.expectedBindingId,ledger.load(),Date.now());
           const updated = routines.update(routineId, { enabled: nextEnabled });
           ledger.appendEvent('routine-toggled', { routineId, enabled: updated.enabled });
           sendJson(res, 200, { ok: true, routine: updated });
@@ -762,7 +803,7 @@ export function createOrchestratorHandler({
         }
         const targetWorker = decision.target ? state.workers[decision.target] : null;
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const sources = isCrossMember || body.includeMemory === false ? [] : loadMemorySources(ledger.memoryConfigPath);
+        const sources = isCrossMember || body.includeMemory === false ? [] : allowedSources(state,body.project);
         const contextSlice = sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
@@ -821,16 +862,17 @@ export function createOrchestratorHandler({
           }
         }
         const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== OWNER_MEMBER_ID;
-        const contextSlice = team || isCrossMember || body.includeMemory === false ? null : sliceMemory({
+        const workspace = pinRequest(context(state),body);
+        const contextSlice = workspace || team || isCrossMember || body.includeMemory === false ? null : sliceMemory({
           project: body.project || '',
           query: `${body.title || ''} ${body.prompt || ''}`,
           maxChars: Number(body.maxChars) || 2400,
           includePersonal: !isCrossMember && (body.requiresPersonalContext === true || body.kind === 'personal') && targetWorker?.personalContextAllowed,
           memberId: OWNER_MEMBER_ID,
-          sources: loadMemorySources(ledger.memoryConfigPath),
+          sources: allowedSources(state,body.project),
         });
         const submitted = ledger.submitTask(body, {
-          team,
+          team, workspace,
           contextSlice,
           actorMemberId: OWNER_MEMBER_ID,
           allowedWorkerIds,

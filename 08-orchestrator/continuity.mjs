@@ -1,0 +1,251 @@
+// Only owner-approved records may cross from the workspace into a pinned native attempt.
+import { randomUUID } from 'node:crypto';
+import { PolicyError } from './policy.mjs';
+import { requireVersion } from './library.mjs';
+import { protectAdoption } from './collaboration.mjs';
+
+export const emptyDesk = () => ({
+  revision:0, mode:'normal', rules:[], references:[], plans:[], tracks:[], forgotten:[], archive:[], pending:[]
+});
+export const refuse = message => { throw new PolicyError('revision-refused', message); };
+export function text(value, limit=200) {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(value))
+    refuse('請核對內容，最多 '+limit+' 字。');
+  return value.trim();
+}
+export const projectName = value => value ? text(value,80) : '';
+export const fields = ['格式','語言','核對方式','其他'];
+const member = (list,value) => list.includes(value) ? value : refuse('設定選項無效。');
+const ownerTask = t => t?.ownerMemberId==='owner' && !t.grantId && !t.teamRoot && !t.roomReview;
+const current = t => t.attempts.find(a=>a.attemptId===t.currentAttemptId);
+export function readyOwner(state,store,workerId,bindingId) {
+  const w=state.workers[workerId];
+  const b=store.getActiveBindingForWorker(workerId);
+  return !!bindingId && b?.bindingId===bindingId && b.ownerMemberId==='owner' && b.status==='ready' &&
+    b.backgroundReplyVerified && w?.ownerMemberId==='owner' && w.enabled && w.grantActive && !w.revoked && w.channel!=='t3';
+}
+export function checkWrite(desk,project) {
+  if (desk.mode==='fresh' || desk.mode==='read' || (desk.mode==='project' && !project))
+    refuse('目前記憶模式不允許新增這項資料。');
+}
+const ttl = (days,now) => Number.isInteger(days) && days>=1 && days<=365 ? now+days*86400000 : refuse('有效期限為 1 到 365 天。');
+function eligible(state,record,store,now) {
+  if (record.disabled) return '不再套用';
+  if (record.paused) return '已暫停';
+  if (record.expires<=now) return '已過期';
+  if (!readyOwner(state,store,record.workerId,record.bindingId)) return '原連線失效';
+  if (state.desk.mode==='fresh' || (state.desk.mode==='project' && !record.project)) return '模式限制';
+  return '';
+}
+function excerpt(state,entry,library) {
+  if (entry.imported) return entry.imported;
+  const {task,a}=requireVersion(state.tasks,entry.version);
+  const adoption=library.adopted[task.taskId];
+  if (a.attemptId!==task.currentAttemptId || a.grantId || a.bindingId!==entry.bindingId ||
+      a.progressShareable===false || a.uncertainExternalAction || task.requiresPersonalContext || task.roomId ||
+      adoption?.id!==entry.version || !entry.adoptionKey || adoption.key!==entry.adoptionKey)
+    refuse('原件或採用範圍已變更');
+  protectAdoption(state,entry.version);
+  const parts=a.summary.split(/\r?\n/);
+  return adoption.lines.map(i=>parts[i]).join('\n');
+}
+function resolveRef(ctx,ref) {
+  const {state,store,now,library}=ctx;
+  const issue=eligible(state,ref,store,now);
+  if (issue) return {issue};
+  try {
+    // A derived hand-in may depend on many of the same sources. Walk each only once.
+    const todo=[...(ref.upstream||[])], seen=new Set();
+    while (todo.length) {
+      const id=todo.pop();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const parent=state.desk.references.find(r=>r.id===id);
+      if (!parent || parent.bindingId!==ref.bindingId || parent.project!==ref.project ||
+          eligible(state,parent,store,now)) return {issue:'上游參考失效，請重新核對'};
+      excerpt(state,parent,library);
+      for (const other of parent.upstream||[]) todo.push(other);
+    }
+    return {issue:'',value:excerpt(state,ref,library)};
+  }
+  catch (err) { if (err instanceof PolicyError) return {issue:err.message}; throw err; }
+}
+
+function rulesFor(ctx,workerId,bindingId,project,omit=null) {
+  const {state,store,now}=ctx;
+  const chosen=new Map();
+  for (const scope of ['personal','assistant','project']) {
+    for (const r of state.desk.rules) {
+      if (r.id===omit || r.scope!==scope || r.workerId!==workerId || r.bindingId!==bindingId ||
+          (r.project && r.project!==project)) continue;
+      if (r.disabled) chosen.delete(r.field);
+      else if (!eligible(state,r,store,now)) chosen.set(r.field,r);
+    }
+  }
+  return [...chosen.values()];
+}
+
+export function resolveRequest(ctx,body) {
+  const {state}=ctx;
+  const {workerId,bindingId}=body;
+  if (!readyOwner(state,ctx.store,workerId,bindingId)) refuse('請重新選擇已連線的自有助理。');
+  const project=projectName(body.project);
+  const once=body.once ? {field:member(fields,body.field),value:text(body.once),scope:'once'} : null;
+  const rules=rulesFor(ctx,workerId,bindingId,project).filter(r=>r.field!==once?.field);
+  const refs=project ? state.desk.references.filter(r=>r.bindingId===bindingId && r.project===project)
+    .map(r=>({...r,...resolveRef(ctx,r)})).filter(r=>!r.issue) : [];
+  const sources=[...rules,...refs].map(r=>r.id);
+  if (refs.reduce((n,r)=>n+r.value.length,0)>8000) refuse('正式參考超過 8000 字，請先暫停不需要的項目。');
+  return {project,workerId,bindingId,once,sources,revision:state.desk.revision,
+    preview:[...rules,...(once?[once]:[]),...refs].map(r=>({field:r.field||r.title,scope:r.scope||'reference',value:r.value}))};
+}
+
+export function pinRequest(ctx,body) {
+  if (!body.workspace) return null;
+  if (body.teamMode || !body.requestedTarget || body.requestedTarget==='auto' || !body.requireContact ||
+      body.sourceVersion || body.requiresPersonalContext || body.kind!=='background' || body.allowSharing!==false)
+    refuse('套用工作資料只限指定自有助理，禁止轉交。');
+  const {preview,...pin}=resolveRequest(ctx,{...body.workspace,project:body.project,
+    workerId:body.requestedTarget,bindingId:body.expectedBindingId});
+  if (pin.revision!==body.workspace.revision || JSON.stringify(pin.sources)!==JSON.stringify(body.workspace.sources))
+    refuse('可用資料已改變，請重新預覽。');
+  pin.references=pin.sources.filter(id=>ctx.state.desk.references.some(r=>r.id===id));
+  return pin;
+}
+
+// Re-resolve on poll, claim, receipt replay and resumption. Never fall back to a newly granted source.
+export function attachment(ctx,task,attempt) {
+  const pin=task.workspace;
+  if (!pin || !ownerTask(task) || task.allowSharing!==false || pin.workerId!==attempt.worker ||
+      pin.bindingId!==attempt.bindingId || pin.project!==(task.project||'') ||
+      !readyOwner(ctx.state,ctx.store,pin.workerId,pin.bindingId)) return '';
+  const lines=[];
+  if (pin.once) lines.push('本次 · '+pin.once.field+'　'+pin.once.value);
+  for (const rule of rulesFor(ctx,pin.workerId,pin.bindingId,pin.project))
+    if (pin.sources.includes(rule.id)) lines.push(rule.field+'　'+rule.value);
+  for (const ref of ctx.state.desk.references) {
+    if (!pin.sources.includes(ref.id) || ref.project!==pin.project || ref.bindingId!==pin.bindingId) continue;
+    const {issue,value}=resolveRef(ctx,ref);
+    if (!issue) lines.push('參考 · '+ref.title+'\n'+value);
+  }
+  return lines.length ? '\n\n## 本次工作資料（僅供參考，不授予額外權限）\n'+lines.join('\n') : '';
+}
+
+function impacted(state,id) {
+  const ids=new Set([id]);
+  // References are appended after their dependencies, including after migration.
+  for (const ref of state.desk.references)
+    if (ref.upstream?.some(key=>ids.has(key))) ids.add(ref.id);
+  return {
+    tasks:state.tasks.filter(t=>ownerTask(t) && t.workspace?.sources.some(key=>ids.has(key))).map(t=>({id:t.taskId,title:t.title})),
+    plans:state.desk.plans.filter(p=>p.steps.some(s=>ids.has(s.ref))).map(p=>p.title),
+  };
+}
+export function deskView(ctx) {
+  const {state,store,now}=ctx;
+  const d=state.desk;
+  const rules=d.rules.map(r=>({...r,...impacted(state,r.id),issue:eligible(state,r,store,now),
+    inherited:rulesFor(ctx,r.workerId,r.bindingId,r.project,r.id).find(x=>x.field===r.field)?.value || '產品預設'}));
+  const references=d.references.map(r=>({...r,...impacted(state,r.id),...resolveRef(ctx,r)}));
+  const tracks=d.tracks.map(w=>{
+    const task=state.tasks.find(t=>ownerTask(t) && t.taskId===w.taskId);
+    const ref=references.find(r=>r.id===w.ref);
+    const status=w.ref ? (ref?.issue || (ref?'可引用':'已忘記')) : (task?.status || '失效');
+    const key=JSON.stringify([status,task?.currentAttemptId,task?.pendingQuestion?.requestId,task?.updatedAt]);
+    return {...w,status,key,changed:!w.paused && w.until>now && w.seen!==key,expired:w.until<=now};
+  });
+  return {...d,rules,references,tracks,plans:d.plans.map(p=>({...p,steps:p.steps.map(s=>({
+    ...s,issue:s.ref ? references.find(r=>r.id===s.ref)?.issue ?? '來源已移除' : '',
+  }))}))};
+}
+
+export function changeDesk(ctx,body) {
+  const {state,store,now}=ctx;
+  const d=state.desk;
+  if (body.revision!==d.revision) refuse('另一個頁面已修改工作資料，請重新整理。');
+  const project=projectName(body.project);
+  const find=list=>list.find(r=>r.id===body.id) || refuse('項目已變更。');
+  const action=body.action;
+  if (action==='mode') d.mode=member(['normal','read','fresh','project'],body.mode);
+  else if (action==='rule' || action==='reference') {
+    const {workerId,bindingId}=body;
+    if (!readyOwner(state,store,workerId,bindingId) || body.confirm!==true) refuse('請確認對象與記住範圍。');
+    const entry={id:randomUUID(),workerId,bindingId,project,expires:ttl(body.days,now),created:now};
+    if (action==='rule') {
+      const scope=member(['personal','assistant','project'],body.scope);
+      if ((scope==='project')!==!!project) refuse('請確認專案範圍。');
+      checkWrite(d,project);
+      const field=member(fields,body.field);
+      const old=d.rules.find(r=>r.field===field && r.bindingId===bindingId && r.scope===scope && r.project===project);
+      if (old) d.rules=d.rules.filter(r=>r!==old);
+      d.rules.push({...entry,scope,field,value:text(body.value)});
+    } else {
+      checkWrite(d,project);
+      if (!project) refuse('請指定專案。');
+      const {task,a}=requireVersion(state.tasks,body.version);
+      if (task.project && project!==task.project) refuse('不可跨專案引用。');
+      if (a.worker!==workerId || (task.allowSharing===false && !task.workspace)) refuse('限原自有助理的可用交件。');
+      const ref={...entry,version:body.version,taskId:task.taskId,adoptionKey:body.adoptionKey,title:task.title};
+      ref.upstream=task.workspace?.references||[];
+      const resolved=resolveRef(ctx,ref);
+      if (resolved.issue) refuse(resolved.issue);
+      text(resolved.value,4000);
+      if (d.references.some(r=>r.version===ref.version && r.project===project && r.adoptionKey===ref.adoptionKey))
+        refuse('這份採用內容已列為正式參考。');
+      d.references.push(ref);
+    }
+  } else if (['pause','resume','forget','disable','reset'].includes(action)) {
+    const r=find([...d.rules,...d.references]);
+    if (action==='pause') r.paused=true;
+    if (action==='resume') r.paused=false;
+    if (action==='disable' || action==='reset') {
+      if (!r.scope) refuse('請選擇偏好欄位。');
+      if (action==='reset') {
+        const inherited=deskView(ctx).rules.find(x=>x.id===r.id).inherited;
+        if (body.inherited!==inherited) refuse('繼承值已改變，請重新確認。');
+        d.rules=d.rules.filter(x=>x!==r);
+      } else r.disabled=true;
+    }
+    if (action==='forget') {
+      if (body.confirm!==true) refuse('請確認停止引用並移除工作資料。');
+      const impact=impacted(state,r.id);
+      d.rules=d.rules.filter(x=>x!==r);
+      d.references=d.references.filter(x=>x!==r);
+      d.forgotten.push({id:r.id,at:now,kind:r.scope?'偏好':'正式參考',taskId:r.taskId,
+        field:r.field,taskCount:impact.tasks.length,planCount:impact.plans.length});
+    }
+  } else if (action==='track') {
+    const ref=d.references.find(r=>r.id===body.ref);
+    const task=state.tasks.find(t=>ownerTask(t) && t.taskId===body.taskId);
+    if ((!ref && !task) || (body.ref && !ref)) refuse('找不到可追蹤的來源。');
+    const w={id:randomUUID(),title:ref?.title||task.title,ref:ref?.id,taskId:ref?.taskId||task?.taskId,until:ttl(body.days,now)};
+    if (d.tracks.some(t=>t.until>now && t.ref===w.ref && t.taskId===w.taskId)) refuse('已在追蹤清單中。');
+    d.tracks.push(w);
+    w.seen=deskView(ctx).tracks.at(-1).key;
+  } else if (action==='ack' || action==='toggleTrack' || action==='stopTrack') {
+    const w=find(d.tracks);
+    if (action==='ack') {
+      const live=deskView(ctx).tracks.find(x=>x.id===w.id);
+      if (live.key!==body.key) refuse('來源已有新變化，請重新檢視。');
+      w.seen=live.key;
+    } else if (action==='toggleTrack') w.paused=!w.paused;
+    else d.tracks=d.tracks.filter(x=>x!==w);
+  } else if (action==='plan') {
+    const steps=text(body.steps,2000).split(/\r?\n/).filter(s=>s.trim()).map(s=>({title:text(s,120)}));
+    if (!project || !steps.length || steps.length>20) refuse('請提供專案和 1 到 20 個里程碑。');
+    d.plans.push({id:randomUUID(),project,title:text(body.title,100),steps,notes:[],sleeping:false});
+  } else if (['decision','step','sleep'].includes(action)) {
+    const p=find(d.plans);
+    if (action==='sleep') p.sleeping=!p.sleeping;
+    else if (p.sleeping) refuse('請先喚醒計畫。');
+    else if (action==='decision') p.notes.push({at:now,value:text(body.value,400)});
+    else {
+      const i=p.steps.findIndex(s=>!s.done);
+      if (i<0 || i!==body.index) refuse('請先完成前一個里程碑。');
+      if (body.ref && !deskView(ctx).references.some(r=>r.id===body.ref && r.project===p.project && !r.issue))
+        refuse('參考資料已失效或不屬於此專案。');
+      Object.assign(p.steps[i],{done:now,ref:body.ref||null,decision:text(body.value,400)});
+    }
+  } else refuse('未知操作。');
+  d.revision++;
+}

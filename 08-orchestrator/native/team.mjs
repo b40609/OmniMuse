@@ -113,7 +113,9 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
       const prompt = required(step.prompt, 4000);
       return { workerId:step.workerId, prompt, skill:skillFor(prompt,root.prompt) };
     });
-    const plan = allocateSteps({ candidates, tasks:state.tasks, bindingId:binding.bindingId,
+    const history = state.desk?.mode==='fresh' ? [] : state.desk?.mode==='project'
+      ? state.tasks.filter(t=>root.project && t.project===root.project) : state.tasks;
+    const plan = allocateSteps({ candidates, tasks:history, bindingId:binding.bindingId,
       primaryWorkerId:binding.workerId, independent:!!check, steps:requests });
     if (!plan && check && (candidates.length < 2 || (steps[0]?.workerId && steps[0].workerId === steps[1]?.workerId)))
       refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
@@ -229,7 +231,7 @@ export function teamInbox(state, binding, store, nowMs) {
         return { ...s, attemptId: child?.currentAttemptId, status: child?.status, question: child?.pendingQuestion };
       }) ?? null,
     })),
-    recent: state.tasks.filter(t => own(t) && !t.grantId && t.executorMemberId === OWNER &&
+    recent: ['fresh','project'].includes(state.desk?.mode) ? [] : state.tasks.filter(t => own(t) && !t.grantId && t.executorMemberId === OWNER &&
       current(t)?.worker === binding.workerId && t.status === 'done' && t.team &&
       (binding.identityKey ? t.team.identityKey === binding.identityKey : t.team.bindingId === binding.bindingId))
       .slice(-5).map(t => ({ taskId: t.taskId, title: t.title, summary: current(t).summary })),

@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // tabbed navigation, one-tap clipboard copy with iOS fallback, live 3-step pairing tracker, light/dark themes.
 
+import { deskCss, deskPanel, deskQuick, deskScript } from './desk-ui.mjs';
 import { roomPanel, roomCss, roomScript } from './collaboration-ui.mjs';
 import { libraryTools, libraryCss, libraryScript } from './library-ui.mjs';
 import { workspaceCss, workspaceScript, welcome } from './workspace-ui.mjs';
@@ -885,6 +886,7 @@ const css = `
   ${workspaceCss}
   ${libraryCss}
   ${roomCss}
+  ${deskCss}
 `;
 
 const js = `
@@ -924,6 +926,7 @@ const js = `
   ${workspaceScript}
   ${libraryScript}
   ${roomScript}
+  ${deskScript}
 
   // Theme preference
   function applyTheme(pref) {
@@ -1117,7 +1120,7 @@ const js = `
       renderPeople();
     }
     window.scrollTo(0, 0);
-    const tab = ['more', 'dispatch', 'routines', 'members'].includes(name) ? 'workers' : name;
+    const tab = ['more', 'dispatch', 'routines', 'members', 'desk'].includes(name) ? 'workers' : name;
     for (const btn of document.querySelectorAll('[data-tab]')) {
       btn.setAttribute('aria-selected', btn.dataset.tab === tab ? 'true' : 'false');
     }
@@ -1649,6 +1652,7 @@ const js = `
       }
 
       const parentOpen = !task.teamRoot || state.tasks.some(t => t.taskId === task.teamRoot && t.status === 'in_progress');
+      if (ownRoot(task) && !task.grantId) item.append(trackButton({taskId:task.taskId}));
       if (parentOpen && !task.roomId && !task.redacted && cur && ['done', 'failed', 'timed_out', 'stopped'].includes(cur.status)) {
         const revRow = document.createElement('div');
         revRow.className = 'actions-row';
@@ -2493,7 +2497,9 @@ const js = `
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'sm';
-      toggleBtn.textContent = r.enabled ? '暫停排程' : '恢復啟用';
+      toggleBtn.disabled = !!r.transferLocked;
+      runBtn.disabled = !!r.transferLocked || (!!r.transferId && !r.enabled);
+      toggleBtn.textContent = r.transferLocked ? '換機已鎖定' : r.enabled ? '暫停排程' : '恢復啟用';
       toggleBtn.addEventListener('click', async () => {
         try {
           await api('/routines/' + encodeURIComponent(r.routineId) + '/toggle', 'POST', { enabled: !r.enabled });
@@ -2971,6 +2977,8 @@ const js = `
       state.draftKey = JSON.stringify([mode, pin]);
     }
     const changed = state.goalBinding !== pin;
+    $('desk-quick').hidden=!direct || changed || !pin || active(target)?.ownerMemberId!=='owner';
+    if (changed) clearWork();
     const oldDraft = [...draftsByTarget].reverse().find(([key, draft]) =>
       key !== state.draftKey && JSON.parse(key)[0] === mode && draft.text.trim());
     $('prior-draft').hidden = !oldDraft;
@@ -3186,7 +3194,9 @@ const js = `
     button.onclick = async () => {
       button.disabled = true;
       try {
-        await api('/tasks/' + task.taskId + '/' + name, 'POST', { attemptId: task.currentAttemptId, ...payload() });
+        const data=payload();
+        if (!data) return;
+        await api('/tasks/' + task.taskId + '/' + name, 'POST', { attemptId: task.currentAttemptId, ...data });
         await refresh();
         showToast(message);
       } catch (err) { pushAlert(err.message); }
@@ -3264,10 +3274,17 @@ const js = `
         panel.append(row);
         continue;
       }
+      if (version.forgottenAt) {
+        row.textContent='第 '+version.version+' 版 · 已忘記本機偏好，歷史修正仍保留';
+        panel.append(row);
+        continue;
+      }
+      row.append(teamAction(task,'lesson','忘記這版偏好',()=>confirm('移除這版偏好文字？其他有效版本仍可套用，原交件、歷史修正、原生記憶和備份不變。')
+        ? {action:'forget',attemptId:version.attemptId,version:version.version,confirm:true} : null,'已忘記這版偏好'));
       const expired = version.expiresAt <= Date.now();
       const status = version.revokedAt ? '已撤回' : expired ? '已到期' : version.active
         ? '使用至 ' + new Date(version.expiresAt).toLocaleDateString('zh-TW') : '未套用';
-      row.textContent = '第 ' + version.version + ' 版 · ' + status + '　' + version.text;
+      row.prepend('第 ' + version.version + ' 版 · ' + status + '　' + version.text);
       if (!version.revokedAt && !expired) row.append(teamAction(task, 'lesson', version.active ? '撤回並回到上一個有效版本' : '撤回這一版',
         () => ({ action: 'revoke', attemptId: version.attemptId, version: version.version }), '已撤回，若有上一個有效版本會自動沿用'));
       panel.append(row);
@@ -3514,6 +3531,12 @@ const js = `
     if (mode.startsWith('to:')) route.requireContact = true;
     route.allowSharing = !$('goal-private').checked;
     if (mode === 'project') route.reference = $('reference').value.trim();
+    if (mode.startsWith('to:') && (workReceipt || $('desk-project').value || $('desk-once').value)) {
+      if (!workReceipt || workReceipt.bindingId!==state.goalBinding || workReceipt.revision!==deskData().revision) return pushAlert('請先預覽這次套用的資料。');
+      route.project=workReceipt.project;
+      route.workspace=workReceipt;
+      route.allowSharing=false;
+    }
     const sentDraft = state.draftKey;
     state.sending = true;
     renderGoal();
@@ -3521,6 +3544,7 @@ const js = `
       const res = await sendOwnerTask($('quick-form'), { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
       if (sentDraft === state.draftKey && $('goal').value.trim() === prompt) {
         $('goal').value = '';
+        resetWork();
         $('reference').value = '';
         $('source-option').open = false;
         if (state.trial) selectMode(mode);
@@ -3568,6 +3592,7 @@ const js = `
       renderDeliveries();
       renderLibrary();
       renderRooms();
+      renderDesk();
     } catch (err) {
       pushAlert('無法載入台帳：' + err.message);
     }
@@ -3935,6 +3960,7 @@ ${portraits}
         </div>
       </div>
     </div>
+    <button type="button" id="desk-updates" hidden></button>
     <form class="goal-box" id="quick-form">
       <label class="speak-title" id="speak-title" for="goal">交辦新任務</label>
       <div class="composer">
@@ -3948,6 +3974,7 @@ ${portraits}
         </div>
       </div>
       <label class="check-row"><input id="goal-private" type="checkbox"><span>不分享，僅限自有助理處理，禁止轉交</span></label>
+      ${deskQuick}
       <details id="prior-draft" hidden><summary>查看換綁前的草稿</summary><p class="reading"></p></details>
       <p class="hint" id="goal-help" aria-live="polite"></p>
       <div class="team-path" aria-label="主助理分工準備狀態">
@@ -4000,6 +4027,7 @@ ${portraits}
     </div>
   </section>
   <section id="panel-results" class="panel" role="tabpanel" hidden>
+    <button type="button" id="knowledge-link" class="back-link">正式參考與影響範圍 ›</button>
     <div class="page-head"><div class="page-head-main">
       <h1 class="page-title">成果</h1>
       <p class="page-sub">按交件時間排列 · 只顯示你的任務</p>
@@ -4093,6 +4121,7 @@ ${portraits}
 
   <!-- TAB 3: TASKS -->
   <section id="panel-tasks" class="panel" role="tabpanel" hidden>
+    <button type="button" id="plans-link" class="back-link">長期計畫與里程碑 ›</button>
     ${roomPanel}
     <div class="page-head">
       <div class="page-head-main">
@@ -4283,6 +4312,7 @@ ${portraits}
   </section>
 
   <!-- TAB 6: WORKERS & NATIVE PAIRING -->
+  ${deskPanel}
   <section id="panel-workers" class="panel" role="tabpanel" hidden>
     <div class="page-head">
       <div class="page-head-main">
@@ -4292,6 +4322,7 @@ ${portraits}
       <button type="button" id="new-muse" disabled class="primary sm">＋ 新增 Muse</button>
     </div>
 
+    <button type="button" id="desk-link" class="back-link">工作資料、隱私與備份 ›</button>
     <button type="button" class="back-link" data-go="more" id="more-tools">進階交辦、例行排程與朋友授權 ›</button>
     <div id="connection-facts" class="section sec-body" hidden></div>
     <form id="add-muse" class="section sec-body" hidden>

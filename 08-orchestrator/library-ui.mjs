@@ -448,6 +448,8 @@ export const libraryScript = String.raw`
           excerpt:picked().map(i=>'第 '+(i+1)+' 段　'+lines[i]).join('\n')});
       }));
     } else form.append(line('p','私人、借用、原連線失效或非目前版本的交件不開放共同審稿。','hint'));
+    if (v.adopted && !task.roomId && !task.requiresPersonalContext && (task.allowSharing!==false || task.workspace) &&
+        !a.grantId && activeLink(a) && task.currentAttemptId===a.attemptId) registerReference(form,task,a,v);
     composeFromVersion(form,task,a,v,draft,keep,picked,issue);
     tools.append(panel);
     card.append(tools);

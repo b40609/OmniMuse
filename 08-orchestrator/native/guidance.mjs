@@ -106,7 +106,9 @@ export function prepareGoal(state, goal, binding, nowMs, project = null) {
       !binding.teamConnected || binding.status !== 'ready' || !binding.backgroundReplyVerified || state.paused.active) return null;
   const skill = skillFor(goal);
   if (!skill) return null;
-  const applied = active(history(state, binding, skill.id, project), nowMs, project);
+  if (state.desk?.mode==='fresh') return skill;
+  const entries = history(state, binding, skill.id, project);
+  const applied = active(state.desk?.mode==='project' ? entries.filter(e=>project && e.task.project===project) : entries, nowMs, project);
   return applied.length ? { ...skill, ownerNote: {
     text: applied.map(l => l.text).join('\n'), version: applied[0].version,
   } } : skill;
@@ -120,18 +122,22 @@ export function lessonView(state, task, nowMs) {
   const revised = task.status === 'done' && !!current(task).revisionFeedback && !current(task).referenceRetry;
   if (!revised && !task.team.lessons?.length) return { title: skill.title, versions: [], eligible: false };
   const entries = history(state, binding, skill.id, task.project);
-  const applied = active(entries, nowMs, task.project);
-  const defaults = task.project ? active(entries, nowMs, null) : [];
+  const mode=state.desk?.mode;
+  const allowed=mode==='fresh' ? [] : mode==='project' ? entries.filter(e=>task.project && e.task.project===task.project) : entries;
+  const applied = active(allowed, nowMs, task.project);
+  const defaults = task.project ? active(allowed, nowMs, null) : [];
   const versions = entries.filter(e => e.task.taskId === task.taskId).map(({ lesson }) => ({
     ...lesson, active: applied.includes(lesson),
   }));
-  const eligible = revised;
+  const eligible = revised && !['read','fresh'].includes(mode) && (mode!=='project' || !!task.project);
   return { title: skill.title, versions, eligible, inherited: Object.fromEntries(defaults.map(l => [fieldOf(l), l.text])), latest: entries[0]?.lesson.version ?? 0 };
 }
 
 export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) {
   const state = ledger.load();
   const task = state.tasks.find(t => t.taskId === taskId);
+  if (body.action==='approve' && (['fresh','read'].includes(state.desk?.mode) ||
+      (state.desk?.mode==='project' && !task?.project))) throw new PolicyError('revision-refused','目前記憶模式不允許記住這項偏好');
   const view = task && lessonView(state, task, nowMs);
   if (!view) throw new PolicyError('task-forbidden', '只能管理自己的主助理協作任務');
   const at = new Date(nowMs).toISOString();
@@ -145,6 +151,16 @@ export function changeLesson(ledger, taskId, body, binding, nowMs = Date.now()) 
     version = view.latest + 1;
     (task.team.lessons ??= []).push({ skillId: skillFor(task.prompt).id, attemptId: task.currentAttemptId,
       field, version, action: body.action, approvedAt: at });
+  } else if (body.action === 'forget') {
+    const previous=task.team.lessons?.find(l=>l.version===body.version && l.attemptId===body.attemptId);
+    if (body.confirm!==true || !previous || previous.action || previous.forgottenAt)
+      throw new PolicyError('revision-refused','請確認要忘記的偏好版本');
+    previous.revokedAt ??= at;
+    previous.forgottenAt=at;
+    delete previous.text;
+    version=previous.version;
+    state.desk.forgotten.push({id:taskId+'-'+version,at:nowMs,kind:'修正偏好 v'+version,taskId,field:fieldOf(previous)});
+    state.desk.revision++;
   } else if (body.action === 'revoke') {
     const previous = task.team.lessons?.find(l => l.version === body.version && l.attemptId === body.attemptId);
     if (!previous || previous.action || previous.revokedAt) throw new PolicyError('revision-refused', '請更新修正紀錄');

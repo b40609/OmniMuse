@@ -2,6 +2,7 @@
 // Preserves strict taskId / attemptId isolation, dynamic multi-member worker registry,
 // privacy-by-default redaction for owner views, and mutual-lending guardrails.
 
+import { emptyDesk } from './continuity.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,6 +38,7 @@ function defaultState() {
   return {
     schemaVersion: SCHEMA_VERSION,
     primaryWorkerId: 'omi',
+    desk: emptyDesk(),
     paused: { active: false, reason: null, updatedAt: null },
     workers,
     tasks: [],
@@ -167,6 +169,7 @@ export class OrchestratorLedger {
     return {
       schemaVersion: SCHEMA_VERSION,
       primaryWorkerId: raw.primaryWorkerId || 'omi',
+      desk: raw.desk ?? emptyDesk(),
       rooms: Array.isArray(raw.rooms) ? raw.rooms : [],
       paused: {
         active: Boolean(raw.paused?.active),
@@ -462,6 +465,7 @@ export class OrchestratorLedger {
       allowedWorkerIds = null,
       grantsByWorker = null,
       batch = null,
+      workspace = null,
       team = null,
     } = {},
   ) {
@@ -494,6 +498,7 @@ export class OrchestratorLedger {
       title, prompt, input.requestedTarget, input.kind, priority, input.project, input.projectPath,
       input.requiresPersonalContext, input.requiresFile, input.includeMemory, input.allowSharing,
       input.expectedGeneration, input.expectedBindingId, input.teamMode, input.reference, parentTaskId,
+      ...(workspace ? [workspace] : []),
       ...(input.sourceVersion ? [input.sourceVersion] : []),
     ])).digest('hex');
     if (idempotencyKey) {
@@ -555,6 +560,7 @@ export class OrchestratorLedger {
       taskId,
       parentTaskId,
       ...(team ? { team } : {}),
+      ...(workspace ? { workspace } : {}),
       ...(isOwner && input.sourceVersion ? { sourceVersion: input.sourceVersion } : {}),
       routineId: input.routineId ? String(input.routineId).trim().slice(0, 80) : null,
       ownerMemberId: effectiveOwner,

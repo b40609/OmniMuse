@@ -223,7 +223,7 @@ export class RoutineStore {
     return found ? { ...found, ownerMemberId: found.ownerMemberId || OWNER_MEMBER_ID, scheduleLabel: formatScheduleLabel(found.schedule) } : null;
   }
 
-  create(input = {}, nowMs = Date.now()) {
+  create(input = {}, nowMs = Date.now(), transferId=null) {
     const name = String(input.name || '').trim();
     const prompt = String(input.prompt || '').trim();
     if (!name) throw new PolicyError('routine-name-required', 'Routine name is required');
@@ -259,6 +259,7 @@ export class RoutineStore {
 
     const ts = nowIso(nowMs);
     const routine = {
+      ...(transferId ? {transferId} : {}),
       routineId: `rt-${nowMs.toString(36)}-${randomUUID().slice(0, 8)}`,
       ownerMemberId,
       name: name.slice(0, 120),
@@ -303,6 +304,7 @@ export class RoutineStore {
     const r = state.routines.find(x => x.routineId === routineId);
     if (!r) throw new PolicyError('routine-not-found', `Routine not found: ${routineId}`);
 
+    if (r.transferLocked && patch.enabled) throw new PolicyError('route-refused','原機排程已因移轉鎖定。');
     if (patch.name !== undefined) {
       const name = String(patch.name || '').trim();
       if (!name) throw new PolicyError('routine-name-required', 'Routine name is required');
@@ -379,6 +381,8 @@ export class RoutineStore {
     const r = state.routines.find(x => x.routineId === routineId);
     if (!r) throw new PolicyError('routine-not-found', `Routine not found: ${routineId}`);
 
+    if (manual && r.transferId && !r.enabled) throw new PolicyError('route-refused','移轉排程需先確認啟用。');
+    if (r.transferLocked) throw new PolicyError('route-refused','原機排程已因移轉鎖定。');
     const ledgerState = ledger.load();
     if (manual && requestId != null && !/^[a-f0-9-]{36}$/i.test(String(requestId)))
       throw new PolicyError('invalid-request-id', '手動執行識別無效');
@@ -424,6 +428,7 @@ export class RoutineStore {
       kind: r.kind,
       requestedTarget: r.requestedTarget,
       expectedBindingId: r.expectedBindingId,
+      ...(r.transferId ? {requireContact:true,allowSharing:false} : {}),
       priority: r.priority,
       project: r.project,
       projectPath: (r.ownerMemberId || OWNER_MEMBER_ID) === OWNER_MEMBER_ID ? r.projectPath : null,
