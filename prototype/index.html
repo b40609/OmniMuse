@@ -1,0 +1,4071 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OmniMuse 互動原型｜日常助理與協作工作空間（Swiss Noir 合成資料）</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --font-ui: "IBM Plex Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+    --font-code: "JetBrains Mono", "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-underline-offset: 3px;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-ui);
+    font-size: 14.5px;
+    line-height: 1.55;
+    color: var(--foreground, #e8ecf2);
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 強制輸入控制項 >= 16px，位於 @layer 外防止 iOS Safari 自動放大 */
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+    font-size: 16px !important;
+    line-height: 1.5;
+    color: inherit;
+  }
+
+  button {
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.4;
+    color: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  /* 頂部原型沙盒控制列（無外框、無底色，相容 T3 html_render 外層規範） */
+  .sandbox-bar {
+    max-width: 1240px;
+    margin: 0 auto 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--foreground, #969eae);
+  }
+
+  .sandbox-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    min-width: 0;
+    letter-spacing: -0.01em;
+  }
+
+  .sandbox-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #d4b272;
+    box-shadow: 0 0 0 3px rgba(212, 178, 114, 0.18);
+    flex: none;
+  }
+
+  .sandbox-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+  }
+
+  .sandbox-select,
+  .sandbox-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.055);
+    color: #f5f7fa;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 1px 0 0 rgba(255, 255, 255, 0.08), 0 6px 18px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+  }
+
+  :root[data-theme="light"] .sandbox-select,
+  :root[data-theme="light"] .sandbox-btn {
+    border-color: rgba(255, 255, 255, 0.88);
+    background: rgba(255, 255, 255, 0.56);
+    color: #111318;
+    box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 1), inset 0 -1px 0 rgba(15, 23, 42, 0.06), 0 6px 18px rgba(15, 23, 42, 0.09);
+  }
+
+  .sandbox-select {
+    max-width: 100%;
+    padding-right: 24px;
+    background-color: #090a0d;
+  }
+
+  :root[data-theme="light"] .sandbox-select {
+    background-color: rgba(255, 255, 255, 0.78);
+  }
+
+  .sandbox-btn:hover,
+  .sandbox-select:hover {
+    border-color: rgba(212, 178, 114, 0.58);
+  }
+
+  .sandbox-btn[aria-pressed="true"] {
+    background: rgba(212, 178, 114, 0.16);
+    color: #f2daa4;
+    border-color: rgba(212, 178, 114, 0.54);
+    box-shadow: inset 0 1px 0 rgba(255, 244, 214, 0.34), 0 6px 18px rgba(0, 0, 0, 0.42);
+  }
+
+  :root[data-theme="light"] .sandbox-btn[aria-pressed="true"] {
+    background: rgba(255, 255, 255, 0.82);
+    color: #7a581c;
+    border-color: rgba(140, 106, 43, 0.45);
+    box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 1), 0 4px 14px rgba(140, 106, 43, 0.14);
+  }
+
+  /* CatOS 深邃黑曜（不發灰、零漸層）× 深淺色雙真液態玻璃光學系統 */
+  #omnimuse-root {
+    --ink: #f6f7fa;
+    --ink-2: #a0a7b6;
+    --ink-3: #757d8e;
+    --paper: #050608;
+    --glass-shell: rgba(255, 255, 255, 0.028);
+    --glass-leaf: rgba(255, 255, 255, 0.048);
+    --glass-leaf-hover: rgba(255, 255, 255, 0.078);
+    --glass-track: rgba(255, 255, 255, 0.045);
+    --glass-pill-on: rgba(255, 255, 255, 0.14);
+    --glass-blur: blur(28px) saturate(180%);
+    --glass-card-blur: blur(24px) saturate(175%);
+    --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 1px 0 0 rgba(255, 255, 255, 0.10), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 12px 32px rgba(0, 0, 0, 0.62);
+    --glass-btn-bg: rgba(255, 255, 255, 0.062);
+    --glass-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.35);
+    --input-bg: rgba(0, 0, 0, 0.42);
+    --surface: rgba(255, 255, 255, 0.048);
+    --surface-raised: rgba(255, 255, 255, 0.105);
+    --sidebar: rgba(255, 255, 255, 0.058);
+    --topbar-bg: transparent;
+    --wash: rgba(255, 255, 255, 0.075);
+    --wash-gold: rgba(212, 178, 114, 0.14);
+    --wash-warm: rgba(223, 148, 82, 0.13);
+    --wash-danger: rgba(240, 90, 103, 0.14);
+    --wash-ok: rgba(36, 201, 139, 0.13);
+    --sea: #d4b272;
+    --sea-bright: #f0d7a0;
+    --sea-solid: #d4b272;
+    --sea-solid-fg: #090806;
+    --sea-hover: #e7cb92;
+    --amber: #df9452;
+    --ok: #24c98b;
+    --danger: #f05a67;
+    --info: #6ea8e5;
+    --hair: rgba(255, 255, 255, 0.14);
+    --hair-strong: rgba(255, 255, 255, 0.24);
+    --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    --r-lg: 15px;
+    --r-md: 11px;
+    --r-sm: 9px;
+
+    position: relative;
+    isolation: isolate;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 14px;
+    color: var(--ink);
+    background-color: #050608;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='1' cy='1' r='0.9' fill='%23ffffff' fill-opacity='0.11'/%3E%3C/svg%3E");
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 22px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 24px 60px rgba(0, 0, 0, 0.68);
+    overflow: clip;
+    caret-color: var(--sea);
+    scrollbar-color: var(--hair-strong) transparent;
+  }
+
+  /* 淺色純淨冷銀基底（零漸層）× 高透冰晶水玻璃模式（明顯折射切角高光＋柔影） */
+  :root[data-theme="light"] #omnimuse-root {
+    --ink: #111318;
+    --ink-2: #4b5363;
+    --ink-3: #687182;
+    --paper: #dce2ec;
+    --glass-shell: rgba(255, 255, 255, 0.44);
+    --glass-leaf: rgba(255, 255, 255, 0.56);
+    --glass-leaf-hover: rgba(255, 255, 255, 0.74);
+    --glass-track: rgba(255, 255, 255, 0.42);
+    --glass-pill-on: rgba(255, 255, 255, 0.90);
+    --glass-blur: blur(28px) saturate(185%);
+    --glass-card-blur: blur(24px) saturate(175%);
+    --glass-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 1), inset 1px 0 0 rgba(255, 255, 255, 0.82), inset 0 -1px 0 rgba(15, 23, 42, 0.06), 0 10px 28px rgba(15, 23, 42, 0.10);
+    --glass-btn-bg: rgba(255, 255, 255, 0.62);
+    --glass-btn-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 1), inset 0 -1px 0 rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.08);
+    --input-bg: rgba(255, 255, 255, 0.58);
+    --surface: rgba(255, 255, 255, 0.56);
+    --surface-raised: rgba(255, 255, 255, 0.84);
+    --sidebar: rgba(255, 255, 255, 0.62);
+    --wash: rgba(17, 19, 24, 0.055);
+    --wash-gold: rgba(140, 106, 43, 0.13);
+    --wash-warm: rgba(184, 98, 27, 0.11);
+    --wash-danger: rgba(201, 42, 58, 0.10);
+    --wash-ok: rgba(15, 138, 95, 0.11);
+    --sea: #8a6726;
+    --sea-bright: #6e511b;
+    --sea-solid: #12141a;
+    --sea-solid-fg: #ebd29d;
+    --sea-hover: #242834;
+    --amber: #b55f19;
+    --ok: #0f8a5f;
+    --danger: #c92a3a;
+    --info: #2b6cb0;
+    --hair: rgba(255, 255, 255, 0.82);
+    --hair-strong: rgba(15, 23, 42, 0.14);
+    --inset-highlight: inset 0 1.5px 0 rgba(255, 255, 255, 1);
+    background-color: #dce2ec;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='1' cy='1' r='0.95' fill='%230f172a' fill-opacity='0.11'/%3E%3C/svg%3E");
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 1), 0 18px 46px rgba(15, 23, 42, 0.12);
+  }
+
+  #omnimuse-root ::selection {
+    background: rgba(212, 178, 114, 0.24);
+    color: var(--ink);
+  }
+
+  #omnimuse-root :focus-visible {
+    outline: 1.5px solid var(--sea) !important;
+    outline-offset: 2px !important;
+  }
+
+  /* 強制預覽手機框模式（供桌機檢視手機動線或 T3 手機預覽框） */
+  #omnimuse-root.force-phone {
+    max-width: 393px;
+    padding: 8px;
+  }
+
+  /* 整片主視窗（完全跟隨拍板參數 --glass-shell / --hair / --glass-shadow / --r-lg） */
+  .app-shell,
+  .glass-window {
+    position: relative;
+    z-index: 1;
+    background: var(--glass-shell);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--hair);
+    border-radius: calc(var(--r-lg) + 2px);
+    box-shadow: var(--glass-shadow);
+    overflow: clip;
+  }
+
+  :root[data-theme="light"] .app-shell,
+  :root[data-theme="light"] .glass-window {
+    border-color: var(--hair);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .app-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto 1fr;
+    align-items: center;
+    min-height: 620px;
+  }
+
+  .topbar {
+    display: contents;
+  }
+
+  .topbar-left {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 0 12px 20px;
+    min-width: 0;
+  }
+
+  .brand-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    flex: none;
+  }
+
+  /* 桌機居中高透玻璃膠囊分頁軌（Token-Monitor 經典三欄頂部膠囊） */
+  .app-nav {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center;
+    margin: 10px 0;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--glass-track);
+    border: 1px solid var(--hair);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .nav-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 13px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background 0.16s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease;
+  }
+
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--ink);
+  }
+
+  .nav-item[aria-current="page"] {
+    background: var(--glass-pill-on);
+    border-color: rgba(212, 178, 114, 0.34);
+    color: var(--ink);
+    font-weight: 650;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  .nav-item[aria-current="page"] svg {
+    color: var(--sea);
+  }
+
+  .nav-item svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+
+  /* 靜音降階等寬微計數（去色塊盒中盒） */
+  .nav-pill {
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-family: var(--font-code);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    background: var(--wash-warm);
+    color: var(--amber);
+  }
+
+  .topbar-right {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 20px 12px 0;
+  }
+
+  .search-panel {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .toast-live {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+
+  .stage-body {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    align-self: stretch;
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 38px;
+    min-width: 38px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--hair);
+    background: var(--glass-btn-bg);
+    box-shadow: var(--glass-btn-shadow);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.15s ease-out, border-color 0.15s ease-out;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    border-color: rgba(212, 178, 114, 0.45);
+    background: var(--surface-raised);
+  }
+
+  .icon-btn svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+
+  .assistant-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 38px;
+    padding: 3px 11px 3px 4px;
+    border-radius: 999px;
+    border: 1px solid var(--hair);
+    background: var(--glass-btn-bg);
+    box-shadow: var(--glass-btn-shadow);
+    font-weight: 600;
+    font-size: 13px;
+    white-space: nowrap;
+    max-width: 100%;
+    transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .assistant-chip:hover {
+    border-color: rgba(212, 178, 114, 0.42);
+    background: var(--surface-raised);
+  }
+
+  /* CatOS BotAvatarBadge 彩色微框方塊徽章（去圓粉底、去頭像角重複綠點） */
+  .avatar-svg {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    flex: none;
+    display: block;
+  }
+
+  .avatar-lg {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+  }
+
+  /* 語意橫幅 Alert（最多兩條、不攔截操作、附具體動作與關閉） */
+  .alert-stack {
+    padding: 12px 22px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .alert-banner {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--r-md);
+    border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+    background: var(--wash-warm);
+    color: var(--ink);
+  }
+
+  .alert-banner.danger {
+    border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+    background: var(--wash-danger);
+  }
+
+  .alert-banner.ok {
+    border-color: color-mix(in srgb, var(--sea) 35%, transparent);
+    background: var(--wash);
+  }
+
+  .alert-body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .alert-body strong {
+    display: block;
+    font-size: 14px;
+  }
+
+  .alert-body p {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+
+  /* 輕量 Toast（2 秒自動消失或可讀，無按鈕） */
+  .toast-live {
+    margin: 8px 22px 0;
+    padding: 9px 14px;
+    border-radius: var(--r-sm);
+    background: var(--ink);
+    color: var(--paper);
+    font-size: 13px;
+    font-weight: 600;
+    width: fit-content;
+    max-width: calc(100% - 44px);
+  }
+
+  /* 內容主區與排版階層 */
+  .stage-body {
+    padding: 18px 22px 28px;
+    flex: 1;
+    min-width: 0;
+    animation: stageFade 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes stageFade {
+    from { opacity: 0.72; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+
+  h1, h2, h3, p {
+    margin: 0;
+  }
+
+  h1 {
+    font-size: clamp(21px, 2.6vw, 25px);
+    line-height: 1.35;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  h2 {
+    font-size: 18px;
+    line-height: 1.4;
+    letter-spacing: -0.015em;
+    margin: 26px 0 10px;
+  }
+
+  h2:first-child {
+    margin-top: 0;
+  }
+
+  h3 {
+    font-size: 15px;
+    line-height: 1.45;
+    font-weight: 700;
+  }
+
+  .muted {
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 首頁情境總覽區（Token-Monitor 超透玻璃儀表排版＋香檳金流光進度條） */
+  .hero-coast {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: var(--r-lg);
+    padding: 18px 20px;
+    background: var(--glass-leaf);
+    backdrop-filter: var(--glass-card-blur);
+    -webkit-backdrop-filter: var(--glass-card-blur);
+    border: 1px solid rgba(212, 178, 114, 0.26);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .hero-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .hero-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: baseline;
+  }
+
+  .metric-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .metric-label {
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    font-weight: 600;
+  }
+
+  .metric-val {
+    font-family: var(--font-code);
+    font-size: 19px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+
+  .metric-val.gold {
+    color: var(--sea-bright);
+  }
+
+  .metric-val.warn {
+    color: var(--amber);
+  }
+
+  .gold-hair-bar {
+    margin-top: 14px;
+    height: 3px;
+    width: 100%;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    overflow: hidden;
+  }
+
+  .gold-hair-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--sea);
+  }
+
+  :root[data-theme="light"] .hero-coast {
+    background: rgba(255, 255, 255, 0.56);
+    border-color: rgba(140, 106, 43, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  .hero-coast h1 {
+    max-width: 100%;
+  }
+
+  .hero-coast p {
+    margin-top: 5px;
+    max-width: 58ch;
+    color: var(--ink-2);
+    font-size: 13.5px;
+  }
+
+  .hero-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sea);
+    margin-bottom: 5px;
+    letter-spacing: 0.02em;
+  }
+
+  .hero-meta svg,
+  .brand-inline-svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+
+  /* 自然語言多動詞近全透玻璃工作檯（遵循 Token-Monitor dashboard.css 輕薄透光卡片哲學） */
+  .composer-box {
+    margin-top: 14px;
+    padding: 15px 17px;
+    border-radius: var(--r-lg);
+    background: var(--glass-leaf);
+    backdrop-filter: var(--glass-card-blur);
+    -webkit-backdrop-filter: var(--glass-card-blur);
+    border: 1px solid var(--hair);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .verb-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  /* Token-Monitor 圓角高透玻璃膠囊分段軌 */
+  .verb-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--glass-track);
+    border: 1px solid var(--hair);
+  }
+
+  .pill-btn {
+    min-height: 36px;
+    min-width: 44px;
+    padding: 0 13px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.15s cubic-bezier(0.22, 1, 0.36, 1), color 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pill-btn:hover {
+    color: var(--ink);
+  }
+
+  .pill-btn[aria-pressed="true"] {
+    background: var(--glass-pill-on);
+    color: var(--ink);
+    border-color: rgba(212, 178, 114, 0.32);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  .target-picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .field-select {
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hair-strong);
+    background-color: #0b0e15;
+    color: var(--ink);
+    font-weight: 600;
+    max-width: 100%;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  :root[data-theme="light"] .field-select {
+    background-color: #ffffff;
+  }
+
+  .composer-textarea {
+    width: 100%;
+    min-height: 78px;
+    padding: 10px 12px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hair);
+    background: var(--input-bg);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.34);
+    resize: vertical;
+    display: block;
+  }
+
+  :root[data-theme="light"] .composer-textarea {
+    box-shadow: inset 0 1px 2px rgba(17, 19, 24, 0.05);
+  }
+
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .insert-chip {
+    min-height: 44px;
+    padding: 0 11px;
+    border-radius: var(--r-sm);
+    border: 1px dashed var(--hair-strong);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .insert-chip:hover {
+    border-color: var(--sea);
+    color: var(--sea);
+  }
+
+  .composer-foot {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hair);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  /* 通用按鈕系統（全數 >= 44px，具體動詞文案） */
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 16px;
+    border-radius: var(--r-sm);
+    font-weight: 650;
+    font-size: 14px;
+    border: 1px solid transparent;
+    transition: background 0.15s ease-out, opacity 0.15s ease-out, border-color 0.15s ease-out;
+  }
+
+  .btn-primary {
+    background: var(--sea-solid);
+    color: var(--sea-solid-fg);
+    border-color: rgba(255, 244, 214, 0.42);
+    box-shadow: inset 0 1px 0 rgba(255, 252, 240, 0.48);
+  }
+
+  :root[data-theme="light"] .btn-primary {
+    background: var(--sea-solid);
+    color: var(--sea-solid-fg);
+    border-color: rgba(17, 19, 24, 0.28);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 4px 12px rgba(17, 19, 24, 0.12);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: var(--sea-hover);
+  }
+
+  .btn-secondary {
+    background: var(--glass-btn-bg);
+    color: var(--ink);
+    border-color: var(--hair-strong);
+    box-shadow: var(--glass-btn-shadow);
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    border-color: rgba(212, 178, 114, 0.52);
+    color: var(--sea-bright);
+    background: var(--surface-raised);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--sea);
+    padding: 0 10px;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--wash);
+  }
+
+  .btn-danger {
+    background: var(--wash-danger);
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  }
+
+  button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  /* 桌機雙欄非對稱佈局（不把所有東西塞進同款卡片） */
+  .home-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+    gap: 26px;
+    margin-top: 22px;
+    align-items: start;
+  }
+
+  .split-columns {
+    display: grid;
+    grid-template-columns: minmax(250px, 0.92fr) minmax(0, 1.48fr);
+    gap: 22px;
+    align-items: start;
+  }
+
+  /* 首頁重點待決舞台（零漸層純透玻璃卡＋琥珀金細框與頂緣鏡面反光） */
+  .decision-spotlight {
+    padding: 18px 20px;
+    border-radius: var(--r-lg);
+    background: var(--glass-leaf);
+    backdrop-filter: var(--glass-card-blur);
+    -webkit-backdrop-filter: var(--glass-card-blur);
+    border: 1px solid rgba(223, 148, 82, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255, 224, 178, 0.20), inset 1px 0 0 rgba(255, 255, 255, 0.06);
+  }
+
+  :root[data-theme="light"] .decision-spotlight {
+    background: rgba(255, 255, 255, 0.64);
+    border-color: rgba(181, 95, 25, 0.28);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 6px 22px rgba(17, 19, 24, 0.06);
+  }
+
+  .decision-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .status-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 650;
+    background: var(--wash-gold);
+    color: var(--sea);
+    border: 1px solid rgba(212, 178, 114, 0.24);
+  }
+
+  .status-tag.warm {
+    background: var(--wash-warm);
+    color: var(--amber);
+    border-color: rgba(223, 148, 82, 0.28);
+  }
+
+  .status-tag.danger {
+    background: var(--wash-danger);
+    color: var(--danger);
+    border-color: rgba(240, 90, 103, 0.28);
+  }
+
+  .status-tag.neutral {
+    background: var(--wash);
+    color: var(--ink-2);
+    border-color: transparent;
+  }
+
+  /* 去盒中盒：微台帳分隔區採無外框極淡髮絲線 */
+  .decision-facts {
+    margin: 10px 0 14px;
+    padding: 10px 0;
+    border-top: 1px solid var(--hair);
+    border-bottom: 1px solid var(--hair);
+    background: transparent;
+    font-size: 13px;
+  }
+
+  .decision-facts div + div {
+    margin-top: 5px;
+  }
+
+  .choice-option {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 12px 14px;
+    margin-bottom: 8px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--hair);
+    background: rgba(255, 255, 255, 0.036);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    min-height: 48px;
+    transition: border-color 0.15s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  :root[data-theme="light"] .choice-option {
+    background: rgba(255, 255, 255, 0.65);
+  }
+
+  .choice-option:hover {
+    border-color: var(--hair-strong);
+    background: rgba(255, 255, 255, 0.065);
+  }
+
+  .choice-option[aria-pressed="true"] {
+    border-color: rgba(212, 178, 114, 0.56);
+    background: var(--wash-gold);
+    box-shadow: inset 0 1px 0 rgba(255, 242, 208, 0.22);
+  }
+
+  :root[data-theme="light"] .choice-option[aria-pressed="true"] {
+    border-color: rgba(140, 106, 43, 0.45);
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 2px 10px rgba(140, 106, 43, 0.10);
+  }
+
+  .choice-option strong {
+    display: block;
+    font-size: 14px;
+  }
+
+  .choice-option span {
+    display: block;
+    font-size: 13px;
+    color: var(--ink-2);
+    margin-top: 2px;
+  }
+
+  /* 髮絲分隔清單（Row list — 與 spotlight / table 形成明確層次對比，拒絕套娃卡片） */
+  .flat-list {
+    border-top: 1px solid var(--hair);
+  }
+
+  .flat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    min-height: 56px;
+    padding: 12px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--hair);
+    background: transparent;
+    text-align: left;
+  }
+
+  button.flat-row:hover {
+    background: color-mix(in srgb, var(--wash) 55%, transparent);
+  }
+
+  .row-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .row-main strong {
+    display: block;
+    font-size: 15px;
+    overflow-wrap: anywhere;
+  }
+
+  .row-main small {
+    display: block;
+    font-size: 13px;
+    color: var(--ink-2);
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .action-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  /* 時間軸與狀態步進器（無假進度環，呈現真實最後事件與時間） */
+  .lifecycle-track {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 12px 0 16px;
+  }
+
+  .step-pill {
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 650;
+    border: 1px solid var(--hair);
+    color: var(--ink-2);
+    background: var(--paper);
+  }
+
+  .step-pill.done {
+    color: var(--sea);
+    border-color: color-mix(in srgb, var(--sea) 40%, transparent);
+    background: var(--wash);
+  }
+
+  .step-pill.active {
+    color: var(--sea-solid-fg);
+    background: var(--sea-solid);
+    border-color: var(--sea-solid);
+  }
+
+  .step-pill.blocked {
+    color: var(--amber);
+    background: var(--wash-warm);
+    border-color: var(--amber);
+  }
+
+  .timeline-list {
+    list-style: none;
+    margin: 12px 0 0;
+    padding: 0;
+    border-top: 1px solid var(--hair);
+  }
+
+  .timeline-list li {
+    padding: 11px 0;
+    border-bottom: 1px solid var(--hair);
+    font-size: 14px;
+  }
+
+  .timeline-time {
+    font-size: 12px;
+    font-family: var(--font-code);
+    color: var(--ink-2);
+    margin-right: 8px;
+  }
+
+  /* 成果比較表格高透玻璃工作區（深淺色雙玻璃質感） */
+  .artifact-workspace {
+    background: var(--glass-leaf);
+    backdrop-filter: var(--glass-card-blur);
+    -webkit-backdrop-filter: var(--glass-card-blur);
+    border: 1px solid var(--hair);
+    box-shadow: var(--glass-shadow);
+    border-radius: var(--r-lg);
+    padding: 18px;
+  }
+
+  .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-md);
+    margin: 14px 0;
+  }
+
+  .quote-table {
+    width: 100%;
+    min-width: 540px;
+    border-collapse: collapse;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .quote-table th,
+  .quote-table td {
+    padding: 11px 13px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--hair);
+  }
+
+  .quote-table th {
+    background: rgba(255, 255, 255, 0.048);
+    color: var(--ink-2);
+    font-weight: 600;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    border-bottom: 1px solid var(--hair-strong);
+  }
+
+  .quote-table tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .quote-table tr.selectable-row {
+    cursor: pointer;
+  }
+
+  .quote-table tr.selectable-row:hover td {
+    background: var(--wash);
+  }
+
+  .quote-table tr.selected-row td {
+    background: var(--wash-gold);
+  }
+
+  .missing-callout {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--wash-warm);
+    color: var(--amber);
+    border: 1px solid rgba(223, 148, 82, 0.28);
+    font-weight: 650;
+    font-size: 11.5px;
+  }
+
+  /* 版本差異 Diff 與局部採用勾選列 */
+  .diff-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 13px 14px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--hair);
+    background: var(--paper);
+    margin-bottom: 10px;
+  }
+
+  .diff-item input[type="checkbox"] {
+    width: 22px;
+    height: 22px;
+    margin-top: 2px;
+    accent-color: var(--sea-solid);
+    flex: none;
+    cursor: pointer;
+  }
+
+  .diff-del {
+    text-decoration: line-through;
+    color: var(--ink-3);
+    margin-right: 6px;
+  }
+
+  .diff-add {
+    color: var(--ok);
+    font-weight: 650;
+  }
+
+  /* 全域搜尋高透玻璃展開面板與四動作接續 */
+  .search-panel {
+    padding: 16px 22px;
+    background: var(--sidebar);
+    backdrop-filter: var(--glass-chrome-blur);
+    -webkit-backdrop-filter: var(--glass-chrome-blur);
+    border-bottom: 1px solid var(--hair-strong);
+  }
+
+  .search-input-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .search-input {
+    flex: 1;
+    min-width: 160px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hair-strong);
+    background: var(--input-bg);
+  }
+
+  mark {
+    background: color-mix(in srgb, var(--amber) 26%, transparent);
+    color: inherit;
+    padding: 0 2px;
+    border-radius: 4px;
+  }
+
+  /* 接入精靈與朋友外部隔離視角 */
+  .onboarding-stage,
+  .friend-stage {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 24px 20px;
+  }
+
+  .capability-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px;
+    margin: 14px 0;
+  }
+
+  .cap-cell {
+    padding: 12px 14px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--hair);
+    background: rgba(255, 255, 255, 0.042);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  }
+
+  :root[data-theme="light"] .cap-cell {
+    background: rgba(255, 255, 255, 0.7);
+  }
+
+  .text-input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--hair-strong);
+    background: var(--input-bg);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.34);
+  }
+
+  :root[data-theme="light"] .text-input {
+    box-shadow: inset 0 1px 2px rgba(17, 19, 24, 0.05);
+  }
+
+  /* 平板與緊湊桌機微調（700px–920px：維持三欄居中頂欄與並排雙欄，絕不溢出） */
+  @media (min-width: 700px) and (max-width: 920px) {
+    .topbar-left {
+      padding-left: 12px;
+      gap: 6px;
+    }
+
+    .topbar-right {
+      padding-right: 12px;
+      gap: 4px;
+    }
+
+    .assistant-chip {
+      font-size: 12px;
+      padding: 3px 9px 3px 4px;
+      gap: 6px;
+    }
+
+    .brand-mini span,
+    .icon-btn .btn-label {
+      display: none;
+    }
+
+    .nav-item {
+      padding: 0 9px;
+      font-size: 12.5px;
+      gap: 5px;
+    }
+
+    .search-panel,
+    .stage-body,
+    .alert-stack {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+
+    .home-columns {
+      grid-template-columns: minmax(0, 1.32fr) minmax(210px, 0.92fr);
+      gap: 18px;
+    }
+
+    .split-columns {
+      grid-template-columns: minmax(200px, 0.78fr) minmax(0, 1.42fr);
+      gap: 18px;
+    }
+  }
+
+  @media (max-width: 699px) {
+    #omnimuse-root {
+      padding: 8px;
+      border-radius: 16px;
+    }
+
+    .home-columns,
+    .split-columns {
+      grid-template-columns: 1fr;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 560px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--hair);
+      order: 1;
+      flex-wrap: wrap;
+    }
+
+    .topbar-left,
+    .topbar-right {
+      padding: 0;
+    }
+
+    .brand-mini span {
+      display: none;
+    }
+
+    .icon-btn,
+    .assistant-chip,
+    .pill-btn {
+      min-height: 44px;
+      min-width: 44px;
+    }
+
+    .search-panel {
+      order: 2;
+    }
+
+    .toast-live {
+      order: 3;
+      margin-left: 14px;
+      margin-right: 14px;
+      max-width: calc(100% - 28px);
+    }
+
+    .stage-body {
+      order: 4;
+      flex: 1;
+      padding-left: 14px;
+      padding-right: 14px;
+    }
+
+    .verb-pills {
+      border-radius: 14px;
+      width: 100%;
+    }
+
+    .pill-btn {
+      border-radius: 10px;
+    }
+
+    /* 手機底部固定浮空高透玻璃四分頁 Dock（全寬撐滿，每項遠大於 44px 觸控目標） */
+    .app-nav {
+      order: 5;
+      align-self: stretch;
+      justify-self: stretch;
+      width: calc(100% - 20px);
+      margin: 0 10px calc(10px + var(--safe-bottom));
+      padding: 4px;
+      border-radius: 14px;
+      background: var(--sidebar);
+      border: 1px solid var(--hair-strong);
+      display: flex;
+      justify-content: space-between;
+      gap: 2px;
+    }
+
+    .nav-item {
+      flex: 1 1 0;
+      min-width: 44px;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      min-height: 48px;
+      padding: 4px 2px;
+      border-radius: 10px;
+      font-size: 11.5px;
+      text-align: center;
+      position: relative;
+    }
+
+    .nav-pill {
+      position: absolute;
+      top: 2px;
+      right: 12%;
+      padding: 0 5px;
+      font-size: 10.5px;
+    }
+
+    .search-panel,
+    .alert-stack {
+      padding-left: 14px;
+      padding-right: 14px;
+    }
+
+    .hero-coast {
+      padding: 16px 14px;
+    }
+  }
+
+  /* 當桌機強制切到手機預覽框時套用相同手機高透玻璃 Dock 佈局 */
+  #omnimuse-root.force-phone .app-shell {
+    display: flex;
+    flex-direction: column;
+  }
+  #omnimuse-root.force-phone .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--hair);
+    order: 1;
+    flex-wrap: wrap;
+  }
+  #omnimuse-root.force-phone .topbar-left,
+  #omnimuse-root.force-phone .topbar-right {
+    padding: 0;
+  }
+  #omnimuse-root.force-phone .brand-mini span {
+    display: none;
+  }
+  #omnimuse-root.force-phone .icon-btn,
+  #omnimuse-root.force-phone .assistant-chip,
+  #omnimuse-root.force-phone .pill-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  #omnimuse-root.force-phone .search-panel { order: 2; }
+  #omnimuse-root.force-phone .toast-live { order: 3; }
+  #omnimuse-root.force-phone .stage-body { order: 4; flex: 1; padding-left: 14px; padding-right: 14px; }
+  #omnimuse-root.force-phone .verb-pills {
+    border-radius: 14px;
+    width: 100%;
+  }
+  #omnimuse-root.force-phone .pill-btn {
+    border-radius: 10px;
+  }
+  #omnimuse-root.force-phone .app-nav {
+    order: 5;
+    align-self: stretch;
+    justify-self: stretch;
+    width: calc(100% - 20px);
+    margin: 0 10px 10px;
+    padding: 4px;
+    border-radius: 14px;
+    background: var(--sidebar);
+    border: 1px solid var(--hair-strong);
+    display: flex;
+    justify-content: space-between;
+    gap: 2px;
+  }
+  #omnimuse-root.force-phone .nav-item {
+    flex: 1 1 0;
+    min-width: 44px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-height: 48px;
+    padding: 4px 2px;
+    border-radius: 10px;
+    font-size: 11.5px;
+    text-align: center;
+    position: relative;
+  }
+  #omnimuse-root.force-phone .nav-pill {
+    position: absolute;
+    top: 2px;
+    right: 12%;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+  #omnimuse-root.force-phone .home-columns,
+  #omnimuse-root.force-phone .split-columns {
+    grid-template-columns: 1fr;
+  }
+  #omnimuse-root.force-phone .search-panel,
+  #omnimuse-root.force-phone .alert-stack {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  /* iOS 獨立 PWA 安全頂距純色緩衝 */
+  @supports (-webkit-touch-callout: none) {
+    @media (display-mode: standalone) {
+      .topbar {
+        padding-top: calc(12px + var(--safe-top));
+        background: var(--paper);
+      }
+    }
+  }
+
+  /* ==================== 互動式外觀與玻璃即時調參面板 ==================== */
+  .tuner-panel {
+    max-width: 1240px;
+    margin: 0 auto 12px;
+    padding: 14px 16px;
+    border-radius: 16px;
+    background: rgba(14, 16, 22, 0.88);
+    border: 1px solid rgba(212, 178, 114, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(0, 0, 0, 0.45);
+    color: #f5f7fa;
+    backdrop-filter: blur(20px) saturate(140%);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+  }
+
+  :root[data-theme="light"] .tuner-panel {
+    background: rgba(255, 255, 255, 0.86);
+    border-color: rgba(140, 106, 43, 0.32);
+    color: #111318;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 10px 26px rgba(15, 23, 42, 0.08);
+  }
+
+  .tuner-panel[hidden] {
+    display: none;
+  }
+
+  .tuner-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    margin-bottom: 12px;
+  }
+
+  :root[data-theme="light"] .tuner-head {
+    border-bottom-color: rgba(17, 19, 24, 0.10);
+  }
+
+  .tuner-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .tuner-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 10px 16px;
+    align-items: center;
+  }
+
+  .tuner-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .tuner-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .tuner-val {
+    font-family: var(--font-code);
+    font-size: 12px;
+    color: #d4b272;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :root[data-theme="light"] .tuner-val {
+    color: #8a6726;
+  }
+
+  .tuner-range {
+    width: 100%;
+    min-height: 44px;
+    accent-color: #d4b272;
+    cursor: pointer;
+    margin: 0;
+  }
+
+  .tuner-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-top: 4px;
+  }
+
+  .swatch-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 8px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+
+  :root[data-theme="light"] .swatch-btn {
+    border-color: rgba(17, 19, 24, 0.16);
+    background: rgba(255, 255, 255, 0.72);
+  }
+
+  .swatch-btn[aria-pressed="true"] {
+    border-color: #d4b272;
+    box-shadow: 0 0 0 1px #d4b272;
+  }
+
+  .swatch-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex: none;
+  }
+
+  .tuner-color-input {
+    width: 48px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 4px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .tuner-export-row {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  :root[data-theme="light"] .tuner-export-row {
+    border-top-color: rgba(17, 19, 24, 0.10);
+  }
+
+  .tuner-json-box {
+    flex: 1;
+    min-width: 180px;
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(0, 0, 0, 0.45);
+    color: #ebd29d;
+    font-family: var(--font-code);
+  }
+
+  :root[data-theme="light"] .tuner-json-box {
+    background: rgba(17, 19, 24, 0.05);
+    border-color: rgba(17, 19, 24, 0.16);
+    color: #6e511b;
+  }
+</style>
+</head>
+<body>
+
+<div class="sandbox-bar" role="region" aria-label="原型模擬控制列">
+  <span class="sandbox-badge">
+    <span class="sandbox-dot" aria-hidden="true"></span>
+    <span>OmniMuse 互動原型 · 合成資料（離線隔離，不連正式帳號與 API）</span>
+  </span>
+  <div class="sandbox-controls">
+    <label for="scenario-jump" class="muted" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">快速切換驗收情境</label>
+    <select id="scenario-jump" class="sandbox-select" aria-label="切換驗收情境">
+      <option value="current">目前互動進度</option>
+      <option value="j1-onboarding">1. 全新安裝 → 可恢復接入</option>
+      <option value="j2-quiet">2A. 首屏安靜情境（已接入單一助理）</option>
+      <option value="j2-offline">2B. 首頁指定 → 失聯保稿與換綁防護</option>
+      <option value="j3-decision">3. 交辦等待 → 首頁待決與跨裝置競態</option>
+      <option value="j4-artifact">4. 雙報價成果 → 選欄修訂與局部採用</option>
+      <option value="j5-nextday">5. 隔日回來 → 搜尋「報價」與四種接續</option>
+      <option value="j6-friend">6. 朋友視角 → 分享預覽與撤銷</option>
+    </select>
+    <button type="button" class="sandbox-btn" id="btn-tuner-toggle" aria-pressed="true" onclick="toggleThemeLab()">外觀調參</button>
+    <button type="button" class="sandbox-btn" id="btn-vp-toggle" onclick="cycleViewport()">視角：自動</button>
+    <button type="button" class="sandbox-btn" id="btn-theme-toggle" onclick="toggleTheme()">深淺色</button>
+    <button type="button" class="sandbox-btn" id="btn-reset-all" onclick="resetPrototype()">重設狀態</button>
+  </div>
+</div>
+
+<section id="theme-tuner-panel" class="tuner-panel" aria-label="互動外觀與玻璃參數調整">
+  <div class="tuner-head">
+    <div>
+      <strong style="font-size:14px">互動外觀調參（深色／淺色各自獨立記憶 · 即時生效）</strong>
+      <div style="font-size:12px;opacity:.75">調整完成後點「複製參數」貼回對話，我就直接鎖定這組數值。</div>
+    </div>
+    <div class="tuner-presets">
+      <button type="button" class="sandbox-btn" onclick="applyVisualPreset('catos-oled')">CatOS 純黑細線</button>
+      <button type="button" class="sandbox-btn" onclick="applyVisualPreset('ultra-glass')">超透冰晶</button>
+      <button type="button" class="sandbox-btn" onclick="applyVisualPreset('smoked-gold')">煙燻黑金</button>
+      <button type="button" class="sandbox-btn" onclick="applyVisualPreset('light-frost')">淺色冰晶玻璃</button>
+    </div>
+  </div>
+
+  <div class="tuner-grid">
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-bg-color">底色色碼（畫布）</label><span class="tuner-val" id="val-bgColor">#050608</span></div>
+      <div class="tuner-swatches">
+        <input id="tuner-bg-color" type="color" class="tuner-color-input" value="#050608" oninput="updateVisualParam('bgColor', this.value)" aria-label="選擇底色色碼">
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('bgColor', '#000000')"><span class="swatch-dot" style="background:#000000"></span>純黑</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('bgColor', '#050608')"><span class="swatch-dot" style="background:#050608"></span>墨黑</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('bgColor', '#0d0f14')"><span class="swatch-dot" style="background:#0d0f14"></span>石墨</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('bgColor', '#dce2ec')"><span class="swatch-dot" style="background:#dce2ec"></span>冷銀</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('bgColor', '#f2f4f8')"><span class="swatch-dot" style="background:#f2f4f8"></span>淺白</button>
+      </div>
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><span>底層紋理／光場</span><span class="tuner-val" id="val-backdrop">微點陣</span></div>
+      <div class="tuner-swatches">
+        <button type="button" class="swatch-btn" data-backdrop="none" onclick="updateVisualParam('backdrop', 'none')">純色無紋</button>
+        <button type="button" class="swatch-btn" data-backdrop="dots" onclick="updateVisualParam('backdrop', 'dots')">微點陣</button>
+        <button type="button" class="swatch-btn" data-backdrop="mist" onclick="updateVisualParam('backdrop', 'mist')">銀霧光</button>
+        <button type="button" class="swatch-btn" data-backdrop="silk" onclick="updateVisualParam('backdrop', 'silk')">黑金光</button>
+      </div>
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-shellOp">外窗玻璃不透明度</label><span class="tuner-val" id="val-shellOp">4%</span></div>
+      <input id="tuner-shellOp" type="range" class="tuner-range" min="0" max="90" step="1" value="4" oninput="updateVisualParam('shellOp', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-leafOp">卡片玻璃不透明度</label><span class="tuner-val" id="val-leafOp">6%</span></div>
+      <input id="tuner-leafOp" type="range" class="tuner-range" min="0" max="90" step="1" value="6" oninput="updateVisualParam('leafOp', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-blur">毛玻璃模糊強度</label><span class="tuner-val" id="val-blur">28px</span></div>
+      <input id="tuner-blur" type="range" class="tuner-range" min="0" max="40" step="1" value="28" oninput="updateVisualParam('blur', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-sat">玻璃色彩飽和度</label><span class="tuner-val" id="val-sat">175%</span></div>
+      <input id="tuner-sat" type="range" class="tuner-range" min="100" max="220" step="5" value="175" oninput="updateVisualParam('sat', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-borderOp">玻璃邊框亮度</label><span class="tuner-val" id="val-borderOp">16%</span></div>
+      <input id="tuner-borderOp" type="range" class="tuner-range" min="0" max="45" step="1" value="16" oninput="updateVisualParam('borderOp', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-specOp">頂緣鏡面反光</label><span class="tuner-val" id="val-specOp">24%</span></div>
+      <input id="tuner-specOp" type="range" class="tuner-range" min="0" max="50" step="1" value="24" oninput="updateVisualParam('specOp', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-shadowOp">懸浮陰影深度</label><span class="tuner-val" id="val-shadowOp">55%</span></div>
+      <input id="tuner-shadowOp" type="range" class="tuner-range" min="0" max="85" step="1" value="55" oninput="updateVisualParam('shadowOp', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-radius">卡片圓角半徑</label><span class="tuner-val" id="val-radius">15px</span></div>
+      <input id="tuner-radius" type="range" class="tuner-range" min="4" max="24" step="1" value="15" oninput="updateVisualParam('radius', Number(this.value))">
+    </div>
+
+    <div class="tuner-field">
+      <div class="tuner-label"><label for="tuner-accent">主強調色</label><span class="tuner-val" id="val-accent">#d4b272</span></div>
+      <div class="tuner-swatches">
+        <input id="tuner-accent" type="color" class="tuner-color-input" value="#d4b272" oninput="updateVisualParam('accent', this.value)" aria-label="選擇主強調色">
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('accent', '#d4b272')"><span class="swatch-dot" style="background:#d4b272"></span>香檳金</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('accent', '#df9452')"><span class="swatch-dot" style="background:#df9452"></span>琥珀金</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('accent', '#d4d8e0')"><span class="swatch-dot" style="background:#d4d8e0"></span>鉑銀</button>
+        <button type="button" class="swatch-btn" onclick="updateVisualParam('accent', '#6ea8e5')"><span class="swatch-dot" style="background:#6ea8e5"></span>冰藍</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tuner-export-row">
+    <input id="tuner-json-output" type="text" readonly class="tuner-json-box" aria-label="目前外觀參數 JSON" value="">
+    <button type="button" class="btn-primary" onclick="copyVisualParams()">複製參數（貼給 AI 鎖定）</button>
+    <button type="button" class="sandbox-btn" onclick="resetVisualParams()">重設外觀參數</button>
+  </div>
+</section>
+
+<div id="omnimuse-root"></div>
+
+<script>
+(function() {
+  const STORAGE_KEY = 'omnimuse_proto_v2_state' + (window.__OMNIMUSE_STORAGE_SUFFIX__ || '');
+  const DEFAULT_VIEWPORT = window.__OMNIMUSE_DEFAULT_VIEWPORT__ || 'auto';
+
+  /* 一致 1.75px 線寬自繪 SVG 圖示系統（零 Emoji 充當圖示） */
+  const ICONS = {
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>',
+    tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/></svg>',
+    artifacts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8.5L19.5 8.5v11a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M14 3.5V9h5.5M8.5 13h7M8.5 16.5h5"/></svg>',
+    muse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3.5 19.5c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17.5" cy="9.5" r="2.5"/><path d="M15.5 14.8c2.4.3 4.5 1.9 4.5 4.7"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>',
+    bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9"/><path d="M10 19a2 2 0 0 0 4 0"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
+    back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+    chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
+    share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-7"/><path d="m16 6-4-4-4 4M12 2v13"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 5 3.2 8.3 7.5 9.8 4.3-1.5 7.5-4.8 7.5-9.8V6z"/><path d="m9 12 2 2 4-4"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>'
+  };
+
+  /* CatOS Swiss Noir 香檳金品牌翼標與黑曜金軌天際線圖景（零綠藍、零亮紫） */
+  const BRAND_MARK = '<svg class="brand-inline-svg" width="22" height="22" viewBox="0 0 40 40" aria-hidden="true"><path d="M3 17.5 36.5 5 24.5 35.5l-8.5-11.5Z" fill="#d4b272"/><path d="m16 24 20.5-19-15.5 22-5.5 6.5Z" fill="#8f723c"/><path d="m20.5 26.5 16-21.5-12 30.5Z" fill="#df9452"/></svg>';
+
+  /* 純全黑／純冷白無漸層基底，不疊加背景 SVG 絲綢漸層 */
+
+  /* CatOS BotAvatarBadge 彩色微框幾何徽章（D-20261209-01：黑金清透＋琥珀金 #DF9452＋冷鋼藍 #6EA8E5，去亮紫、去重複綠點） */
+  function avatarSvg(kind, large) {
+    const cls = large ? 'avatar-svg avatar-lg' : 'avatar-svg';
+    if (kind === 'he') {
+      return '<svg class="' + cls + '" viewBox="0 0 48 48" aria-hidden="true"><rect x="1.5" y="1.5" width="45" height="45" rx="11" fill="#0b0d13" stroke="#d4b272" stroke-opacity=".58" stroke-width="1.5"/><path d="M24 9q1.4 13.6 15 15-13.6 1.4-15 15-1.4-13.6-15-15Q22.6 22.6 24 9Z" fill="#d4b272"/><circle cx="34.5" cy="13.5" r="3.2" fill="#df9452"/></svg>';
+    }
+    if (kind === 'songzi') {
+      return '<svg class="' + cls + '" viewBox="0 0 48 48" aria-hidden="true"><rect x="1.5" y="1.5" width="45" height="45" rx="11" fill="#0b0d13" stroke="#df9452" stroke-opacity=".58" stroke-width="1.5"/><path d="M24 10 37 23 24 36 11 23Z" fill="none" stroke="#df9452" stroke-width="2"/><path d="M24 16 31 23 24 30 17 23Z" fill="#df9452"/></svg>';
+    }
+    if (kind === 'xiashu') {
+      return '<svg class="' + cls + '" viewBox="0 0 48 48" aria-hidden="true"><rect x="1.5" y="1.5" width="45" height="45" rx="11" fill="#0b0d13" stroke="#6ea8e5" stroke-opacity=".55" stroke-width="1.5"/><circle cx="24" cy="24" r="10.5" fill="none" stroke="#6ea8e5" stroke-width="1.8"/><circle cx="24" cy="24" r="4.2" fill="#6ea8e5"/></svg>';
+    }
+    return '<svg class="' + cls + '" viewBox="0 0 48 48" aria-hidden="true"><rect x="1.5" y="1.5" width="45" height="45" rx="11" fill="#0b0d13" stroke="#747c8c" stroke-opacity=".45" stroke-width="1.5" stroke-dasharray="3 3"/><circle cx="24" cy="24" r="6" fill="none" stroke="#8e95a3" stroke-width="1.6"/></svg>';
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function createInitialState() {
+    return {
+      viewportMode: DEFAULT_VIEWPORT, // 'auto' | 'phone' | 'desktop'
+      theme: 'dark', // 預設鎖定 CatOS Swiss Noir 黑金深色主題；可點「深淺色」切換冷鉑對照主題
+      mode: 'workspace', // 'onboarding' | 'workspace' | 'friend_preview'
+      tab: 'home', // 'home' | 'tasks' | 'artifacts' | 'muse'
+      mobileDetail: null, // null | 'task-detail' | 'artifact-detail' | 'settings-sheet' | 'notif-sheet'
+      searchOpen: false,
+      searchQuery: '',
+      searchFilters: { recent7d: true, ownerHe: true, typeAll: true },
+      searchErrorSim: 'none', // 'none' | 'offline' | 'expired'
+      toast: '',
+
+      /* 1. 全新安裝 → 可恢復接入 */
+      onboarding: {
+        connected: true, // 預設進入有待決的主空間；切到 j1-onboarding 時為 false 驗證零假名與可恢復步驟
+        step: 1, // 1: 選擇模式與範圍, 2: 原助理連線等待, 3: 來源欄位確認與單一助理完成
+        entryChoice: 'own', // 'own' | 'friend' | 'demo'
+        importHistory: false,
+        importWorks: false,
+        sourceResponded: true,
+        timeoutError: false,
+        resumedBanner: false,
+        localAlias: ''
+      },
+
+      /* 2. 助理名單、連線代次與失聯保稿防護 */
+      assistants: {
+        primaryId: 'he',
+        secondAdded: true,
+        songziStatus: 'online', // 'online' | 'offline' | 'rebound_mismatch'
+        refreshAttemptsWhileOffline: 0,
+        switchPreviewOnlyNew: false
+      },
+
+      composer: {
+        verb: 'dispatch', // 'dispatch' | 'ask' | 'search'
+        target: 'auto-he', // 'auto-he' | 'pin-songzi' | 'borrow-xiashu'
+        drafts: {
+          'auto-he': '',
+          'pin-songzi': '幫我比較北極星雲端與海風儲存兩份團隊方案報價，保留原幣，明天再看。',
+          'borrow-xiashu': ''
+        },
+        contextBanner: '', // 另開 / 複製帶入的權限重確認提示
+        lastStatusNote: '切換對象會保留各自草稿；填入建議詞或切換助理都不會直接送出。'
+      },
+
+      /* 3. 唯一主任務與待決問題、跨裝置競態、途中修改 */
+      task: {
+        exists: true,
+        id: 'task-quotes-01',
+        title: '比較北極星雲端與海風儲存兩份方案報價',
+        assignee: 'he',
+        stage: 'awaiting_reply', // 'queued' | 'accepted' | 'running' | 'awaiting_reply' | 'stop_pending' | 'stopped' | 'delivered'
+        question: {
+          id: 'q-quote-cycle-v1',
+          selectedOption: 'annual_total', // 'annual_total' | 'monthly_avg'
+          replyDraft: '',
+          resolvedBy: null, // null | 'desktop' | 'phone_first'
+          resolvedChoice: null,
+          deferredUntil: null, // null | '今晚 20:00' | '明天 09:30' | '等海風補齊企業附約'
+          staleConflictAlert: false
+        },
+        midwayNoteDraft: '',
+        midwayNotes: [],
+        timeline: [
+          { time: '16:31', text: '已建立唯一主任務（請求識別 req-8821），授權讀取兩份合成報價單 PDF。' },
+          { time: '16:32', text: '小禾已接單，確認不讀取其他專案與私人記憶。' },
+          { time: '16:34', text: '讀完北極星（USD 月繳）與海風（JPY 年繳）原件，發現計費期不同且海風缺匯出流量費條款，等待你選擇比較基準。' }
+        ]
+      },
+
+      /* 4. 雙報價成果、選欄修訂、版本差異與局部採用相依檢查 */
+      artifacts: {
+        activeDoc: 'table', // 'table' | 'summary'
+        subView: 'read', // 'read' | 'diff' | 'share'
+        selectedRowKey: null, // null | 'price' | 'total12m' | 'missing'
+        revisionDraft: '加台幣換算，保留原幣',
+        hasV2Proposal: true,
+        adoptedVersion: 'v1', // 'v1' | 'v2-partial' | 'v2-full'
+        adoptedTwd: false,
+        adoptedRateNote: false,
+        adoptedVendorMail: false,
+        diffChecks: {
+          twdColumn: true,
+          rateFootnote: true,
+          vendorAskDraft: false
+        },
+        dependencyError: '',
+        staleV1CommentBlocked: false,
+        staleV1Draft: '請把第一版的月費欄加上星號註記',
+        unreadBadge: true,
+        pinned: true,
+        lastReadSection: '第 2 節：匯出流量與解約缺漏核對'
+      },
+
+      /* 5. 隔日接續清單（可隱藏、延後、標完成、復原） */
+      resumeHidden: {},
+      nextDayBanner: false,
+
+      /* 6. 朋友分享固定版本預覽與撤銷 */
+      share: {
+        created: true,
+        fixedVersionLabel: 'v1（原幣基準已採用版）',
+        followUpdates: false,
+        revoked: false
+      },
+
+      alertsDismissed: {}
+    };
+  }
+
+  let state = loadState();
+  let toastTimer = null;
+
+  function loadState() {
+    const base = createInitialState();
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return base;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return base;
+      const merged = Object.assign({}, base, parsed);
+      merged.onboarding = Object.assign({}, base.onboarding, parsed.onboarding || {});
+      merged.assistants = Object.assign({}, base.assistants, parsed.assistants || {});
+      merged.composer = Object.assign({}, base.composer, parsed.composer || {});
+      merged.composer.drafts = Object.assign({}, base.composer.drafts, (parsed.composer && parsed.composer.drafts) || {});
+      merged.task = Object.assign({}, base.task, parsed.task || {});
+      merged.task.question = Object.assign({}, base.task.question, (parsed.task && parsed.task.question) || {});
+      merged.artifacts = Object.assign({}, base.artifacts, parsed.artifacts || {});
+      merged.artifacts.diffChecks = Object.assign({}, base.artifacts.diffChecks, (parsed.artifacts && parsed.artifacts.diffChecks) || {});
+      merged.share = Object.assign({}, base.share, parsed.share || {});
+      const defVis = createDefaultVisuals();
+      merged.visuals = {
+        open: parsed.visuals && typeof parsed.visuals.open === 'boolean' ? parsed.visuals.open : defVis.open,
+        dark: Object.assign({}, defVis.dark, (parsed.visuals && parsed.visuals.dark) || {}),
+        light: Object.assign({}, defVis.light, (parsed.visuals && parsed.visuals.light) || {})
+      };
+      merged.viewportMode = DEFAULT_VIEWPORT !== 'auto' ? DEFAULT_VIEWPORT : (parsed.viewportMode || 'auto');
+      return merged;
+    } catch (e) {
+      return base;
+    }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {}
+  }
+
+  function showToast(msg) {
+    state.toast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() {
+      state.toast = '';
+      render();
+    }, 2400);
+  }
+
+  function createDefaultVisuals() {
+    return {
+      open: false,
+      dark: {
+        bgColor: '#050608',
+        backdrop: 'none',
+        shellOp: 0,
+        leafOp: 0,
+        blur: 0,
+        sat: 100,
+        borderOp: 0,
+        specOp: 11,
+        shadowOp: 0,
+        radius: 8,
+        accent: '#d4b272'
+      },
+      light: {
+        bgColor: '#fffffa',
+        backdrop: 'none',
+        shellOp: 0,
+        leafOp: 0,
+        blur: 0,
+        sat: 100,
+        borderOp: 0,
+        specOp: 0,
+        shadowOp: 12,
+        radius: 8,
+        accent: '#d4b272'
+      }
+    };
+  }
+
+  function applyThemeAndViewport() {
+    const docEl = document.documentElement;
+    if (!state.visuals) state.visuals = createDefaultVisuals();
+    const isLight = state.theme === 'light';
+    if (isLight || state.theme === 'dark') {
+      docEl.setAttribute('data-theme', state.theme);
+    } else {
+      docEl.removeAttribute('data-theme');
+    }
+    const root = document.getElementById('omnimuse-root');
+    if (root) {
+      root.classList.toggle('force-phone', state.viewportMode === 'phone');
+      const v = isLight ? state.visuals.light : state.visuals.dark;
+      const baseRgb = isLight ? '255, 255, 255' : '255, 255, 255';
+      const borderRgb = isLight ? '255, 255, 255' : '255, 255, 255';
+      const shadowRgb = isLight ? '15, 23, 42' : '0, 0, 0';
+      const shellA = (v.shellOp / 100).toFixed(3);
+      const leafA = (v.leafOp / 100).toFixed(3);
+      const borderA = (v.borderOp / 100).toFixed(3);
+      const specA = (v.specOp / 100).toFixed(3);
+      const shA = (v.shadowOp / 100).toFixed(3);
+
+      root.style.backgroundColor = v.bgColor;
+      if (v.backdrop === 'none') {
+        root.style.backgroundImage = 'none';
+      } else if (v.backdrop === 'dots') {
+        root.style.backgroundImage = isLight
+          ? 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'24\' height=\'24\'%3E%3Ccircle cx=\'1\' cy=\'1\' r=\'0.95\' fill=\'%230f172a\' fill-opacity=\'0.12\'/%3E%3C/svg%3E")'
+          : 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'24\' height=\'24\'%3E%3Ccircle cx=\'1\' cy=\'1\' r=\'0.9\' fill=\'%23ffffff\' fill-opacity=\'0.12\'/%3E%3C/svg%3E")';
+      } else if (v.backdrop === 'mist') {
+        root.style.backgroundImage = isLight
+          ? 'radial-gradient(ellipse 60% 45% at 18% 12%, rgba(255,255,255,0.75), transparent 65%), radial-gradient(ellipse 55% 45% at 84% 76%, rgba(162,188,224,0.38), transparent 68%)'
+          : 'radial-gradient(ellipse 58% 48% at 16% 14%, rgba(226,232,240,0.22), transparent 62%), radial-gradient(ellipse 52% 46% at 86% 24%, rgba(203,213,225,0.16), transparent 60%), radial-gradient(ellipse 56% 48% at 54% 92%, rgba(241,245,249,0.12), transparent 62%)';
+      } else {
+        root.style.backgroundImage = isLight
+          ? 'radial-gradient(ellipse 58% 44% at 82% 14%, rgba(212,178,114,0.34), transparent 65%), radial-gradient(ellipse 52% 44% at 18% 72%, rgba(156,182,222,0.36), transparent 68%)'
+          : 'radial-gradient(ellipse 58% 42% at 82% 14%, rgba(212,178,114,0.32), transparent 62%), radial-gradient(ellipse 50% 44% at 18% 68%, rgba(156,182,222,0.22), transparent 65%), radial-gradient(ellipse 48% 40% at 78% 82%, rgba(223,148,82,0.22), transparent 65%)';
+      }
+
+      root.style.setProperty('--glass-shell', 'rgba(' + baseRgb + ', ' + shellA + ')');
+      root.style.setProperty('--glass-leaf', 'rgba(' + baseRgb + ', ' + leafA + ')');
+      root.style.setProperty('--surface', 'rgba(' + baseRgb + ', ' + leafA + ')');
+      root.style.setProperty('--glass-blur', v.blur > 0 ? ('blur(' + v.blur + 'px) saturate(' + v.sat + '%)') : 'none');
+      root.style.setProperty('--glass-card-blur', v.blur > 0 ? ('blur(' + Math.max(0, v.blur - 4) + 'px) saturate(' + v.sat + '%)') : 'none');
+      root.style.setProperty('--hair', isLight ? 'rgba(15, 23, 42, ' + Math.min(0.22, (v.borderOp / 100) * 0.25).toFixed(3) + ')' : 'rgba(' + borderRgb + ', ' + borderA + ')');
+      const shadowParts = [];
+      if (v.specOp > 0) {
+        shadowParts.push('inset 0 1px 0 rgba(255, 255, 255, ' + specA + ')');
+        shadowParts.push('inset 1px 0 0 rgba(255, 255, 255, ' + (specA * 0.45).toFixed(3) + ')');
+      }
+      if (v.shadowOp > 0) {
+        shadowParts.push('0 12px 32px rgba(' + shadowRgb + ', ' + shA + ')');
+      }
+      root.style.setProperty('--glass-shadow', shadowParts.length ? shadowParts.join(', ') : 'none');
+      root.style.borderColor = v.borderOp > 0 ? (isLight ? 'rgba(15, 23, 42, ' + Math.min(0.22, (v.borderOp / 100) * 0.25).toFixed(3) + ')' : 'rgba(' + borderRgb + ', ' + borderA + ')') : 'transparent';
+      root.style.boxShadow = v.shadowOp > 0 ? ('0 14px 36px rgba(' + shadowRgb + ', ' + shA + ')') : 'none';
+      root.style.setProperty('--r-lg', v.radius + 'px');
+      root.style.setProperty('--r-md', Math.max(6, v.radius - 4) + 'px');
+      root.style.setProperty('--r-sm', Math.max(5, v.radius - 6) + 'px');
+      root.style.setProperty('--sea', v.accent);
+      root.style.setProperty('--sea-bright', v.accent);
+      if (!isLight) {
+        root.style.setProperty('--sea-solid', v.accent);
+      }
+
+      /* 同步調參面板 UI 顯示值 */
+      const panel = document.getElementById('theme-tuner-panel');
+      if (panel) panel.hidden = !state.visuals.open;
+      const tBtn = document.getElementById('btn-tuner-toggle');
+      if (tBtn) tBtn.setAttribute('aria-pressed', String(state.visuals.open));
+
+      const setVal = function(id, text) { const el = document.getElementById(id); if (el) el.textContent = text; };
+      const setInp = function(id, val) { const el = document.getElementById(id); if (el && el.value !== String(val)) el.value = String(val); };
+      setInp('tuner-bg-color', v.bgColor); setVal('val-bgColor', v.bgColor);
+      const bdMap = { none: '純色無紋', dots: '微點陣', mist: '銀霧光', silk: '黑金光' };
+      setVal('val-backdrop', bdMap[v.backdrop] || v.backdrop);
+      document.querySelectorAll('[data-backdrop]').forEach(function(b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-backdrop') === v.backdrop));
+      });
+      setInp('tuner-shellOp', v.shellOp); setVal('val-shellOp', v.shellOp + '%');
+      setInp('tuner-leafOp', v.leafOp); setVal('val-leafOp', v.leafOp + '%');
+      setInp('tuner-blur', v.blur); setVal('val-blur', v.blur + 'px');
+      setInp('tuner-sat', v.sat); setVal('val-sat', v.sat + '%');
+      setInp('tuner-borderOp', v.borderOp); setVal('val-borderOp', v.borderOp + '%');
+      setInp('tuner-specOp', v.specOp); setVal('val-specOp', v.specOp + '%');
+      setInp('tuner-shadowOp', v.shadowOp); setVal('val-shadowOp', v.shadowOp + '%');
+      setInp('tuner-radius', v.radius); setVal('val-radius', v.radius + 'px');
+      setInp('tuner-accent', v.accent); setVal('val-accent', v.accent);
+
+      const jsonBox = document.getElementById('tuner-json-output');
+      if (jsonBox) {
+        jsonBox.value = JSON.stringify({ theme: state.theme, ...v });
+      }
+    }
+    const vpBtn = document.getElementById('btn-vp-toggle');
+    if (vpBtn) {
+      const label = state.viewportMode === 'phone' ? '視角：手機 393' : state.viewportMode === 'desktop' ? '視角：桌機寬版' : '視角：自動';
+      vpBtn.textContent = label;
+      vpBtn.setAttribute('aria-pressed', String(state.viewportMode !== 'auto'));
+    }
+    const thBtn = document.getElementById('btn-theme-toggle');
+    if (thBtn) {
+      thBtn.textContent = state.theme === 'light' ? '外觀：淺色' : state.theme === 'dark' ? '外觀：深色' : '深淺色';
+      thBtn.setAttribute('aria-pressed', String(state.theme !== 'auto'));
+    }
+  }
+
+  window.toggleThemeLab = function() {
+    if (!state.visuals) state.visuals = createDefaultVisuals();
+    state.visuals.open = !state.visuals.open;
+    saveState();
+    applyThemeAndViewport();
+  };
+
+  window.updateVisualParam = function(key, val) {
+    if (!state.visuals) state.visuals = createDefaultVisuals();
+    const bucket = state.theme === 'light' ? state.visuals.light : state.visuals.dark;
+    bucket[key] = val;
+    saveState();
+    applyThemeAndViewport();
+  };
+
+  window.applyVisualPreset = function(preset) {
+    if (!state.visuals) state.visuals = createDefaultVisuals();
+    if (preset === 'catos-oled') {
+      state.theme = 'dark';
+      state.visuals.dark = { bgColor: '#000000', backdrop: 'none', shellOp: 2, leafOp: 4, blur: 0, sat: 100, borderOp: 10, specOp: 6, shadowOp: 0, radius: 12, accent: '#d4b272' };
+    } else if (preset === 'ultra-glass') {
+      state.theme = 'dark';
+      state.visuals.dark = { bgColor: '#040507', backdrop: 'mist', shellOp: 4, leafOp: 7, blur: 28, sat: 165, borderOp: 16, specOp: 26, shadowOp: 45, radius: 14, accent: '#d4b272' };
+    } else if (preset === 'smoked-gold') {
+      state.theme = 'dark';
+      state.visuals.dark = { bgColor: '#08090d', backdrop: 'silk', shellOp: 22, leafOp: 12, blur: 26, sat: 155, borderOp: 14, specOp: 20, shadowOp: 50, radius: 14, accent: '#d4b272' };
+    } else if (preset === 'light-frost') {
+      state.theme = 'light';
+      state.visuals.light = { bgColor: '#dce2ec', backdrop: 'mist', shellOp: 48, leafOp: 62, blur: 28, sat: 185, borderOp: 85, specOp: 95, shadowOp: 12, radius: 15, accent: '#8a6726' };
+    }
+    saveState();
+    render();
+  };
+
+  window.resetVisualParams = function() {
+    state.visuals = createDefaultVisuals();
+    saveState();
+    applyThemeAndViewport();
+    showToast('已重設深淺色外觀參數');
+  };
+
+  window.copyVisualParams = function() {
+    const box = document.getElementById('tuner-json-output');
+    if (!box) return;
+    const text = box.value;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(function() {});
+    }
+    box.focus();
+    box.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    showToast('已複製目前外觀參數 JSON，可直接貼回對話鎖定');
+  };
+
+  window.cycleViewport = function() {
+    const order = ['auto', 'phone', 'desktop'];
+    const idx = order.indexOf(state.viewportMode);
+    state.viewportMode = order[(idx + 1) % order.length];
+    saveState();
+    render();
+  };
+
+  window.toggleTheme = function() {
+    const isCurrentlyDark = state.theme === 'dark' ||
+      (state.theme === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    state.theme = isCurrentlyDark ? 'light' : 'dark';
+    saveState();
+    render();
+  };
+
+  window.resetPrototype = function() {
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    state = createInitialState();
+    const jump = document.getElementById('scenario-jump');
+    if (jump) jump.value = 'current';
+    showToast('已重設所有合成資料與狀態');
+    render();
+  };
+
+  /* 情境快速切換（方便評審與無頭 WebKit 逐段走查，同時保持單一狀態機連動） */
+  function jumpScenario(code) {
+    if (code === 'current') return;
+    const next = createInitialState();
+    next.theme = state.theme;
+    next.viewportMode = state.viewportMode;
+    next.visuals = state.visuals || createDefaultVisuals();
+
+    if (code === 'j1-onboarding') {
+      next.mode = 'onboarding';
+      next.onboarding.connected = false;
+      next.onboarding.step = 1;
+      next.onboarding.sourceResponded = false;
+      next.assistants.secondAdded = false;
+      next.task.exists = false;
+    } else if (code === 'j2-quiet') {
+      next.mode = 'workspace';
+      next.tab = 'home';
+      next.assistants.secondAdded = false;
+      next.task.stage = 'delivered';
+      next.task.question.resolvedBy = 'desktop';
+      next.task.question.resolvedChoice = 'annual_total';
+      next.artifacts.unreadBadge = false;
+    } else if (code === 'j2-offline') {
+      next.mode = 'workspace';
+      next.tab = 'home';
+      next.assistants.secondAdded = true;
+      next.assistants.songziStatus = 'offline';
+      next.composer.target = 'pin-songzi';
+      next.composer.lastStatusNote = '松子目前離線，草稿已保留於本機，重選或恢復連線前禁止送出。';
+    } else if (code === 'j3-decision') {
+      next.mode = 'workspace';
+      next.tab = 'home';
+      next.task.stage = 'awaiting_reply';
+      next.task.question.resolvedBy = null;
+      next.task.question.deferredUntil = null;
+    } else if (code === 'j4-artifact') {
+      next.mode = 'workspace';
+      next.tab = 'artifacts';
+      next.mobileDetail = 'artifact-detail';
+      next.artifacts.activeDoc = 'table';
+      next.artifacts.subView = 'read';
+      next.task.stage = 'delivered';
+      next.task.question.resolvedBy = 'desktop';
+    } else if (code === 'j5-nextday') {
+      next.mode = 'workspace';
+      next.tab = 'home';
+      next.nextDayBanner = true;
+      next.searchOpen = true;
+      next.searchQuery = '報價';
+      next.task.stage = 'delivered';
+    } else if (code === 'j6-friend') {
+      next.mode = 'friend_preview';
+      next.share.created = true;
+      next.share.revoked = false;
+      next.share.fixedVersionLabel = state.artifacts.adoptedTwd ? 'v2（局部採用台幣換算固定版）' : 'v1（原幣基準已採用版）';
+    }
+    state = next;
+    saveState();
+    render();
+  }
+
+  document.getElementById('scenario-jump').addEventListener('change', function(e) {
+    jumpScenario(e.target.value);
+  });
+
+  /* 鍵盤快捷鍵：/ 開啟全域搜尋、Escape 收起搜尋或退出朋友視角 */
+  window.addEventListener('keydown', function(e) {
+    const tag = e.target && e.target.tagName;
+    const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (e.key === '/' && !inInput && state.mode === 'workspace') {
+      e.preventDefault();
+      state.searchOpen = true;
+      render();
+      const inp = document.getElementById('global-search-input');
+      if (inp) inp.focus();
+    } else if (e.key === 'Escape') {
+      if (state.mode === 'friend_preview') {
+        state.mode = 'workspace';
+        state.tab = 'artifacts';
+        render();
+      } else if (state.searchOpen) {
+        state.searchOpen = false;
+        render();
+      } else if (state.mobileDetail) {
+        state.mobileDetail = null;
+        render();
+      }
+    }
+  });
+
+  function isPhoneLayout() {
+    return state.viewportMode === 'phone' || (state.viewportMode === 'auto' && window.innerWidth < 700);
+  }
+
+  function primaryDisplayName() {
+    if (!state.onboarding.connected || !state.onboarding.sourceResponded) {
+      return '尚未取得來源名稱';
+    }
+    return state.onboarding.localAlias.trim() || '小禾';
+  }
+
+  /* ==================== 視圖 1：全新安裝 → 可恢復接入 ==================== */
+  function renderOnboarding() {
+    const ob = state.onboarding;
+    let body = '';
+
+    if (ob.resumedBanner) {
+      body += '<div class="alert-banner ok" role="status"><div class="alert-body"><strong>已從上次離開處恢復進度（第 ' + ob.step + ' 步）</strong><p>你先前的匯入選項與連線狀態已保留，無須重頭填寫。</p></div><button type="button" class="btn-ghost" onclick="dismissResumeBanner()">關閉提醒</button></div>';
+    }
+
+    if (ob.step === 1) {
+      body += '<h1 style="margin-top:12px">接上你原本熟悉的 Muse</h1>' +
+        '<p class="muted" style="margin:6px 0 18px">開源乾淨安裝不含任何預設人名、私人習慣或假成果。只有一位自有 Muse 就能走完交辦、追問與成果整理。</p>' +
+        '<div role="group" aria-label="選擇開始方式">' +
+          '<button type="button" class="choice-option" aria-pressed="' + (ob.entryChoice === 'own') + '" onclick="setOnboardChoice(\'own\')">' +
+            '<strong>連接我正在使用的 Muse（建議）</strong>' +
+            '<span>成為工作區主助理。讀取必要身分與能力摘要，歷史與作品按需載入。</span>' +
+          '</button>' +
+          '<button type="button" class="choice-option" aria-pressed="' + (ob.entryChoice === 'friend') + '" onclick="setOnboardChoice(\'friend\')">' +
+            '<strong>使用朋友提供的 Muse</strong>' +
+            '<span>需雙方同意並限定單次任務，彼此私人筆記與原對話雙向隔離。</span>' +
+          '</button>' +
+          '<button type="button" class="choice-option" aria-pressed="' + (ob.entryChoice === 'demo') + '" onclick="setOnboardChoice(\'demo\')">' +
+            '<strong>先看看 OmniMuse 示範空間</strong>' +
+            '<span>使用完全隔離的兩份報價合成資料體驗流程，隨時可清除。</span>' +
+          '</button>' +
+        '</div>';
+
+      if (ob.entryChoice === 'own') {
+        body += '<div class="decision-facts" style="margin-top:14px">' +
+          '<strong>首次讀取範圍與隱私預設（尚未連線 · 未讀取任何帳號資料）</strong>' +
+          '<label style="display:flex;align-items:center;gap:10px;min-height:44px;margin-top:6px;cursor:pointer">' +
+            '<input type="checkbox" ' + (ob.importHistory ? 'checked' : '') + ' onchange="toggleOnboardOpt(\'importHistory\', this.checked)" style="width:20px;height:20px"> 匯入過往聊天歷史（預設關閉，按需讀取即可）' +
+          '</label>' +
+          '<label style="display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer">' +
+            '<input type="checkbox" ' + (ob.importWorks ? 'checked' : '') + ' onchange="toggleOnboardOpt(\'importWorks\', this.checked)" style="width:20px;height:20px"> 預先載入原生作品庫與舊附件（預設關閉）' +
+          '</label>' +
+        '</div>' +
+        '<div class="action-cluster" style="margin-top:16px">' +
+          '<button type="button" class="btn-primary" onclick="goOnboardStep(2)">產生一次性配對指引</button>' +
+        '</div>';
+      } else if (ob.entryChoice === 'demo') {
+        body += '<div class="action-cluster" style="margin-top:16px">' +
+          '<button type="button" class="btn-primary" onclick="enterDemoWorkspace()">進入隔離示範空間</button>' +
+        '</div>';
+      } else {
+        body += '<div class="decision-facts" style="margin-top:14px">朋友借用需透過對方的邀請連結進入，且不會授予主機 T3 工具或私人記憶讀取權。</div>' +
+          '<div class="action-cluster" style="margin-top:16px">' +
+            '<button type="button" class="btn-secondary" onclick="setOnboardChoice(\'own\')">改為連接我自己的 Muse</button>' +
+            '<button type="button" class="btn-ghost" onclick="jumpToFriendPreview()">預覽朋友收件視角</button>' +
+          '</div>';
+      }
+    } else if (ob.step === 2) {
+      body += '<div class="action-cluster" style="margin-bottom:8px"><button type="button" class="btn-ghost" onclick="goOnboardStep(1)">' + ICONS.back + '返回讀取範圍設定</button></div>' +
+        '<h1>等待原 Muse 回應配對指引</h1>' +
+        '<p class="muted" style="margin:6px 0 14px">在收到來源回應前，這裡不會預填假助理名、假同步狀態或假作品。</p>' +
+        '<div class="decision-facts">' +
+          '<div><strong>目前來源身分：</strong><span class="status-tag neutral">尚未取得（等待來源回應）</span></div>' +
+          '<div><strong>配對指引碼（模擬）：</strong><code>OMNI-PAIR-7F3A-ONCE</code>（僅供示意，請勿貼入真實服務）</div>' +
+          '<div><strong>歷史匯入設定：</strong>' + (ob.importHistory ? '已勾選匯入歷史' : '不匯入過往歷史（僅取必要身分與能力摘要）') + '</div>' +
+        '</div>';
+
+      if (ob.timeoutError) {
+        body += '<div class="alert-banner danger" role="alert" style="margin:12px 0">' +
+          '<div class="alert-body"><strong>授權等待逾時，尚未收到原 Muse 回應</strong><p>可能是切錯帳號或尚未在原對話送出確認。原設定已保留，可直接重試核對。</p></div>' +
+        '</div>';
+      }
+
+      body += '<div class="action-cluster" style="margin-top:16px">' +
+        '<button type="button" class="btn-primary" onclick="simulatePairSuccess()">模擬原 Muse 已回應並驗證</button>' +
+        '<button type="button" class="btn-secondary" onclick="simulatePairTimeout()">模擬逾時未回應</button>' +
+        '<button type="button" class="btn-secondary" onclick="simulateLeaveAndResume()">模擬切換 App／鎖屏後回來</button>' +
+      '</div>';
+    } else if (ob.step === 3) {
+      body += '<div class="action-cluster" style="margin-bottom:8px"><button type="button" class="btn-ghost" onclick="goOnboardStep(2)">' + ICONS.back + '返回配對步驟</button></div>' +
+        '<div style="display:flex;align-items:center;gap:12px;margin-bottom:10px">' +
+          avatarSvg('he', true) +
+          '<div><h1>已收到來源回應：小禾</h1><p class="muted">來源帳號識別 muse_acct_9f2a · 配對第 1 代 · 剛剛同步</p></div>' +
+        '</div>' +
+        '<div class="decision-facts">' +
+          '<div><strong>助理自我介紹（來源實際回應）：</strong>「你好，我是小禾。我會協助整理文件與比對報價原件，有不確定的條款會先問你。」</div>' +
+          '<div><strong>已同步原生欄位：</strong>名稱「小禾」、預設繁體中文、沉穩條理語氣 · 最近同步：剛剛</div>' +
+          '<div><strong>缺少欄位（不猜值）：</strong>原生帳號剩餘額度、外部排程列舉（來源接口未提供 → 標示未知）</div>' +
+        '</div>' +
+        '<div class="capability-grid">' +
+          '<div class="cap-cell"><span class="status-tag">已驗證可用</span><h3 style="margin-top:6px">1. 身分授權與實際接單</h3><p class="muted">穩定識別已核對，可作為首位主助理獨立接單。</p></div>' +
+          '<div class="cap-cell"><span class="status-tag">已驗證可用</span><h3 style="margin-top:6px">2. 背景回應與成果回傳</h3><p class="muted">支援交辦追蹤、途中追問與雙檔案成果回傳。</p></div>' +
+          '<div class="cap-cell"><span class="status-tag">按需啟用</span><h3 style="margin-top:6px">3. 資料同步範圍</h3><p class="muted">僅取必要身分與當次選取工作，未匯入私人歷史。</p></div>' +
+          '<div class="cap-cell"><span class="status-tag warm">待驗證 · 替代路徑</span><h3 style="margin-top:6px">4. 原對話自動接續</h3><p class="muted">未建立穩定對話映射時，一律標明「任務討論」並提供複製路徑。</p></div>' +
+        '</div>' +
+        '<label for="local-alias-input" style="display:block;font-weight:650;margin:12px 0 6px">本機工作區稱呼（選填，留空則跟隨原生名稱「小禾」）</label>' +
+        '<input id="local-alias-input" class="text-input" maxlength="16" placeholder="跟隨原生名稱：小禾" value="' + esc(ob.localAlias) + '" oninput="updateLocalAlias(this.value)">' +
+        '<p class="muted" style="margin-top:4px">私人稱呼只在本機工作區生效，不會未經授權回寫原生資料。</p>' +
+        '<div class="action-cluster" style="margin-top:18px">' +
+          '<button type="button" class="btn-primary" onclick="finishOnboarding(false)">設為主助理並進入首頁（跳過試派）</button>' +
+          '<button type="button" class="btn-secondary" onclick="finishOnboarding(true)">帶入兩份報價草稿開始交辦</button>' +
+        '</div>';
+    }
+
+    return '<div class="onboarding-stage">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:14px;border-bottom:1px solid var(--hair)">' +
+        '<div style="display:flex;align-items:center;gap:8px;font-weight:750;font-size:18px">' + BRAND_MARK + '<span>OmniMuse 首次接入</span></div>' +
+        '<span class="status-tag neutral">步驟 ' + ob.step + ' / 3</span>' +
+      '</div>' +
+      body +
+    '</div>';
+  }
+
+  /* ==================== 視圖 6：朋友視角（嚴格隔離收件預覽與撤銷） ==================== */
+  function renderFriendPreview() {
+    const sh = state.share;
+    const showTwd = state.artifacts.adoptedTwd && sh.fixedVersionLabel.indexOf('v2') === 0;
+
+    let inner = '';
+    if (sh.revoked) {
+      inner = '<div class="alert-banner danger" role="alert" style="margin-top:18px">' +
+        '<div class="alert-body">' +
+          '<strong>此分享連結已被擁有者撤銷，無法再讀取內容</strong>' +
+          '<p>撤銷已立即阻斷後續讀取與重新整理。若需再次檢視，請向分享者索取新連結。</p>' +
+        '</div>' +
+      '</div>';
+    } else {
+      inner = '<div class="artifact-workspace" style="margin-top:16px">' +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
+          '<span class="status-tag">固定版本分享 · ' + esc(sh.fixedVersionLabel) + '</span>' +
+          '<span class="muted">收件者唯讀視角（朋友：阿哲）</span>' +
+        '</div>' +
+        '<h1>兩份雲端方案報價比較表</h1>' +
+        '<p class="muted" style="margin-top:4px">結論：12 個月總成本兩者接近，但海風儲存缺少跨區匯出流量費與提前解約退費條款，簽約前須先索取企業附約。</p>' +
+        '<div class="table-scroll">' +
+          '<table class="quote-table">' +
+            '<thead><tr><th>比較項目</th><th>北極星雲端 Polaris Team</th><th>海風儲存 Breeze Studio</th></tr></thead>' +
+            '<tbody>' +
+              '<tr><td><strong>原幣金額與計費期</strong></td><td>USD 48 / 月（按月計費）</td><td>JPY 79,200 / 年（年繳一次付清）</td></tr>' +
+              '<tr><td><strong>12 個月費用比較</strong></td><td>USD 576 / 年' + (showTwd ? '<br><span class="muted">參考換算約 NT$ 18,720</span>' : '') + '</td><td>JPY 79,200 / 年' + (showTwd ? '<br><span class="muted">參考換算約 NT$ 17,028</span>' : '') + '</td></tr>' +
+              '<tr><td><strong>包含席次</strong></td><td>5 席（超出 USD 10 / 席 / 月）</td><td>5 席（超出 JPY 14,400 / 席 / 年）</td></tr>' +
+              '<tr><td><strong>重要缺漏與限制</strong></td><td>免費匯出 500GB / 月，次月可停扣</td><td><span class="missing-callout">缺漏待查</span> 未載明匯出流量費與提前解約退費條款</td></tr>' +
+            '</tbody>' +
+          '</table>' +
+        '</div>' +
+        (showTwd && state.artifacts.adoptedRateNote ? '<p class="muted">換算基準註記：示意參考匯率 1 USD = NT$ 32.5、1 JPY = NT$ 0.215（2026-12-17 預算參考，實際結算以原幣為準）。</p>' : '') +
+        '<div class="decision-facts" style="margin-top:12px">' +
+          '<strong>隱私隔離邊界驗證（此頁面未載入以下任何資料）：</strong>' +
+          '<div>已排除：原始任務討論與私人訊息草稿、兩份原始 PDF 附件檔、未採用草稿與內部修訂意見、擁有者其他工作與主機管理工具。</div>' +
+        '</div>' +
+      '</div>';
+    }
+
+    return '<div class="friend-stage">' +
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-bottom:14px;border-bottom:1px solid var(--hair)">' +
+        '<div><strong>外部收件者預覽模式</strong><span class="muted" style="display:block">模擬朋友點開分享連結時實際所見的隔離畫面</span></div>' +
+        '<div class="action-cluster">' +
+          (!sh.revoked
+            ? '<button type="button" class="btn-danger" onclick="revokeShareLink()">立即撤銷此分享連結</button>'
+            : '<button type="button" class="btn-secondary" onclick="reissueShareLink()">重新建立分享連結</button>') +
+          '<button type="button" class="btn-primary" onclick="exitFriendPreview()">退出預覽，回到我的工作區</button>' +
+        '</div>' +
+      '</div>' +
+      (sh.revoked ? '<p class="muted" style="margin-top:10px">擁有者端提醒：撤銷會立即阻斷所有新讀取；若收件者先前已自行下載離線副本，撤銷無法遠端抹除對方本機檔案。</p>' : '') +
+      inner +
+    '</div>';
+  }
+
+  /* ==================== 全域搜尋面板（兩字「報價」命中＋四種接續動作） ==================== */
+  function renderSearchPanel() {
+    if (!state.searchOpen) return '';
+    const q = state.searchQuery.trim();
+    const norm = q
+      .replace(/[！-～]/g, function(ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xfee0); })
+      .replace(/臺/g, '台')
+      .replace(/　/g, ' ')
+      .toLowerCase();
+    const f = state.searchFilters;
+
+    const hitQuote = !norm || ['報價', '比價', '雲端', '北極星', '海風', '台幣', '原幣', 'usd', 'jpy', '576', '79200', 'polaris', 'breeze'].some(function(k) {
+      return norm.indexOf(k) !== -1 || k.indexOf(norm) !== -1;
+    });
+
+    function hi(text) {
+      if (!q) return esc(text);
+      const safeQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return esc(text).replace(new RegExp(safeQ, 'gi'), function(m) { return '<mark>' + m + '</mark>'; });
+    }
+
+    const adoptedTag = state.artifacts.adoptedTwd ? 'v2（局部採用版）' : 'v1（原幣已採用版）';
+    let resultsHtml = '';
+
+    if (state.searchErrorSim === 'offline') {
+      resultsHtml = '<div class="alert-banner" style="margin-top:12px"><div class="alert-body"><strong>連線暫時中斷 · 目前顯示本機索引結果</strong><p>你的搜尋詞「' + esc(q) + '」已保留，本機已同步成果仍可直接開啟，無須重送。</p></div><button type="button" class="btn-secondary" onclick="setSearchErrorSim(\'none\')">恢復正常索引</button></div>';
+    } else if (state.searchErrorSim === 'expired') {
+      resultsHtml = '<div class="alert-banner danger" style="margin-top:12px"><div class="alert-body"><strong>外部參考資料夾授權已過期</strong><p>本機報價比較表仍可開啟；若需重查外部雲端附件，請重新核對單次讀取授權。</p></div><button type="button" class="btn-secondary" onclick="setSearchErrorSim(\'none\')">重新驗證並恢復</button></div>';
+    }
+
+    if (q && !hitQuote) {
+      resultsHtml += '<div class="decision-facts" style="margin-top:12px"><strong>找不到符合「' + esc(q) + '」的本機紀錄</strong><div>已保留你的輸入。你可以移除上方篩選條件、改搜「報價」，或切換至「交辦追蹤」建立新工作（搜尋本身不會自動建單）。</div></div>';
+    } else {
+      resultsHtml += '<div class="flat-list" style="margin-top:12px">' +
+        '<div class="flat-row" style="flex-wrap:wrap;align-items:flex-start">' +
+          '<div class="row-main">' +
+            '<strong>' + hi('兩份雲端方案報價比較表') + ' <span class="status-tag">' + esc(adoptedTag) + '</span></strong>' +
+            '<small>來源：本機成果庫 · 執行者：' + esc(primaryDisplayName()) + ' · 命中：標題與原幣金額比較欄 · 可立即開啟（上次停在 ' + esc(state.artifacts.lastReadSection) + '）</small>' +
+          '</div>' +
+          '<div class="action-cluster">' +
+            '<button type="button" class="btn-primary" onclick="continueWork(\'continue\')">繼續</button>' +
+            '<button type="button" class="btn-secondary" onclick="continueWork(\'modify\')">修改（產新版）</button>' +
+            '<button type="button" class="btn-secondary" onclick="continueWork(\'branch\')">另開（引用原件）</button>' +
+            '<button type="button" class="btn-secondary" onclick="continueWork(\'copy\')">複製（僅帶設定）</button>' +
+          '</div>' +
+        '</div>' +
+        (f.typeAll ? '<div class="flat-row" style="flex-wrap:wrap">' +
+          '<div class="row-main">' +
+            '<strong>' + hi('主任務：比較北極星雲端與海風儲存兩份方案報價') + '</strong>' +
+            '<small>來源：任務討論 · 狀態：' + esc(taskStageLabel(state.task.stage)) + ' · 包含《廠商條款缺漏與研究摘要》</small>' +
+          '</div>' +
+          '<button type="button" class="btn-secondary" onclick="openTaskFromSearch()">開啟任務時間軸</button>' +
+        '</div>' : '') +
+      '</div>';
+    }
+
+    return '<section class="search-panel" aria-label="全域工作區搜尋">' +
+      '<div class="search-input-bar">' +
+        '<input id="global-search-input" class="search-input" type="search" placeholder="搜尋任務或成果（例如：報價、台幣、海風）…" value="' + esc(state.searchQuery) + '" oninput="updateSearchQuery(this.value)" aria-label="搜尋任務與成果">' +
+        '<button type="button" class="btn-secondary" onclick="updateSearchQuery(\'報價\')">填入「報價」</button>' +
+        '<button type="button" class="btn-ghost" onclick="closeSearch()">收起搜尋</button>' +
+      '</div>' +
+      '<div class="chip-row" style="justify-content:space-between">' +
+        '<div class="action-cluster">' +
+          '<span class="muted">搜尋不建單、不耗助理額度 · 條件：</span>' +
+          (f.recent7d ? '<button type="button" class="pill-btn" aria-pressed="true" onclick="toggleSearchFilter(\'recent7d\')">時間：近 7 天 ×</button>' : '<button type="button" class="pill-btn" aria-pressed="false" onclick="toggleSearchFilter(\'recent7d\')">＋近 7 天</button>') +
+          (f.ownerHe ? '<button type="button" class="pill-btn" aria-pressed="true" onclick="toggleSearchFilter(\'ownerHe\')">助理：' + esc(primaryDisplayName()) + ' ×</button>' : '<button type="button" class="pill-btn" aria-pressed="false" onclick="toggleSearchFilter(\'ownerHe\')">＋限主助理</button>') +
+          (f.typeAll ? '<button type="button" class="pill-btn" aria-pressed="true" onclick="toggleSearchFilter(\'typeAll\')">範圍：成果＋任務 ×</button>' : '<button type="button" class="pill-btn" aria-pressed="false" onclick="toggleSearchFilter(\'typeAll\')">僅顯示成果（點此恢復全部）</button>') +
+        '</div>' +
+        '<div class="action-cluster">' +
+          '<button type="button" class="btn-ghost" onclick="setSearchErrorSim(\'' + (state.searchErrorSim === 'expired' ? 'none' : 'expired') + '\')">模擬授權過期恢復</button>' +
+        '</div>' +
+      '</div>' +
+      resultsHtml +
+    '</section>';
+  }
+
+  function taskStageLabel(st) {
+    const map = {
+      queued: '排隊中（等待接單）',
+      accepted: '已接單（準備讀取原件）',
+      running: '執行中（核對報價條款）',
+      awaiting_reply: '等你回覆（比較基準）',
+      stop_pending: '停止確認中（等待外部回執）',
+      stopped: '已確認停止',
+      delivered: '已交件（2 份成果可用）'
+    };
+    return map[st] || st;
+  }
+
+  /* ==================== 分頁 1：首頁（決定、自然交辦、失聯保稿、接著做、接下來） ==================== */
+  function renderHome() {
+    if (!state.onboarding.connected) {
+      return '<div class="decision-spotlight">' +
+        '<h1>尚未完成 Muse 連接</h1>' +
+        '<p style="margin:6px 0 14px">完成連接前不顯示假助理或假成果。你可以從上次離開的第 ' + state.onboarding.step + ' 步繼續。</p>' +
+        '<button type="button" class="btn-primary" onclick="resumeOnboardingMode()">繼續連接我的 Muse（回到第 ' + state.onboarding.step + ' 步）</button>' +
+      '</div>';
+    }
+
+    const pName = primaryDisplayName();
+    const t = state.task;
+    const q = t.question;
+    const hasPendingDecision = t.exists && t.stage === 'awaiting_reply' && !q.resolvedBy && !q.deferredUntil;
+    const songziSelected = state.composer.target === 'pin-songzi';
+    const songziBlocked = songziSelected && state.assistants.songziStatus !== 'online';
+    const borrowBlocked = state.composer.target === 'borrow-xiashu';
+
+    /* 首屏情境橫幅：隨安靜／待決／異常動態呈現 */
+    let heroTitle = '早安，今天沒有急著拍板的事';
+    let heroDesc = '隨時和 ' + esc(pName) + ' 說想處理的工作；需要你決定時才會出現在首頁。';
+    let heroTag = pName + ' 在線待命 · ' + (state.assistants.secondAdded ? '另有 1 位自有指定助手' : '單一自有 Muse 即可完成全程');
+
+    if (songziBlocked) {
+      heroTitle = '指定對象目前無法接收，草稿已替你留好';
+      heroDesc = state.assistants.songziStatus === 'rebound_mismatch'
+        ? '松子的連接位置換綁了不同帳號識別，系統已阻斷送出，不會自動改派他人。'
+        : '松子目前離線（訊號逾時），重新整理也不會偷偷改派給其他助手。';
+    } else if (hasPendingDecision) {
+      heroTitle = '兩份雲端報價有一項基準等你拍板';
+      heroDesc = '北極星是 USD 月繳、海風是 JPY 年繳，選好折算基準就能產出對照表。';
+    } else if (state.nextDayBanner) {
+      heroTitle = '歡迎回來，昨天的報價比較已整理就緒';
+      heroDesc = '你可以用上方搜尋「報價」或從下方「接著做」回到上次閱讀的第 2 節。';
+    }
+
+    const verbMeta = {
+      dispatch: {
+        impact: '實際影響：建立 1 筆可追蹤主任務，只傳送當次勾選的報價資料（消耗 1 次工作預算）。',
+        cta: '送出交辦'
+      },
+      ask: {
+        impact: '實際影響：僅在任務討論中即時詢問，不建立背景任務、不更動排程。',
+        cta: '送出詢問（不建單）'
+      },
+      search: {
+        impact: '實際影響：僅搜尋本機既有任務與成果，零外發、零助理額度消耗。',
+        cta: '搜尋工作區'
+      }
+    }[state.composer.verb];
+
+    const currentDraft = state.composer.drafts[state.composer.target] || '';
+    const sendDisabled = state.composer.verb === 'dispatch' && (songziBlocked || borrowBlocked || !currentDraft.trim());
+
+    let blockReasonHtml = '';
+    if (state.composer.verb === 'dispatch' && songziBlocked) {
+      const isRebound = state.assistants.songziStatus === 'rebound_mismatch';
+      blockReasonHtml = '<div class="alert-banner ' + (isRebound ? 'danger' : '') + '" role="alert" style="margin-top:12px">' +
+        '<div class="alert-body">' +
+          '<strong>' + (isRebound ? '同位置換綁不同帳號識別（conn-gen-2 ≠ conn-gen-1），禁止沿用原指定' : '指定對象「松子」離線 · 已保留專屬草稿（背景已刷新 ' + state.assistants.refreshAttemptsWhileOffline + ' 次仍不改派）') + '</strong>' +
+          '<p>' + (isRebound
+            ? '偵測到原連接位置換成另一組來源帳號，為防止私人報價外洩已封鎖送出。請重新驗證原松子身分，或由本人明確改指定給主助理。'
+            : '兩份報價只會交給你指定的對象，系統絕不無聲轉給 ' + esc(pName) + ' 或借用帳號。') + '</p>' +
+        '</div>' +
+      '</div>' +
+      '<div class="action-cluster" style="margin-top:10px">' +
+        '<button type="button" class="btn-secondary" onclick="simulateOfflineRefresh()">模擬背景更新狀態（驗證不改派）</button>' +
+        (!isRebound
+          ? '<button type="button" class="btn-secondary" onclick="simulateRebindMismatch()">模擬同位置換綁異帳號</button>'
+          : '') +
+        '<button type="button" class="btn-secondary" onclick="restoreSongziVerified()">模擬松子重連並核對原身分</button>' +
+        '<button type="button" class="btn-primary" onclick="explicitReassignToPrimary()">改指定給主助理 ' + esc(pName) + '（保留草稿帶入）</button>' +
+      '</div>';
+    } else if (state.composer.verb === 'dispatch' && borrowBlocked) {
+      blockReasonHtml = '<div class="alert-banner danger" role="alert" style="margin-top:12px">' +
+        '<div class="alert-body"><strong>借用助手「夏樹」不可存取內部報價草稿</strong><p>朋友借用預設僅限公開資料且須雙方單次授權，無法接收含內部預算的報價單。請改選自有 Muse。</p></div>' +
+        '<button type="button" class="btn-secondary" onclick="setComposerTarget(\'auto-he\')">改選自有主助理 ' + esc(pName) + '</button>' +
+      '</div>';
+    }
+
+    /* 左欄：待決舞台 + 接著做 */
+    let leftCol = '';
+    if (t.exists && (hasPendingDecision || q.staleConflictAlert)) {
+      leftCol += '<h2>現在需要你決定</h2>' +
+        '<section class="decision-spotlight" aria-label="首要待決事項">' +
+          '<div class="decision-head">' +
+            '<span class="status-tag warm">等你決定 · 問題識別 ' + esc(q.id) + '</span>' +
+            '<span class="muted">主任務：' + esc(t.title) + '</span>' +
+          '</div>' +
+          '<h3>兩份報價計費週期不同，要用哪個基準對照？</h3>' +
+          '<div class="decision-facts">' +
+            '<div><strong>發生何事：</strong>北極星為 USD 48 / 月（月繳），海風儲存為 JPY 79,200 / 年（年繳），且海風原件缺少匯出流量費與提前解約退費條款。</div>' +
+            '<div><strong>建議與採用影響：</strong>建議統一折算「12 個月總成本」並保留 USD／JPY 原幣並列；確認後立即產出比較表與缺漏摘要。</div>' +
+            '<div><strong>延後代價：</strong>延後期間任務暫停於「等你回覆」，不耗額度、不自行猜測基準。</div>' +
+          '</div>';
+
+      if (q.staleConflictAlert) {
+        leftCol += '<div class="alert-banner" role="alert" style="margin-bottom:12px">' +
+          '<div class="alert-body">' +
+            '<strong>手機端已於剛才先回覆此題（已採用：12 個月總成本保留原幣）</strong>' +
+            '<p>此桌機舊畫面的問題選項已失效，不會覆蓋手機端的新決定；你剛才在下方輸入的文字已完整保留，可改作為途中補充要求送出。</p>' +
+          '</div>' +
+        '</div>';
+      } else {
+        leftCol += '<div role="group" aria-label="選擇比較基準（點選填入，送出前可修改）">' +
+          '<button type="button" class="choice-option" aria-pressed="' + (q.selectedOption === 'annual_total') + '" onclick="pickDecisionOption(\'annual_total\')">' +
+            '<strong>建議：折算 12 個月總成本，保留 USD／JPY 原幣並列</strong>' +
+            '<span>清楚對齊海風年繳合約期，並將海風缺漏的解約與匯出費獨立標為待查證。</span>' +
+          '</button>' +
+          '<button type="button" class="choice-option" aria-pressed="' + (q.selectedOption === 'monthly_avg') + '" onclick="pickDecisionOption(\'monthly_avg\')">' +
+            '<strong>折算單月均攤成本，保留原幣並註明年繳綁約限制</strong>' +
+            '<span>海風標為每月均攤 JPY 6,600（須註明實際為一次付清不可按月停扣）。</span>' +
+          '</button>' +
+        '</div>';
+      }
+
+      leftCol += '<label for="decision-reply-input" class="muted" style="display:block;margin:8px 0 4px">補充回覆草稿（手機先答後此處輸入仍會保留）：</label>' +
+        '<input id="decision-reply-input" class="text-input" placeholder="可補充條件，例如：保留原幣、標出缺漏…" value="' + esc(q.replyDraft) + '" oninput="updateDecisionDraft(this.value)">' +
+        '<div class="action-cluster" style="margin-top:12px">' +
+          (!q.staleConflictAlert
+            ? '<button type="button" class="btn-primary" onclick="submitDecisionDesktop()">確認此基準並交件</button>' +
+              '<button type="button" class="btn-secondary" onclick="deferDecision(\'今晚 20:00\')">延到今晚 20:00</button>' +
+              '<button type="button" class="btn-secondary" onclick="deferDecision(\'明天 09:30\')">延到明天 09:30</button>' +
+              '<button type="button" class="btn-secondary" onclick="simulatePhoneAnsweredFirst()">模擬手機端已先回覆</button>'
+            : '<button type="button" class="btn-primary" onclick="convertStaleDraftToMidway()">將保留輸入改作為途中補充送出</button>' +
+              '<button type="button" class="btn-secondary" onclick="acknowledgeStaleAndViewArtifact()">知道了，查看已產出的比較表</button>') +
+        '</div>' +
+      '</section>';
+    } else if (q.deferredUntil) {
+      leftCol += '<h2>已延後的決定</h2>' +
+        '<div class="decision-facts">' +
+          '<strong>兩份雲端報價比較基準 · 已延至 ' + esc(q.deferredUntil) + '</strong>' +
+          '<div>原隱私限制與指定對象維持不變。你可以隨時提前恢復決策。</div>' +
+          '<div class="action-cluster" style="margin-top:8px"><button type="button" class="btn-secondary" onclick="resumeDeferredDecision()">現在就回來決定</button></div>' +
+        '</div>';
+    }
+
+    /* 接著做（保留待決、未讀成果、上次位置、釘選，支援隱藏與復原） */
+    leftCol += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:24px;margin-bottom:8px">' +
+      '<h2 style="margin:0">接著做</h2>' +
+      (Object.keys(state.resumeHidden).length ? '<button type="button" class="btn-ghost" onclick="restoreHiddenResume()">復原已隱藏項目</button>' : '<span class="muted">不被背景排隊淹沒</span>') +
+    '</div>' +
+    '<div class="flat-list">';
+
+    if (!state.resumeHidden.table) {
+      leftCol += '<div class="flat-row" style="flex-wrap:wrap">' +
+        '<div class="row-main">' +
+          '<strong>兩份雲端方案報價比較表 ' +
+            (state.artifacts.unreadBadge ? '<span class="status-tag warm">未讀新版</span> ' : '') +
+            (state.artifacts.pinned ? '<span class="status-tag neutral">已釘選</span>' : '') +
+          '</strong>' +
+          '<small>上次位置：' + esc(state.artifacts.lastReadSection) + ' · 目前採用 ' + (state.artifacts.adoptedTwd ? 'v2 局部採用版' : 'v1 原幣版') + '</small>' +
+        '</div>' +
+        '<div class="action-cluster">' +
+          '<button type="button" class="btn-secondary" onclick="continueWork(\'continue\')">繼續閱讀</button>' +
+          '<button type="button" class="btn-ghost" onclick="hideResumeItem(\'table\')">隱藏</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (!state.resumeHidden.summary) {
+      leftCol += '<div class="flat-row" style="flex-wrap:wrap">' +
+        '<div class="row-main">' +
+          '<strong>廠商條款缺漏與研究摘要</strong>' +
+          '<small>獨立成果 · 追回同一任務 · 含海風儲存待補附約清單</small>' +
+        '</div>' +
+        '<div class="action-cluster">' +
+          '<button type="button" class="btn-secondary" onclick="openArtifactDoc(\'summary\')">開啟摘要</button>' +
+          '<button type="button" class="btn-ghost" onclick="hideResumeItem(\'summary\')">隱藏</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    leftCol += '</div>';
+
+    /* 右欄：工作進度快覽 + 接下來（排程與條件追蹤） */
+    let rightCol = '<h2>進行中與最近工作</h2>' +
+      '<div class="flat-list">' +
+        (t.exists ? '<button type="button" class="flat-row" onclick="goTab(\'tasks\', \'task-detail\')">' +
+          '<div class="row-main">' +
+            '<strong>' + esc(t.title) + '</strong>' +
+            '<small>' + esc(t.assignee === 'songzi' ? '松子' : pName) + ' · ' + esc(taskStageLabel(t.stage)) + '</small>' +
+          '</div>' +
+          '<span class="status-tag">' + (t.stage === 'awaiting_reply' ? '待回覆' : '查看') + '</span>' +
+        '</button>' : '<div class="flat-row"><div class="row-main"><small>目前尚無建立任務，可由上方交辦開始。</small></div></div>') +
+      '</div>' +
+      '<h2>接下來（排程與條件追蹤）</h2>' +
+      '<div class="flat-list">' +
+        '<div class="flat-row">' +
+          '<div class="row-main">' +
+            '<strong>明日 09:30 報價複查提醒</strong>' +
+            '<small>本機排程 · 台北時區 · 單一執行端（暫停恢復後不偷補跑過期時段）</small>' +
+          '</div>' +
+          '<span class="status-tag neutral">待命</span>' +
+        '</div>' +
+        '<div class="flat-row">' +
+          '<div class="row-main">' +
+            '<strong>條件追蹤：收到海風儲存企業附約時提醒</strong>' +
+            '<small>條件未成立前休眠 · 零背景額度消耗</small>' +
+          '</div>' +
+          '<span class="status-tag neutral">休眠中</span>' +
+        '</div>' +
+      '</div>';
+
+    const heroProgressPct = songziBlocked ? 38 : hasPendingDecision ? 72 : 100;
+
+    return '<section class="hero-coast">' +
+        '<div class="hero-grid">' +
+          '<div style="flex:1;min-width:220px">' +
+            '<div class="hero-meta">' + BRAND_MARK + '<span>' + esc(heroTag) + '</span></div>' +
+            '<h1>' + esc(heroTitle) + '</h1>' +
+            '<p>' + esc(heroDesc) + '</p>' +
+          '</div>' +
+          '<div class="hero-metrics" aria-label="雙報價關鍵摘要">' +
+            '<div class="metric-cell"><span class="metric-label">北極星 · 12個月</span><span class="metric-val gold">USD 576</span></div>' +
+            '<div class="metric-cell"><span class="metric-label">海風儲存 · 年繳</span><span class="metric-val">JPY 79,200</span></div>' +
+            '<div class="metric-cell"><span class="metric-label">目前進度</span><span class="metric-val ' + (hasPendingDecision || songziBlocked ? 'warn' : 'gold') + '">' + (songziBlocked ? '保稿封鎖' : hasPendingDecision ? '1 項待決' : '已就緒') + '</span></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="gold-hair-bar" aria-hidden="true"><span style="width:' + heroProgressPct + '%"></span></div>' +
+      '</section>' +
+      (state.nextDayBanner ? '<div class="decision-facts" style="margin-top:12px"><strong>離開後的重要變化（昨晚至今）：</strong><div>1. 《兩份雲端方案報價比較表》維持你採用的版本與閱讀位置 · 2. 海風企業附約條件追蹤休眠中（0 次背景額度消耗） · 3. 無未經授權的背景改派。</div></div>' : '') +
+      '<section class="composer-box" aria-label="多動詞自然交辦框">' +
+        (state.composer.contextBanner ? '<div class="alert-banner ok" style="margin-bottom:10px"><div class="alert-body"><strong>' + esc(state.composer.contextBanner) + '</strong><p>新工作已要求重新確認接收對象與資料授權範圍，未直接送出。</p></div><button type="button" class="btn-ghost" onclick="clearComposerBanner()">清除提示</button></div>' : '') +
+        '<div class="verb-row">' +
+          '<div class="verb-pills" role="group" aria-label="選擇操作動詞">' +
+            '<button type="button" class="pill-btn" aria-pressed="' + (state.composer.verb === 'dispatch') + '" onclick="setComposerVerb(\'dispatch\')">交辦追蹤</button>' +
+            '<button type="button" class="pill-btn" aria-pressed="' + (state.composer.verb === 'ask') + '" onclick="setComposerVerb(\'ask\')">詢問（不建單）</button>' +
+            '<button type="button" class="pill-btn" aria-pressed="' + (state.composer.verb === 'search') + '" onclick="setComposerVerb(\'search\')">搜尋（零額度）</button>' +
+          '</div>' +
+          '<div class="target-picker">' +
+            '<label for="target-select" class="muted">交給：</label>' +
+            '<select id="target-select" class="field-select" onchange="setComposerTarget(this.value)">' +
+              '<option value="auto-he" ' + (state.composer.target === 'auto-he' ? 'selected' : '') + '>主助理統整（' + esc(pName) + ' · 在線）</option>' +
+              (state.assistants.secondAdded ? '<option value="pin-songzi" ' + (state.composer.target === 'pin-songzi' ? 'selected' : '') + '>指定：松子（自有 · ' + (state.assistants.songziStatus === 'online' ? '在線' : state.assistants.songziStatus === 'rebound_mismatch' ? '換綁異常' : '離線') + '）</option>' : '') +
+              '<option value="borrow-xiashu" ' + (state.composer.target === 'borrow-xiashu' ? 'selected' : '') + '>借用：夏樹（限公開資料）</option>' +
+            '</select>' +
+            (state.assistants.secondAdded ? '<button type="button" class="btn-ghost" onclick="toggleSongziOnlineQuick()">' + (state.assistants.songziStatus === 'online' ? '模擬松子離線' : '切換松子狀態') + '</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<label for="main-composer-input" class="muted" style="display:block;margin-bottom:4px">給目前選定對象的獨立草稿（切換對象自動保留各自內容）：</label>' +
+        '<textarea id="main-composer-input" class="composer-textarea" placeholder="用日常語言寫下需求，例如：幫我比較北極星與海風兩份報價，保留原幣…" oninput="updateComposerDraft(this.value)">' + esc(currentDraft) + '</textarea>' +
+        '<div class="chip-row">' +
+          '<span class="muted">點選填入草稿（不直接送出）：</span>' +
+          '<button type="button" class="insert-chip" onclick="insertPhrase(\'保留原幣不自動覆蓋，\')">＋保留原幣</button>' +
+          '<button type="button" class="insert-chip" onclick="insertPhrase(\'標出合約缺漏條款，\')">＋標出缺漏</button>' +
+          '<button type="button" class="insert-chip" onclick="insertPhrase(\'整理好明天再看。\')">＋明天再看</button>' +
+        '</div>' +
+        '<details style="margin-top:8px;font-size:13px">' +
+          '<summary style="cursor:pointer;color:var(--sea);font-weight:650;min-height:44px;display:inline-flex;align-items:center">送出前預覽：分工理由、實際傳送資料與預算</summary>' +
+          '<div class="decision-facts" style="margin-top:6px">' +
+            '<div><strong>選人依據：</strong>' + (state.composer.target === 'pin-songzi' ? '依你明確點名交給「松子」（離線或換綁時強制保稿，絕不自動轉派他人）' : state.composer.target === 'borrow-xiashu' ? '借用助手「夏樹」受硬性隱私隔離限制，已阻斷內部報價傳送' : '由自有主助理「' + esc(pName) + '」獨立統整，不開放未授權借用者') + '</div>' +
+            '<div><strong>當次資料清單：</strong>僅附當次選定的兩份合成報價 PDF，預設排除其他專案、私人筆記與過往對話。</div>' +
+            '<div><strong>預算與邊界：</strong>平衡模式（上限 3 輪） · 不執行任何對外寄信或付款操作。</div>' +
+          '</div>' +
+        '</details>' +
+        blockReasonHtml +
+        '<div class="composer-foot">' +
+          '<div>' +
+            '<div style="font-size:13px;font-weight:600">' + esc(verbMeta.impact) + '</div>' +
+            '<div class="muted" role="status">' + esc(state.composer.lastStatusNote) + '</div>' +
+          '</div>' +
+          '<button type="button" class="btn-primary" ' + (sendDisabled ? 'disabled' : '') + ' onclick="executeComposerAction()">' + esc(verbMeta.cta) + '</button>' +
+        '</div>' +
+      '</section>' +
+      '<div class="home-columns">' +
+        '<div>' + leftCol + '</div>' +
+        '<div>' + rightCol + '</div>' +
+      '</div>';
+  }
+
+  /* ==================== 分頁 2：任務（唯一主任務、排隊/接單/執行區分、分工依據、途中修改） ==================== */
+  function renderTasks() {
+    const phone = isPhoneLayout();
+    const pName = primaryDisplayName();
+    const t = state.task;
+
+    if (!t.exists) {
+      return '<h1>任務</h1><p class="muted" style="margin:8px 0 16px">目前沒有進行中的任務。從首頁送出交辦後會在此追蹤。</p><button type="button" class="btn-primary" onclick="goTab(\'home\', null)">回首頁交辦報價比較</button>';
+    }
+
+    const listPane = '<div>' +
+      '<h1>任務與排程</h1>' +
+      '<p class="muted" style="margin:4px 0 14px">一件事只有一筆主任務，子步驟與歷史決定集中在同一時間軸。</p>' +
+      '<div class="flat-list">' +
+        '<button type="button" class="flat-row" onclick="openMobileDetail(\'task-detail\')" aria-current="true">' +
+          '<div class="row-main">' +
+            '<strong>' + esc(t.title) + '</strong>' +
+            '<small>負責：' + esc(t.assignee === 'songzi' ? '松子' : pName) + ' · ' + esc(taskStageLabel(t.stage)) + '</small>' +
+          '</div>' +
+          '<span class="status-tag">' + (phone ? '詳情 ›' : '檢視中') + '</span>' +
+        '</button>' +
+      '</div>' +
+      '<h2>例行與條件追蹤</h2>' +
+      '<div class="flat-list">' +
+        '<div class="flat-row"><div class="row-main"><strong>明日 09:30 報價複查提醒</strong><small>來源：本機排程 · 過期不偷補跑</small></div><span class="status-tag neutral">已排程</span></div>' +
+        '<div class="flat-row"><div class="row-main"><strong>海風儲存企業附約到件追蹤</strong><small>來源：條件追蹤 · 等待附件補齊</small></div><span class="status-tag neutral">休眠</span></div>' +
+      '</div>' +
+    '</div>';
+
+    const stages = [
+      { key: 'queued', label: '1. 排隊中' },
+      { key: 'accepted', label: '2. 已接單' },
+      { key: 'running', label: '3. 執行中' },
+      { key: 'awaiting_reply', label: '4. 等你回覆' },
+      { key: 'delivered', label: '5. 已交件' }
+    ];
+    const currentIdx = ['queued', 'accepted', 'running', 'awaiting_reply', 'delivered'].indexOf(t.stage);
+
+    const detailPane = '<div class="artifact-workspace">' +
+      (phone ? '<div style="margin-bottom:10px"><button type="button" class="btn-ghost" onclick="openMobileDetail(null)">' + ICONS.back + '返回任務清單</button></div>' : '') +
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">' +
+        '<span class="status-tag">任務討論（無原生對話深層映射 · 不假裝已回傳原對話）</span>' +
+        '<span class="muted tabular">ID: ' + esc(t.id) + '</span>' +
+      '</div>' +
+      '<h2 style="margin-top:10px">' + esc(t.title) + '</h2>' +
+      '<div class="lifecycle-track" role="list" aria-label="任務真實工作階段">' +
+        stages.map(function(s, idx) {
+          let cls = 'step-pill';
+          if (t.stage === s.key) cls += (s.key === 'awaiting_reply' ? ' blocked' : ' active');
+          else if (currentIdx > idx) cls += ' done';
+          return '<span role="listitem" class="' + cls + '">' + esc(s.label) + '</span>';
+        }).join('') +
+        (t.stage === 'stop_pending' ? '<span class="step-pill blocked">停止確認中（等待對方回執）</span>' : '') +
+        (t.stage === 'stopped' ? '<span class="step-pill blocked">已確認停止</span>' : '') +
+      '</div>' +
+      '<div class="action-cluster" style="margin-bottom:14px">' +
+        '<span class="muted">模擬推進或檢視階段：</span>' +
+        '<button type="button" class="btn-secondary" onclick="setTaskStage(\'queued\')">排隊</button>' +
+        '<button type="button" class="btn-secondary" onclick="setTaskStage(\'accepted\')">已接單</button>' +
+        '<button type="button" class="btn-secondary" onclick="setTaskStage(\'running\')">執行中</button>' +
+        '<button type="button" class="btn-secondary" onclick="setTaskStage(\'awaiting_reply\')">等你回覆</button>' +
+        '<button type="button" class="btn-secondary" onclick="setTaskStage(\'delivered\')">已交件</button>' +
+        (t.stage !== 'stop_pending' && t.stage !== 'stopped'
+          ? '<button type="button" class="btn-danger" onclick="requestStopTask()">請求停止</button>'
+          : t.stage === 'stop_pending'
+            ? '<button type="button" class="btn-primary" onclick="confirmStopTask()">模擬收到執行端停止確認</button>'
+            : '') +
+      '</div>' +
+      '<details class="decision-facts" open>' +
+        '<summary style="cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center">分工依據、資料邊界與預算（點此收合）</summary>' +
+        '<div style="margin-top:8px"><strong>執行者與理由：</strong>' + esc(t.assignee === 'songzi' ? '松子（本人明確指定）' : pName + '（工作區主助理獨立完成，預留松子稀缺長約審查能力）') + '</div>' +
+        '<div><strong>實際授權資料：</strong>僅 <code>polaris-quote-2026Q4.pdf</code>、<code>breeze-annual-offer.pdf</code>（合成樣本），未讀取其他專案與借用者資料。</div>' +
+        '<div><strong>預算模式：</strong>平衡（單次上限 3 輪，目前已用 1 輪；原生總額度：未知）。</div>' +
+      '</details>' +
+      '<div style="margin-top:14px">' +
+        '<label for="midway-note-input" style="display:block;font-weight:650;margin-bottom:4px">途中補充要求（清楚標示待接收／已採用與對已開始步驟的影響）</label>' +
+        '<div class="search-input-bar">' +
+          '<input id="midway-note-input" class="text-input" style="flex:1;min-width:160px" placeholder="例如：請順便核對是否含 SSO 單一登入…" value="' + esc(t.midwayNoteDraft) + '" oninput="updateMidwayDraft(this.value)">' +
+          '<button type="button" class="btn-secondary" onclick="submitMidwayNote()">送出補充要求</button>' +
+        '</div>' +
+      '</div>' +
+      (t.midwayNotes.length ? '<div class="decision-facts" style="margin-top:10px"><strong>途中修改紀錄：</strong>' +
+        t.midwayNotes.map(function(n) {
+          return '<div><span class="status-tag">' + esc(n.status) + '</span> ' + esc(n.text) + ' <span class="muted">（影響：' + esc(n.impact) + '）</span></div>';
+        }).join('') +
+      '</div>' : '') +
+      '<div class="action-cluster" style="margin-top:16px">' +
+        '<button type="button" class="btn-primary" onclick="openArtifactDoc(\'table\')">開啟《兩份報價比較表》</button>' +
+        '<button type="button" class="btn-secondary" onclick="openArtifactDoc(\'summary\')">開啟《缺漏與研究摘要》</button>' +
+      '</div>' +
+      '<h2>事件與決策時間軸</h2>' +
+      '<ul class="timeline-list">' +
+        t.timeline.map(function(ev) {
+          return '<li><span class="timeline-time">' + esc(ev.time) + '</span>' + esc(ev.text) + '</li>';
+        }).join('') +
+      '</ul>' +
+    '</div>';
+
+    if (phone) {
+      return state.mobileDetail === 'task-detail' ? detailPane : listPane;
+    }
+    return '<div class="split-columns">' + listPane + detailPane + '</div>';
+  }
+
+  /* ==================== 分頁 3：成果（原幣/計費期/缺漏/來源、選欄修訂、局部採用相依檢查、分享） ==================== */
+  function renderArtifacts() {
+    const phone = isPhoneLayout();
+    const ar = state.artifacts;
+    const adoptedLabel = ar.adoptedVersion === 'v2-full'
+      ? 'v2（完整採用版）'
+      : ar.adoptedVersion === 'v2-partial'
+        ? 'v2（局部採用版 · 含台幣換算與匯率註記）'
+        : 'v1（原幣已採用版）';
+
+    const listPane = '<div>' +
+      '<h1>成果庫</h1>' +
+      '<p class="muted" style="margin:4px 0 14px">報價比較表與研究摘要分開開啟，皆可追回同一筆主任務。經你採用的內容才會成為正式參考。</p>' +
+      '<div class="flat-list">' +
+        '<button type="button" class="flat-row" onclick="selectArtifactInList(\'table\')">' +
+          '<div class="row-main">' +
+            '<strong>兩份雲端方案報價比較表</strong>' +
+            '<small>目前採用：' + esc(adoptedLabel) + (ar.hasV2Proposal ? ' · 另有 v2 待驗收差異' : '') + '</small>' +
+          '</div>' +
+          '<span class="status-tag">' + (ar.activeDoc === 'table' && !phone ? '檢視中' : '開啟 ›') + '</span>' +
+        '</button>' +
+        '<button type="button" class="flat-row" onclick="selectArtifactInList(\'summary\')">' +
+          '<div class="row-main">' +
+            '<strong>廠商條款缺漏與研究摘要</strong>' +
+            '<small>核對原件出處 · 1 項證據不足缺漏待向海風確認</small>' +
+          '</div>' +
+          '<span class="status-tag">' + (ar.activeDoc === 'summary' && !phone ? '檢視中' : '開啟 ›') + '</span>' +
+        '</button>' +
+      '</div>' +
+      '<div class="decision-facts" style="margin-top:16px">' +
+        '<strong>關聯主任務</strong>' +
+        '<div>比較北極星雲端與海風儲存兩份方案報價</div>' +
+        '<button type="button" class="btn-ghost" style="margin-top:6px" onclick="goTab(\'tasks\', \'task-detail\')">追回任務時間軸與原始決定 ›</button>' +
+      '</div>' +
+    '</div>';
+
+    let detailBody = '';
+
+    if (ar.activeDoc === 'summary') {
+      detailBody = '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
+          '<span class="status-tag">研究摘要 · 關聯任務 task-quotes-01</span>' +
+          '<button type="button" class="btn-ghost" onclick="selectArtifactInList(\'table\')">切換至《報價比較表》 ›</button>' +
+        '</div>' +
+        '<h2>廠商條款缺漏與研究摘要</h2>' +
+        '<div class="decision-facts" style="margin:12px 0">' +
+          '<div><strong>結論：</strong>兩家年總價差距約 9%，決策關鍵不在月費差額，而在海風儲存缺少「跨區匯出流量費」與「提前解約退費」條款。</div>' +
+          '<div><strong>實際檔案：</strong><code>quote-research-notes-v1.md</code>（本機儲存優先）</div>' +
+        '</div>' +
+        '<h3>逐項原件核對等級</h3>' +
+        '<ul class="timeline-list">' +
+          '<li><span class="status-tag">已核對原件</span> <strong>北極星雲端月費與席次：</strong><code>polaris-quote-2026Q4.pdf</code> 第 2 頁，USD 48 / 月（含 5 席），隨時取消次月停扣。</li>' +
+          '<li><span class="status-tag">已核對原件</span> <strong>海風儲存年繳方案：</strong><code>breeze-annual-offer.pdf</code> 第 1 頁，JPY 79,200 / 年（含 5 席，一次付清）。</li>' +
+          '<li><span class="status-tag warm">證據不足 · 缺漏</span> <strong>海風匯出流量與提前解約：</strong><code>breeze-annual-offer.pdf</code> 第 3 頁僅記載「依企業附約辦理」，未附費率表，不可標為已核對。</li>' +
+        '</ul>' +
+        (ar.adoptedVendorMail ? '<div class="decision-facts" style="margin-top:14px"><strong>已局部採用附加：向海風業務索取附約提問草稿</strong><div>「您好，請提供 Breeze Studio 年繳方案之跨區匯出每 GB 費率及中途解約退費計算附約，供內部審閱。」（僅草稿，未外發）</div></div>' : '');
+    } else {
+      /* 報價比較表主視圖：支援 閱讀＆選欄修訂 / 版本差異＆局部採用 / 分享預覽設定 */
+      detailBody = '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
+          '<div class="action-cluster">' +
+            '<span class="status-tag">已採用：' + esc(adoptedLabel) + '</span>' +
+            (ar.hasV2Proposal ? '<span class="status-tag warm">最新提案：v2 待驗收</span>' : '') +
+          '</div>' +
+          '<span class="muted">檔案：<code>quote-comparison.csv</code></span>' +
+        '</div>' +
+        '<h2>兩份雲端方案報價比較表</h2>' +
+        '<p class="muted" style="margin:4px 0 12px">結論：保留 USD／JPY 原幣並列 12 個月總成本。點選表格任一列可指定欄位要求修訂。</p>' +
+        '<div class="verb-pills" role="tablist" aria-label="成果檢視模式" style="margin-bottom:14px">' +
+          '<button type="button" class="pill-btn" aria-pressed="' + (ar.subView === 'read') + '" onclick="setArtifactSubView(\'read\')">比較表與選欄修訂</button>' +
+          '<button type="button" class="pill-btn" aria-pressed="' + (ar.subView === 'diff') + '" onclick="setArtifactSubView(\'diff\')">版本差異與局部採用' + (ar.hasV2Proposal ? ' (3)' : '') + '</button>' +
+          '<button type="button" class="pill-btn" aria-pressed="' + (ar.subView === 'share') + '" onclick="setArtifactSubView(\'share\')">分享與朋友視角預覽</button>' +
+        '</div>';
+
+      if (ar.subView === 'read') {
+        detailBody += '<div class="table-scroll">' +
+          '<table class="quote-table">' +
+            '<thead><tr><th>比較欄位（點選列可修訂）</th><th>北極星雲端 Polaris Team</th><th>海風儲存 Breeze Studio</th><th>來源與核對</th></tr></thead>' +
+            '<tbody>' +
+              '<tr class="selectable-row ' + (ar.selectedRowKey === 'price' ? 'selected-row' : '') + '" onclick="selectTableRow(\'price\')" tabindex="0" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();selectTableRow(\'price\')}">' +
+                '<td><strong>原幣報價與計費期</strong></td>' +
+                '<td>USD 48 / 月<br><span class="muted">按月計費，隨時次月停扣</span></td>' +
+                '<td>JPY 79,200 / 年<br><span class="muted">年繳一次付清（折合月均 JPY 6,600）</span></td>' +
+                '<td><span class="status-tag">已核對原件</span><br><span class="muted">polaris p.2 / breeze p.1</span></td>' +
+              '</tr>' +
+              '<tr class="selectable-row ' + (ar.selectedRowKey === 'total12m' ? 'selected-row' : '') + '" onclick="selectTableRow(\'total12m\')" tabindex="0" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();selectTableRow(\'total12m\')}">' +
+                '<td><strong>12 個月總成本（原幣' + (ar.adoptedTwd ? '＋台幣參考' : '') + '）</strong></td>' +
+                '<td><strong>USD 576</strong> / 12 個月' + (ar.adoptedTwd ? '<br><span class="diff-add">約 NT$ 18,720</span>' : '') + '</td>' +
+                '<td><strong>JPY 79,200</strong> / 12 個月' + (ar.adoptedTwd ? '<br><span class="diff-add">約 NT$ 17,028</span>' : '') + '</td>' +
+                '<td><span class="status-tag">已核對公式</span><br><span class="muted">5 席基準</span></td>' +
+              '</tr>' +
+              '<tr class="selectable-row ' + (ar.selectedRowKey === 'missing' ? 'selected-row' : '') + '" onclick="selectTableRow(\'missing\')" tabindex="0" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();selectTableRow(\'missing\')}">' +
+                '<td><strong>跨區匯出與解約缺漏</strong></td>' +
+                '<td>含 500GB / 月免費匯出，無違約金</td>' +
+                '<td><span class="missing-callout">缺漏 · 證據不足</span><br>未載明匯出流量費率與提前解約退費</td>' +
+                '<td><span class="status-tag warm">待查證</span><br><span class="muted">breeze p.3 僅寫依附約</span></td>' +
+              '</tr>' +
+            '</tbody>' +
+          '</table>' +
+        '</div>' +
+        (ar.adoptedTwd && ar.adoptedRateNote ? '<p class="muted" style="margin-bottom:12px">已採用匯率註記：示意參考匯率 1 USD = NT$ 32.5、1 JPY = NT$ 0.215（2026-12-17 預算估算，合約結算以 USD / JPY 原幣為準）。</p>' : '') +
+        '<div class="decision-facts">' +
+          '<strong>選欄修訂（目前鎖定：' + esc(ar.selectedRowKey === 'price' ? '原幣報價與計費期欄' : ar.selectedRowKey === 'missing' ? '跨區匯出與解約缺漏欄' : '12 個月總成本金額欄') + ' · 基版 ' + esc(ar.adoptedVersion) + '）</strong>' +
+          '<div class="search-input-bar" style="margin-top:8px">' +
+            '<input id="col-revision-input" class="text-input" style="flex:1;min-width:180px" value="' + esc(ar.revisionDraft) + '" oninput="updateRevisionDraft(this.value)" aria-label="針對選定欄位的修訂指示">' +
+            '<button type="button" class="btn-primary" onclick="submitColumnRevision()">產生 v2 修訂提案並看差異</button>' +
+          '</div>' +
+          '<div class="action-cluster" style="margin-top:8px">' +
+            '<button type="button" class="btn-ghost" onclick="testStaleV1Revision()">模擬從舊畫面送出針對 v1 的過期意見（驗證防誤套用）</button>' +
+          '</div>' +
+        '</div>' +
+        (ar.staleV1CommentBlocked ? '<div class="alert-banner danger" role="alert" style="margin-top:10px">' +
+          '<div class="alert-body">' +
+            '<strong>已攔截過期基版意見：舊畫面針對 v1 的意見不得直接套用到新版 v2</strong>' +
+            '<p>目前最新提案已是 v2（金額欄結構已變更）。你的舊意見草稿「' + esc(ar.staleV1Draft) + '」已保留，請先檢視 v2 差異確認位置後再決定是否送出。</p>' +
+          '</div>' +
+          '<button type="button" class="btn-secondary" onclick="setArtifactSubView(\'diff\')">對照 v2 差異</button>' +
+        '</div>' : '');
+      } else if (ar.subView === 'diff') {
+        detailBody += '<p class="muted" style="margin-bottom:12px">逐項勾選要採用的變更。系統會在套用前檢查欄位與註記的相依性，未採用前不會改動正式版本。</p>' +
+          '<label class="diff-item">' +
+            '<input type="checkbox" ' + (ar.diffChecks.twdColumn ? 'checked' : '') + ' onchange="toggleDiffCheck(\'twdColumn\', this.checked)">' +
+            '<div>' +
+              '<strong>變更 1：12 個月總成本欄新增台幣換算，完整保留 USD／JPY 原幣</strong>' +
+              '<div style="font-size:13px;margin-top:4px"><span class="diff-del">USD 576 / JPY 79,200</span> → <span class="diff-add">USD 576（約 NT$ 18,720） / JPY 79,200（約 NT$ 17,028）</span></div>' +
+            '</div>' +
+          '</label>' +
+          '<label class="diff-item">' +
+            '<input type="checkbox" ' + (ar.diffChecks.rateFootnote ? 'checked' : '') + ' onchange="toggleDiffCheck(\'rateFootnote\', this.checked)">' +
+            '<div>' +
+              '<strong>變更 2：表尾附上匯率基準與日期註記（與變更 1 相依）</strong>' +
+              '<div class="muted" style="margin-top:4px">註明 1 USD = NT$ 32.5、1 JPY = NT$ 0.215 及「結算以原幣為準」，避免換算數字失去依據。</div>' +
+            '</div>' +
+          '</label>' +
+          '<label class="diff-item">' +
+            '<input type="checkbox" ' + (ar.diffChecks.vendorAskDraft ? 'checked' : '') + ' onchange="toggleDiffCheck(\'vendorAskDraft\', this.checked)">' +
+            '<div>' +
+              '<strong>變更 3：於《研究摘要》附加向海風索取附約的詢價草稿（可獨立選取）</strong>' +
+              '<div class="muted" style="margin-top:4px">僅寫入研究摘要草稿區，不對外寄信。</div>' +
+            '</div>' +
+          '</label>' +
+          (ar.dependencyError ? '<div class="alert-banner danger" role="alert" style="margin:12px 0">' +
+            '<div class="alert-body"><strong>偵測到局部採用相依衝突</strong><p>' + esc(ar.dependencyError) + '</p></div>' +
+            '<button type="button" class="btn-secondary" onclick="resolveDiffDependency()">一併勾選匯率基準註記</button>' +
+          '</div>' : '') +
+          '<div class="action-cluster" style="margin-top:14px">' +
+            '<button type="button" class="btn-primary" onclick="applyPartialAdoption()">套用勾選變更為已採用版本</button>' +
+            '<button type="button" class="btn-secondary" onclick="restoreV1Baseline()">恢復 v1 原幣版為新採用版本</button>' +
+          '</div>';
+      } else if (ar.subView === 'share') {
+        const verName = ar.adoptedTwd ? 'v2（局部採用台幣換算固定版）' : 'v1（原幣基準已採用版）';
+        detailBody += '<div class="decision-facts">' +
+            '<div><strong>即將分享的確切版本：</strong>' + esc(verName) + '（預設鎖定固定版本，不自動暴露後續草稿）</div>' +
+            '<div style="margin-top:6px"><strong>預設排除項目（收件者不可見）：</strong>原始任務與私訊、兩份原始 PDF 附件、內部修訂意見、你的其他工作、本機路徑與主機 T3 工具。</div>' +
+            '<label style="display:flex;align-items:center;gap:10px;min-height:44px;margin-top:6px;cursor:pointer">' +
+              '<input type="checkbox" ' + (state.share.followUpdates ? 'checked' : '') + ' onchange="toggleFollowUpdates(this.checked)" style="width:20px;height:20px"> 允許跟隨未來新採用版本（預設關閉，需單獨授權）' +
+            '</label>' +
+          '</div>' +
+          '<div class="action-cluster" style="margin-top:14px">' +
+            '<button type="button" class="btn-primary" onclick="openShareRecipientPreview()">' + ICONS.share + '以朋友收件者視角預覽</button>' +
+            (!state.share.revoked
+              ? '<button type="button" class="btn-danger" onclick="revokeShareInline()">撤銷既有分享連結</button>'
+              : '<span class="status-tag danger">目前已撤銷外部讀取</span>') +
+          '</div>';
+      }
+    }
+
+    const detailPane = '<div class="artifact-workspace">' +
+      (phone ? '<div style="margin-bottom:10px"><button type="button" class="btn-ghost" onclick="openMobileDetail(null)">' + ICONS.back + '返回成果庫</button></div>' : '') +
+      detailBody +
+    '</div>';
+
+    if (phone) {
+      return state.mobileDetail === 'artifact-detail' ? detailPane : listPane;
+    }
+    return '<div class="split-columns">' + listPane + detailPane + '</div>';
+  }
+
+  /* ==================== 分頁 4：我的 Muse（身分分離、預設僅點名、連接驗證、朋友授權） ==================== */
+  function renderMyMuse() {
+    const pName = primaryDisplayName();
+    const as = state.assistants;
+
+    return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px">' +
+        '<div><h1>我的 Muse 與協作權限</h1><p class="muted">產品、主助理角色、來源帳號身分與本機稱呼各自獨立。新助手預設僅供點名。</p></div>' +
+        '<button type="button" class="btn-secondary" onclick="startFreshOnboardingTest()">體驗「全新安裝 → 接入」流程</button>' +
+      '</div>' +
+      '<div class="artifact-workspace" style="margin-bottom:20px">' +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">' +
+          avatarSvg('he', true) +
+          '<div style="flex:1;min-width:180px">' +
+            '<div class="action-cluster"><strong style="font-size:17px">' + esc(pName) + '</strong><span class="status-tag">' + (as.switchPreviewOnlyNew ? '原主助理（保留既有任務）' : '工作區主助理') + '</span><span class="status-tag neutral">自有 · muse_acct_9f2a</span></div>' +
+            '<p class="muted" style="margin-top:2px">最近有效聯絡：3 分鐘前 · 名稱跟隨原生 · 具備文件閱讀與報價表格核對</p>' +
+          '</div>' +
+          '<button type="button" class="btn-secondary" onclick="goTab(\'home\', null)">向 ' + esc(pName) + ' 交辦工作</button>' +
+        '</div>' +
+        '<div class="capability-grid">' +
+          '<div class="cap-cell"><small class="muted">身分與實際接單</small><div><strong>已驗證可用</strong>（配對第 1 代）</div></div>' +
+          '<div class="cap-cell"><small class="muted">原對話自動送達</small><div><strong style="color:var(--amber)">待驗證</strong>（無映射時標任務討論）</div></div>' +
+          '<div class="cap-cell"><small class="muted">原生帳號額度與記憶回寫</small><div><strong>未知／未開放</strong>（缺欄位不猜值）</div></div>' +
+        '</div>' +
+      '</div>' +
+      '<h2>其他自有與借用助手</h2>' +
+      '<div class="flat-list">' +
+        (as.secondAdded
+          ? '<div class="flat-row" style="flex-wrap:wrap">' +
+              '<div style="display:flex;align-items:center;gap:10px;flex:1;min-width:200px">' +
+                avatarSvg('songzi', false) +
+                '<div class="row-main">' +
+                  '<strong>松子 <span class="status-tag ' + (as.songziStatus === 'online' ? '' : as.songziStatus === 'rebound_mismatch' ? 'danger' : 'warm') + '">' +
+                    (as.songziStatus === 'online' ? '在線 · 僅供指定' : as.songziStatus === 'rebound_mismatch' ? '換綁身分不符 · 已封鎖' : '離線 · 保稿不改派') +
+                  '</span>' + (as.switchPreviewOnlyNew ? ' <span class="status-tag">接手新工作主助理</span>' : '') + '</strong>' +
+                  '<small>自有第二帳號 · 預設不參與自動分工（須本人開放） · 專長：合約與長表比對</small>' +
+                '</div>' +
+              '</div>' +
+              '<div class="action-cluster">' +
+                '<button type="button" class="btn-secondary" onclick="pinSongziAndGoHome()">指定交辦給松子</button>' +
+                '<button type="button" class="btn-secondary" onclick="toggleSongziOnlineQuick()">' + (as.songziStatus === 'online' ? '模擬離線' : '恢復在線驗證') + '</button>' +
+                '<button type="button" class="btn-ghost" onclick="toggleSwitchPrimaryPreview()">' + (as.switchPreviewOnlyNew ? '還原小禾為主助理' : '預覽：換松子接新工作') + '</button>' +
+              '</div>' +
+            '</div>'
+          : '<div class="flat-row"><div class="row-main"><strong>尚未連接第二位自有 Muse</strong><small>只有一位主助理也能完成所有工作；需要分工時再新增。</small></div><button type="button" class="btn-secondary" onclick="connectSongziDemo()">模擬連接自有「松子」</button></div>') +
+        '<div class="flat-row" style="flex-wrap:wrap">' +
+          '<div style="display:flex;align-items:center;gap:10px;flex:1;min-width:200px">' +
+            avatarSvg('xiashu', false) +
+            '<div class="row-main">' +
+              '<strong>夏樹 <span class="status-tag neutral">朋友阿哲提供 · 單次借用隔離</span></strong>' +
+              '<small>硬性邊界：僅限公開資料、讀不到你的私人記憶與報價原檔、禁止使用主機 T3 工具</small>' +
+            '</div>' +
+          '</div>' +
+          '<span class="muted">內部報價自動排除</span>' +
+        '</div>' +
+      '</div>' +
+      (as.switchPreviewOnlyNew ? '<div class="decision-facts" style="margin-top:14px"><strong>主助理切換規則已套用（僅影響往後新工作）：</strong>既有《兩份雲端報價比較》任務、排程與小禾的授權維持原處，不會自動搬移私人記憶或擴權給松子。</div>' : '');
+  }
+
+  /* ==================== 通知與個人化輕量面板 ==================== */
+  function renderUtilitySheet() {
+    if (state.mobileDetail === 'notif-sheet') {
+      return '<div class="artifact-workspace">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
+          '<h2>分級通知中心</h2>' +
+          '<button type="button" class="btn-ghost" onclick="openMobileDetail(null)">關閉</button>' +
+        '</div>' +
+        '<p class="muted" style="margin-bottom:12px">依「必須處理、等你決定、成果送達、一般動態」分級；桌面正在查看時自動合併減少手機重複提醒。</p>' +
+        '<div class="flat-list">' +
+          '<div class="flat-row"><div class="row-main"><strong><span class="status-tag warm">等你決定</span> 兩份雲端報價比較基準</strong><small>跨裝置去重 · 已回答即停止提醒</small></div><button type="button" class="btn-secondary" onclick="goTab(\'home\', null)">前往處理</button></div>' +
+          '<div class="flat-row"><div class="row-main"><strong><span class="status-tag">成果送達</span> 報價比較表與缺漏摘要已建立</strong><small>鎖屏預設隱藏敏感金額摘要</small></div><button type="button" class="btn-secondary" onclick="openArtifactDoc(\'table\')">查看成果</button></div>' +
+        '</div>' +
+      '</div>';
+    }
+    if (state.mobileDetail === 'settings-sheet') {
+      return '<div class="artifact-workspace">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">' +
+          '<h2>個人化、記憶模式與開源邊界</h2>' +
+          '<button type="button" class="btn-ghost" onclick="openMobileDetail(null)">關閉</button>' +
+        '</div>' +
+        '<div class="decision-facts">' +
+          '<div><strong>目前套用記憶模式：</strong>專案限定模式（只讀寫當次報價比較必要範圍，跨任務推論預設關閉）。</div>' +
+          '<div><strong>偏好優先順序：</strong>本次交辦 ＞ 專案設定 ＞ 助理工作設定 ＞ 個人偏好 ＞ 開源中性預設。</div>' +
+          '<div><strong>原型示意說明：</strong>此檔案為純靜態合成資料原型，不連接任何正式 API、真實帳號、門鈴信箱或部署服務。</div>' +
+        '</div>' +
+      '</div>';
+    }
+    return null;
+  }
+
+  /* ==================== 主工作區殼層組裝 ==================== */
+  function renderWorkspace() {
+    const pName = primaryDisplayName();
+    const hasPending = state.task.exists && state.task.stage === 'awaiting_reply' && !state.task.question.resolvedBy && !state.task.question.deferredUntil;
+    const navItems = [
+      { id: 'home', label: '首頁', icon: ICONS.home, badge: hasPending ? '1' : '' },
+      { id: 'tasks', label: '任務', icon: ICONS.tasks, badge: '' },
+      { id: 'artifacts', label: '成果', icon: ICONS.artifacts, badge: state.artifacts.unreadBadge ? '新' : '' },
+      { id: 'muse', label: '我的 Muse', icon: ICONS.muse, badge: state.assistants.songziStatus !== 'online' && state.assistants.secondAdded ? '!' : '' }
+    ];
+
+    const navHtml = '<nav class="app-nav" aria-label="主要導覽">' +
+      navItems.map(function(item) {
+        const current = state.tab === item.id ? ' aria-current="page"' : '';
+        return '<button type="button" class="nav-item"' + current + ' onclick="goTab(\'' + item.id + '\', null)">' +
+          item.icon +
+          '<span>' + esc(item.label) + '</span>' +
+          (item.badge ? '<span class="nav-pill">' + esc(item.badge) + '</span>' : '') +
+        '</button>';
+      }).join('') +
+    '</nav>';
+
+    const topbarHtml = '<header class="topbar">' +
+      '<div class="topbar-left">' +
+        '<span class="brand-mini">' + BRAND_MARK + '<span>OmniMuse</span></span>' +
+        '<button type="button" class="assistant-chip" onclick="goTab(\'muse\', null)" aria-label="主助理狀態：' + esc(pName) + '">' +
+          avatarSvg(state.onboarding.connected ? 'he' : 'none', false) +
+          '<span>' + esc(pName) + ' · ' + (state.onboarding.connected ? '主助理' : '未連接') + '</span>' +
+        '</button>' +
+      '</div>' +
+      '<div class="topbar-right">' +
+        '<button type="button" class="icon-btn" onclick="toggleSearch()" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋">' +
+          ICONS.search + '<span class="btn-label">搜尋</span>' +
+        '</button>' +
+        '<button type="button" class="icon-btn" onclick="toggleUtilitySheet(\'notif-sheet\')" aria-label="分級通知">' +
+          ICONS.bell + (hasPending ? '<span class="tabular" style="color:var(--amber);font-weight:750">1</span>' : '') +
+        '</button>' +
+        '<button type="button" class="icon-btn" onclick="toggleUtilitySheet(\'settings-sheet\')" aria-label="個人設定與隱私邊界">' +
+          ICONS.sliders +
+        '</button>' +
+      '</div>' +
+    '</header>';
+
+    const utilityView = renderUtilitySheet();
+    let stageContent = '';
+    if (utilityView) {
+      stageContent = utilityView;
+    } else if (state.tab === 'home') {
+      stageContent = renderHome();
+    } else if (state.tab === 'tasks') {
+      stageContent = renderTasks();
+    } else if (state.tab === 'artifacts') {
+      stageContent = renderArtifacts();
+    } else {
+      stageContent = renderMyMuse();
+    }
+
+    return '<div class="app-shell">' +
+      topbarHtml +
+      navHtml +
+      renderSearchPanel() +
+      (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') +
+      '<main class="stage-body">' + stageContent + '</main>' +
+    '</div>';
+  }
+
+  function render() {
+    applyThemeAndViewport();
+    const root = document.getElementById('omnimuse-root');
+    if (!root) return;
+    if (state.mode === 'onboarding') {
+      root.innerHTML = '<div class="glass-window">' + renderOnboarding() + '</div>';
+    } else if (state.mode === 'friend_preview') {
+      root.innerHTML = '<div class="glass-window">' + renderFriendPreview() + '</div>';
+    } else {
+      root.innerHTML = renderWorkspace();
+    }
+  }
+
+  /* ==================== 互動事件處理器 ==================== */
+  window.goTab = function(tabId, detail) {
+    state.mode = 'workspace';
+    state.tab = tabId;
+    state.mobileDetail = detail || null;
+    saveState();
+    render();
+  };
+
+  window.openMobileDetail = function(detail) {
+    state.mobileDetail = detail;
+    saveState();
+    render();
+  };
+
+  window.toggleUtilitySheet = function(sheetName) {
+    state.mobileDetail = state.mobileDetail === sheetName ? null : sheetName;
+    saveState();
+    render();
+  };
+
+  window.toggleSearch = function() {
+    state.searchOpen = !state.searchOpen;
+    saveState();
+    render();
+    if (state.searchOpen) {
+      const inp = document.getElementById('global-search-input');
+      if (inp) inp.focus();
+    }
+  };
+
+  window.closeSearch = function() {
+    state.searchOpen = false;
+    saveState();
+    render();
+  };
+
+  window.updateSearchQuery = function(val) {
+    state.searchQuery = val;
+    saveState();
+    render();
+    const inp = document.getElementById('global-search-input');
+    if (inp) {
+      inp.focus();
+      try { inp.setSelectionRange(val.length, val.length); } catch (e) {}
+    }
+  };
+
+  window.toggleSearchFilter = function(key) {
+    state.searchFilters[key] = !state.searchFilters[key];
+    saveState();
+    render();
+  };
+
+  window.setSearchErrorSim = function(mode) {
+    state.searchErrorSim = mode;
+    saveState();
+    render();
+  };
+
+  /* 旅程 1：接入互動 */
+  window.startFreshOnboardingTest = function() {
+    state.mode = 'onboarding';
+    state.onboarding.connected = false;
+    state.onboarding.step = 1;
+    state.onboarding.sourceResponded = false;
+    state.onboarding.timeoutError = false;
+    state.onboarding.resumedBanner = false;
+    saveState();
+    render();
+  };
+
+  window.resumeOnboardingMode = function() {
+    state.mode = 'onboarding';
+    state.onboarding.resumedBanner = true;
+    saveState();
+    render();
+  };
+
+  window.dismissResumeBanner = function() {
+    state.onboarding.resumedBanner = false;
+    saveState();
+    render();
+  };
+
+  window.setOnboardChoice = function(c) {
+    state.onboarding.entryChoice = c;
+    saveState();
+    render();
+  };
+
+  window.toggleOnboardOpt = function(k, val) {
+    state.onboarding[k] = Boolean(val);
+    saveState();
+  };
+
+  window.goOnboardStep = function(n) {
+    state.onboarding.step = n;
+    state.onboarding.timeoutError = false;
+    saveState();
+    render();
+  };
+
+  window.simulatePairTimeout = function() {
+    state.onboarding.timeoutError = true;
+    state.onboarding.sourceResponded = false;
+    saveState();
+    render();
+  };
+
+  window.simulateLeaveAndResume = function() {
+    state.mode = 'workspace';
+    state.tab = 'home';
+    state.onboarding.connected = false;
+    state.onboarding.resumedBanner = true;
+    saveState();
+    render();
+    showToast('已模擬中途切換 App，再回來可接續第 2 步');
+  };
+
+  window.simulatePairSuccess = function() {
+    state.onboarding.sourceResponded = true;
+    state.onboarding.timeoutError = false;
+    state.onboarding.step = 3;
+    saveState();
+    render();
+  };
+
+  window.updateLocalAlias = function(v) {
+    state.onboarding.localAlias = v;
+    saveState();
+  };
+
+  window.enterDemoWorkspace = function() {
+    state = createInitialState();
+    saveState();
+    render();
+  };
+
+  window.finishOnboarding = function(prefillQuote) {
+    state.onboarding.connected = true;
+    state.onboarding.sourceResponded = true;
+    state.mode = 'workspace';
+    state.tab = 'home';
+    state.assistants.secondAdded = false; // 證明單一自有助理即可交辦
+    if (prefillQuote) {
+      state.composer.target = 'auto-he';
+      state.composer.drafts['auto-he'] = '幫我比較北極星雲端與海風儲存兩份團隊方案報價，保留原幣，明天再看。';
+      state.composer.lastStatusNote = '已帶入報價草稿（尚未送出），只有一位自有主助理即可直接交辦。';
+    }
+    saveState();
+    render();
+    showToast('已完成主助理接入');
+  };
+
+  /* 旅程 2：多動詞交辦、草稿隔離、失聯與換綁防護 */
+  window.setComposerVerb = function(v) {
+    state.composer.verb = v;
+    state.composer.lastStatusNote = v === 'search'
+      ? '搜尋模式不會建立任務也不耗額度。'
+      : v === 'ask'
+        ? '詢問模式僅在任務討論回覆，不建立背景追蹤。'
+        : '交辦模式會建立可追蹤主任務；切換對象保留各自草稿。';
+    saveState();
+    render();
+  };
+
+  window.setComposerTarget = function(targetId) {
+    state.composer.target = targetId;
+    state.composer.lastStatusNote = '已切換收件對象，各自草稿均獨立保留且未送出。';
+    saveState();
+    render();
+  };
+
+  window.updateComposerDraft = function(val) {
+    state.composer.drafts[state.composer.target] = val;
+    state.composer.lastStatusNote = '草稿已自動保存於本機，尚未送出。';
+    saveState();
+    const btn = document.querySelector('.composer-foot .btn-primary');
+    if (btn && state.composer.verb === 'dispatch') {
+      const songziBlocked = state.composer.target === 'pin-songzi' && state.assistants.songziStatus !== 'online';
+      const borrowBlocked = state.composer.target === 'borrow-xiashu';
+      btn.disabled = songziBlocked || borrowBlocked || !val.trim();
+    }
+  };
+
+  window.insertPhrase = function(phrase) {
+    const cur = state.composer.drafts[state.composer.target] || '';
+    state.composer.drafts[state.composer.target] = (cur ? cur + ' ' : '') + phrase;
+    state.composer.lastStatusNote = '已填入建議詞至草稿，尚未送出。';
+    saveState();
+    render();
+  };
+
+  window.toggleSongziOnlineQuick = function() {
+    state.assistants.secondAdded = true;
+    state.assistants.songziStatus = state.assistants.songziStatus === 'online' ? 'offline' : 'online';
+    state.assistants.refreshAttemptsWhileOffline = 0;
+    saveState();
+    render();
+  };
+
+  window.simulateOfflineRefresh = function() {
+    state.assistants.refreshAttemptsWhileOffline += 1;
+    state.composer.lastStatusNote = '已完成第 ' + state.assistants.refreshAttemptsWhileOffline + ' 次狀態刷新：維持鎖定原指定「松子」，草稿未遺失、未自動改派他人。';
+    saveState();
+    render();
+  };
+
+  window.simulateRebindMismatch = function() {
+    state.assistants.songziStatus = 'rebound_mismatch';
+    state.composer.lastStatusNote = '同位置換綁了不同帳號識別！系統已封鎖送出，防止報價誤傳給新帳號。';
+    saveState();
+    render();
+  };
+
+  window.restoreSongziVerified = function() {
+    state.assistants.songziStatus = 'online';
+    state.composer.lastStatusNote = '已重新驗證原松子帳號身分（conn-gen-1），原草稿已解鎖可由你決定是否送出。';
+    saveState();
+    render();
+  };
+
+  window.explicitReassignToPrimary = function() {
+    const carried = state.composer.drafts['pin-songzi'] || '';
+    state.composer.target = 'auto-he';
+    if (carried && !state.composer.drafts['auto-he']) {
+      state.composer.drafts['auto-he'] = carried;
+    }
+    state.composer.lastStatusNote = '已依你的明確指示改選主助理，草稿已帶入但尚未送出，確認後再按送出。';
+    saveState();
+    render();
+  };
+
+  window.pinSongziAndGoHome = function() {
+    state.composer.target = 'pin-songzi';
+    state.tab = 'home';
+    saveState();
+    render();
+  };
+
+  window.connectSongziDemo = function() {
+    state.assistants.secondAdded = true;
+    saveState();
+    render();
+    showToast('已連接自有第二帳號「松子」（預設僅供指定）');
+  };
+
+  window.updateMidwayDraft = function(val) {
+    state.task.midwayNoteDraft = val;
+    saveState();
+  };
+
+  window.updateRevisionDraft = function(val) {
+    state.artifacts.revisionDraft = val;
+    saveState();
+  };
+
+  window.toggleFollowUpdates = function(checked) {
+    state.share.followUpdates = Boolean(checked);
+    saveState();
+  };
+
+  window.toggleSwitchPrimaryPreview = function() {
+    state.assistants.switchPreviewOnlyNew = !state.assistants.switchPreviewOnlyNew;
+    saveState();
+    render();
+  };
+
+  window.clearComposerBanner = function() {
+    state.composer.contextBanner = '';
+    saveState();
+    render();
+  };
+
+  window.executeComposerAction = function() {
+    const text = (state.composer.drafts[state.composer.target] || '').trim();
+    if (state.composer.verb === 'search') {
+      state.searchOpen = true;
+      state.searchQuery = text || '報價';
+      saveState();
+      render();
+      return;
+    }
+    if (state.composer.verb === 'ask') {
+      state.composer.lastStatusNote = '已在本地模擬討論回覆：「收到詢問，未建立背景任務，亦未動用排程。」';
+      saveState();
+      render();
+      return;
+    }
+    if (!text) return;
+    if (state.composer.target === 'pin-songzi' && state.assistants.songziStatus !== 'online') return;
+    if (state.composer.target === 'borrow-xiashu') return;
+
+    state.task.exists = true;
+    state.task.assignee = state.composer.target === 'pin-songzi' ? 'songzi' : 'he';
+    state.task.stage = 'queued';
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '已送出交辦至' + (state.task.assignee === 'songzi' ? '松子' : primaryDisplayName()) + '（排隊等待接單，同請求識別防重送）：' + text
+    });
+    state.composer.drafts[state.composer.target] = '';
+    state.composer.contextBanner = '';
+    state.composer.lastStatusNote = '已建立排隊回執，可前往「任務」查看排隊 → 接單 → 執行狀態。';
+    state.tab = 'tasks';
+    state.mobileDetail = 'task-detail';
+    saveState();
+    render();
+    showToast('已送出交辦（排隊等待接單）');
+  };
+
+  /* 旅程 3：等待階段、首頁決策、延後與手機先答跨裝置競態 */
+  window.pickDecisionOption = function(opt) {
+    state.task.question.selectedOption = opt;
+    state.task.question.replyDraft = opt === 'annual_total'
+      ? '採用 12 個月總成本對照，保留 USD／JPY 原幣並列'
+      : '採用單月均攤成本對照，保留原幣並註明年繳限制';
+    saveState();
+    render();
+  };
+
+  window.updateDecisionDraft = function(val) {
+    state.task.question.replyDraft = val;
+    saveState();
+  };
+
+  window.submitDecisionDesktop = function() {
+    if (state.task.question.staleConflictAlert) return;
+    const chosen = state.task.question.selectedOption;
+    state.task.question.resolvedBy = 'desktop';
+    state.task.question.resolvedChoice = chosen;
+    state.task.stage = 'delivered';
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '你已拍板比較基準（' + (chosen === 'annual_total' ? '12 個月總成本保留原幣' : '單月均攤保留原幣') + '），已產出比較表與研究摘要。'
+    });
+    state.artifacts.unreadBadge = true;
+    saveState();
+    render();
+    showToast('已套用比較基準並產出兩份成果');
+  };
+
+  window.deferDecision = function(whenText) {
+    state.task.question.deferredUntil = whenText;
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '已將比較基準決定延後至「' + whenText + '」，維持原隱私與指定限制。'
+    });
+    saveState();
+    render();
+    showToast('已延後至 ' + whenText);
+  };
+
+  window.resumeDeferredDecision = function() {
+    state.task.question.deferredUntil = null;
+    saveState();
+    render();
+  };
+
+  window.simulatePhoneAnsweredFirst = function() {
+    if (!state.task.question.replyDraft.trim()) {
+      state.task.question.replyDraft = '（桌機未送出草稿）另外請幫我看有沒有教育方案折扣';
+    }
+    state.task.question.resolvedBy = 'phone_first';
+    state.task.question.resolvedChoice = 'annual_total';
+    state.task.question.staleConflictAlert = true;
+    state.task.stage = 'delivered';
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '手機端已先回覆問題 q-quote-cycle-v1（採用 12 個月總成本）；桌機舊問題選項已失效並保留輸入草稿。'
+    });
+    saveState();
+    render();
+  };
+
+  window.convertStaleDraftToMidway = function() {
+    const kept = state.task.question.replyDraft.trim();
+    if (kept) {
+      state.task.midwayNotes.unshift({
+        text: kept,
+        status: '已採用',
+        impact: '納入研究摘要補充項，不推翻手機端已確認的 12 個月原幣比較基準'
+      });
+      state.task.timeline.unshift({
+        time: '剛剛',
+        text: '桌機保留草稿已轉為途中補充要求（狀態：已採用）：' + kept
+      });
+    }
+    state.task.question.staleConflictAlert = false;
+    state.tab = 'tasks';
+    state.mobileDetail = 'task-detail';
+    saveState();
+    render();
+    showToast('已將保留輸入轉為途中補充要求');
+  };
+
+  window.acknowledgeStaleAndViewArtifact = function() {
+    state.task.question.staleConflictAlert = false;
+    openArtifactDoc('table');
+  };
+
+  window.setTaskStage = function(st) {
+    state.task.stage = st;
+    if (st === 'awaiting_reply') {
+      state.task.question.resolvedBy = null;
+      state.task.question.deferredUntil = null;
+      state.task.question.staleConflictAlert = false;
+    }
+    state.task.timeline.unshift({ time: '模擬', text: '切換任務狀態檢視為：' + taskStageLabel(st) });
+    saveState();
+    render();
+  };
+
+  window.requestStopTask = function() {
+    state.task.stage = 'stop_pending';
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '已送出停止要求：在執行端確認停止與外部結果前，不會預填安全完成或重新改派。'
+    });
+    saveState();
+    render();
+  };
+
+  window.confirmStopTask = function() {
+    state.task.stage = 'stopped';
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '已收到執行端停止確認（無未決外部操作），已完成的部分保留於時間軸。'
+    });
+    saveState();
+    render();
+  };
+
+  window.submitMidwayNote = function() {
+    const txt = state.task.midwayNoteDraft.trim();
+    if (!txt) return;
+    const isExternalBlocked = /寄信|外發|付款|下單/.test(txt);
+    state.task.midwayNotes.unshift({
+      text: txt,
+      status: isExternalBlocked ? '無法採用' : '已採用',
+      impact: isExternalBlocked
+        ? '涉及對外發送或付款，超出當次唯讀比價授權，已阻斷執行'
+        : '僅追加於摘要第 3 點，不重跑已核對完畢的原幣金額欄'
+    });
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '途中補充要求（' + (isExternalBlocked ? '無法採用 · 超出無外發授權' : '已採用') + '）：' + txt
+    });
+    state.task.midwayNoteDraft = '';
+    saveState();
+    render();
+    showToast(isExternalBlocked ? '已阻斷超出授權的對外操作要求' : '已記錄途中補充要求');
+  };
+
+  /* 旅程 4：成果閱讀、選欄修訂、版本差異與相依局部採用 */
+  window.openArtifactDoc = function(docKey) {
+    state.mode = 'workspace';
+    state.tab = 'artifacts';
+    state.mobileDetail = 'artifact-detail';
+    state.artifacts.activeDoc = docKey;
+    state.artifacts.subView = 'read';
+    state.artifacts.unreadBadge = false;
+    saveState();
+    render();
+  };
+
+  window.selectArtifactInList = function(docKey) {
+    state.artifacts.activeDoc = docKey;
+    state.artifacts.subView = 'read';
+    state.artifacts.unreadBadge = false;
+    state.mobileDetail = 'artifact-detail';
+    saveState();
+    render();
+  };
+
+  window.setArtifactSubView = function(sv) {
+    state.artifacts.subView = sv;
+    state.artifacts.staleV1CommentBlocked = false;
+    saveState();
+    render();
+  };
+
+  window.selectTableRow = function(rowKey) {
+    state.artifacts.selectedRowKey = rowKey;
+    if (rowKey === 'total12m' || rowKey === 'price') {
+      state.artifacts.revisionDraft = '加台幣換算，保留原幣';
+    } else {
+      state.artifacts.revisionDraft = '針對海風缺漏的匯出費擬一段向廠商確認的提問';
+    }
+    saveState();
+    render();
+  };
+
+  window.submitColumnRevision = function() {
+    state.artifacts.hasV2Proposal = true;
+    state.artifacts.subView = 'diff';
+    state.artifacts.diffChecks.twdColumn = true;
+    state.artifacts.diffChecks.rateFootnote = true;
+    state.artifacts.dependencyError = '';
+    state.task.timeline.unshift({
+      time: '剛剛',
+      text: '針對報價表選定欄位送出修訂：「' + state.artifacts.revisionDraft + '」，已產生 v2 待驗收提案。'
+    });
+    saveState();
+    render();
+    showToast('已產生 v2 待驗收提案，請勾選要採用的變更');
+  };
+
+  window.testStaleV1Revision = function() {
+    state.artifacts.hasV2Proposal = true;
+    state.artifacts.staleV1CommentBlocked = true;
+    saveState();
+    render();
+  };
+
+  window.toggleDiffCheck = function(key, checked) {
+    state.artifacts.diffChecks[key] = Boolean(checked);
+    if (state.artifacts.diffChecks.twdColumn && !state.artifacts.diffChecks.rateFootnote) {
+      state.artifacts.dependencyError = '「變更 1：台幣參考換算欄位」相依於「變更 2：表尾匯率基準註記」。若不附匯率基準，換算金額將缺乏依據。';
+    } else {
+      state.artifacts.dependencyError = '';
+    }
+    saveState();
+    render();
+  };
+
+  window.resolveDiffDependency = function() {
+    state.artifacts.diffChecks.rateFootnote = true;
+    state.artifacts.dependencyError = '';
+    saveState();
+    render();
+  };
+
+  window.applyPartialAdoption = function() {
+    const c = state.artifacts.diffChecks;
+    if (c.twdColumn && !c.rateFootnote) {
+      state.artifacts.dependencyError = '請先解決相依衝突：採用台幣換算欄須一併保留匯率基準註記，或取消台幣換算只保留原幣。';
+      saveState();
+      render();
+      return;
+    }
+    state.artifacts.adoptedTwd = c.twdColumn;
+    state.artifacts.adoptedRateNote = c.rateFootnote;
+    state.artifacts.adoptedVendorMail = c.vendorAskDraft;
+    state.artifacts.adoptedVersion = (c.twdColumn && c.rateFootnote && c.vendorAskDraft)
+      ? 'v2-full'
+      : (c.twdColumn || c.rateFootnote || c.vendorAskDraft)
+        ? 'v2-partial'
+        : 'v1';
+    state.artifacts.subView = 'read';
+    state.artifacts.lastReadSection = c.twdColumn ? '第 1 節：12 個月原幣與台幣並列欄' : '第 2 節：匯出流量與解約缺漏核對';
+    state.share.fixedVersionLabel = state.artifacts.adoptedTwd ? 'v2（局部採用台幣換算固定版）' : 'v1（原幣基準已採用版）';
+    saveState();
+    render();
+    showToast('已套用勾選變更為正式採用版本');
+  };
+
+  window.restoreV1Baseline = function() {
+    state.artifacts.adoptedTwd = false;
+    state.artifacts.adoptedRateNote = false;
+    state.artifacts.adoptedVendorMail = false;
+    state.artifacts.adoptedVersion = 'v1';
+    state.artifacts.subView = 'read';
+    state.share.fixedVersionLabel = 'v1（原幣基準已採用版）';
+    saveState();
+    render();
+    showToast('已恢復原幣 v1 為目前採用版本');
+  };
+
+  /* 旅程 5：隔日回來、搜尋「報價」與四種接續動作 */
+  window.hideResumeItem = function(key) {
+    state.resumeHidden[key] = true;
+    saveState();
+    render();
+    showToast('已從接著做隱藏，可隨時點復原');
+  };
+
+  window.restoreHiddenResume = function() {
+    state.resumeHidden = {};
+    saveState();
+    render();
+  };
+
+  window.openTaskFromSearch = function() {
+    state.searchOpen = false;
+    state.tab = 'tasks';
+    state.mobileDetail = 'task-detail';
+    saveState();
+    render();
+  };
+
+  window.continueWork = function(actionType) {
+    state.searchOpen = false;
+    if (actionType === 'continue') {
+      state.tab = 'artifacts';
+      state.mobileDetail = 'artifact-detail';
+      state.artifacts.activeDoc = 'table';
+      state.artifacts.subView = 'read';
+      state.artifacts.unreadBadge = false;
+      showToast('已接續上次位置：' + state.artifacts.lastReadSection);
+    } else if (actionType === 'modify') {
+      state.tab = 'artifacts';
+      state.mobileDetail = 'artifact-detail';
+      state.artifacts.activeDoc = 'table';
+      state.artifacts.subView = 'read';
+      state.artifacts.selectedRowKey = 'total12m';
+      showToast('已定位至採用版修訂區，修改將產生新版提案');
+    } else if (actionType === 'branch') {
+      state.tab = 'home';
+      state.mobileDetail = null;
+      state.composer.verb = 'dispatch';
+      state.composer.target = 'auto-he';
+      state.composer.drafts['auto-he'] = '引用《兩份雲端方案報價比較表（' + (state.artifacts.adoptedTwd ? 'v2 局部採用版' : 'v1 原幣版') + '）》，整理成一頁給團隊確認的採購建議。';
+      state.composer.contextBanner = '另開新工作（已選擇引用原比較表固定版本）';
+      state.composer.lastStatusNote = '另開工作不會改動原任務，送出前請重新確認接收對象與資料範圍。';
+    } else if (actionType === 'copy') {
+      state.tab = 'home';
+      state.mobileDetail = null;
+      state.composer.verb = 'dispatch';
+      state.composer.target = 'auto-he';
+      state.composer.drafts['auto-he'] = '比較兩份新廠商報價：保留原幣並列、折算 12 個月總成本、獨立標出未載明的解約與流量條款。';
+      state.composer.contextBanner = '複製可重用工作設定（不含上次的報價 PDF、私訊與舊授權）';
+      state.composer.lastStatusNote = '僅帶入比價格式偏好，請為新工作附加資料並確認對象後再送出。';
+    }
+    saveState();
+    render();
+  };
+
+  /* 旅程 6：朋友分享預覽與撤銷 */
+  window.openShareRecipientPreview = function() {
+    state.share.created = true;
+    state.share.revoked = false;
+    state.share.fixedVersionLabel = state.artifacts.adoptedTwd ? 'v2（局部採用台幣換算固定版）' : 'v1（原幣基準已採用版）';
+    state.mode = 'friend_preview';
+    saveState();
+    render();
+  };
+
+  window.jumpToFriendPreview = function() {
+    state.mode = 'friend_preview';
+    saveState();
+    render();
+  };
+
+  window.revokeShareLink = function() {
+    state.share.revoked = true;
+    saveState();
+    render();
+    showToast('已撤銷分享連結，外部無法再讀取');
+  };
+
+  window.revokeShareInline = function() {
+    state.share.revoked = true;
+    saveState();
+    render();
+    showToast('已撤銷分享連結（已下載的離線副本無法遠端抹除）');
+  };
+
+  window.reissueShareLink = function() {
+    state.share.revoked = false;
+    saveState();
+    render();
+    showToast('已重新簽發固定版本分享連結');
+  };
+
+  window.exitFriendPreview = function() {
+    state.mode = 'workspace';
+    state.tab = 'artifacts';
+    state.mobileDetail = 'artifact-detail';
+    state.artifacts.subView = 'share';
+    saveState();
+    render();
+  };
+
+  window.addEventListener('resize', function() {
+    if (state.viewportMode === 'auto') render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
