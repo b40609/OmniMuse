@@ -2,6 +2,8 @@
 
 Muse agent 技能包合集。每個分類獨立，同事只挑需要的安裝，不用全拿。
 
+規劃協作工作空間時請讀 [產品決策](PRODUCT.md)、[架構與權限](ARCHITECTURE.md)、[交付順序與驗收](ROADMAP.md)。目前可用功能與操作方式見 [08 使用說明](08-orchestrator/README.md)。
+
 ## 分類清單
 
 | 分類 | 內容 | 適合誰 |
