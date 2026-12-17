@@ -39,6 +39,60 @@ function localParts(nowMs, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MIN) {
   };
 }
 
+const formatters = new Map();
+function wallTime(ms, schedule) {
+  if (!schedule.timeZone) return localParts(ms, schedule.timezoneOffsetMinutes);
+  const formatter = formatters.get(schedule.timeZone);
+  if (!formatter) {
+    let next;
+    try {
+      next = new Intl.DateTimeFormat('en-GB', { timeZone: schedule.timeZone,
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    } catch { throw new PolicyError('invalid-time-zone', '請選擇有效時區'); }
+    formatters.set(schedule.timeZone, next);
+    return wallTime(ms, schedule);
+  }
+  const p = Object.fromEntries(formatter.formatToParts(ms).map(v => [v.type, v.value]));
+  return localParts(Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute), 0);
+}
+
+// Use the first occurrence of an ambiguous wall time. A missing spring-forward time has no slot.
+function calendarSlot(schedule, day) {
+  const lp = localParts(day, 0);
+  if (schedule.type === 'weekdays' && [0,6].includes(lp.dow)) return null;
+  if (schedule.type === 'weekly' && !schedule.daysOfWeek.includes(lp.dow)) return null;
+  const target = parseTimeHHMM(schedule.time);
+  const wall = day + target.minuteOfDay * 60000;
+  for (const probe of [wall - 86400000, wall + 86400000]) {
+    const observed = wallTime(probe, schedule);
+    const offset = Date.parse(observed.dateKey) + observed.minuteOfDay * 60000 - probe;
+    const due = wall - offset;
+    const check = wallTime(due, schedule);
+    if (check.dateKey === lp.dateKey && check.minuteOfDay === target.minuteOfDay)
+      return { key: lp.dateKey + '@' + target.text, due };
+  }
+  return null;
+}
+
+export function nextSlot(r, nowMs = Date.now()) {
+  const s = r.schedule;
+  const start = Math.max(nowMs, Date.parse(r.pauseUntil) || 0);
+  if (!r.enabled) return null;
+  if (s.type === 'interval') {
+    const base = Date.parse(r.createdAt);
+    const step = s.intervalMinutes * 60000;
+    let n = Math.max(1, Math.floor((start - base) / step) + 1);
+    if ('interval:' + n === r.skipSlot) n++;
+    return { key: 'interval:' + n, due: base + n * step };
+  }
+  const today = Date.parse(wallTime(start, s).dateKey);
+  for (let d = 0; d <= 21; d++) {
+    const slot = calendarSlot(s, today + d * 86400000);
+    if (slot && slot.due > start && slot.key !== r.lastTriggeredSlot && slot.key !== r.skipSlot) return slot;
+  }
+  return null;
+}
+
 function parseTimeHHMM(raw) {
   const text = String(raw || '').trim();
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(text);
@@ -59,12 +113,14 @@ export function normalizeSchedule(raw = {}) {
     ? Math.max(-720, Math.min(840, raw.timezoneOffsetMinutes))
     : DEFAULT_TZ_OFFSET_MIN;
 
+  const zone = raw.timeZone ? { timeZone: String(raw.timeZone).trim() } : {};
+  if (zone.timeZone) wallTime(Date.now(), zone);
   if (type === 'interval') {
     const intervalMinutes = Number(raw.intervalMinutes);
     if (!Number.isInteger(intervalMinutes) || intervalMinutes < 15 || intervalMinutes > 10_080) {
       throw new PolicyError('invalid-interval', 'intervalMinutes must be an integer between 15 and 10080');
     }
-    return { type, intervalMinutes, timezoneOffsetMinutes: tzOffsetMinutes };
+    return { type, intervalMinutes, timezoneOffsetMinutes: tzOffsetMinutes, ...zone };
   }
 
   const parsedTime = parseTimeHHMM(raw.time || '08:30');
@@ -75,16 +131,16 @@ export function normalizeSchedule(raw = {}) {
     if (!days.length) {
       throw new PolicyError('invalid-days-of-week', 'Weekly schedule requires at least one day (0=Sun..6=Sat)');
     }
-    return { type, time: parsedTime.text, daysOfWeek: days, timezoneOffsetMinutes: tzOffsetMinutes };
+    return { type, time: parsedTime.text, daysOfWeek: days, timezoneOffsetMinutes: tzOffsetMinutes, ...zone };
   }
 
-  return { type, time: parsedTime.text, timezoneOffsetMinutes: tzOffsetMinutes };
+  return { type, time: parsedTime.text, timezoneOffsetMinutes: tzOffsetMinutes, ...zone };
 }
 
 // Skip missed slots on resume. A late wake has a bounded grace period.
 export function computeDueSlot(routine, nowMs, globalResume = null) {
   const eligible = due => nowMs - due <= 120 * 60_000 &&
-    ![routine.resumedAt, globalResume].some(at => Date.parse(at) > due);
+    ![routine.resumedAt, routine.pauseUntil, globalResume].some(at => Date.parse(at) > due);
   const sched = routine.schedule;
   if (!sched) return null;
 
@@ -95,20 +151,17 @@ export function computeDueSlot(routine, nowMs, globalResume = null) {
     const idx = Math.floor((nowMs - baseMs) / stepMs);
     if (idx < 1 || !eligible(baseMs + idx * stepMs)) return null;
     const key = `interval:${idx}`;
-    return routine.lastTriggeredSlot === key ? null : key;
+    return routine.lastTriggeredSlot === key || routine.skipSlot === key ? null : key;
   }
 
-  const lp = localParts(nowMs, sched.timezoneOffsetMinutes ?? DEFAULT_TZ_OFFSET_MIN);
-  if (sched.type === 'weekdays' && (lp.dow === 0 || lp.dow === 6)) return null;
-  if (sched.type === 'weekly' && !(sched.daysOfWeek || []).includes(lp.dow)) return null;
-
-  const target = parseTimeHHMM(sched.time);
-  if (lp.minuteOfDay < target.minuteOfDay) return null;
-  const due = Math.floor(nowMs / 60000) * 60000 - (lp.minuteOfDay - target.minuteOfDay) * 60000;
-  if (!eligible(due)) return null;
-
-  const key = `${lp.dateKey}@${target.text}`;
-  return routine.lastTriggeredSlot === key ? null : key;
+  const today = Date.parse(wallTime(nowMs, sched).dateKey);
+  for (const day of [today, today - 86400000]) {
+    const slot = calendarSlot(sched, day);
+    if (!slot || slot.due > nowMs || !eligible(slot.due)) continue;
+    if (slot.key === routine.skipSlot || slot.key <= (routine.lastTriggeredSlot || '')) return null;
+    return slot.key;
+  }
+  return null;
 }
 
 export function formatScheduleLabel(sched) {
@@ -231,7 +284,8 @@ export class RoutineStore {
 
     // Prevent immediate misfire when creating a daily/weekly routine after today's scheduled time.
     if (schedule.type !== 'interval' && input.triggerTodayIfPassed !== true) {
-      const lp = localParts(nowMs, schedule.timezoneOffsetMinutes);
+      routine.resumedAt = ts;
+      const lp = wallTime(nowMs, schedule);
       const target = parseTimeHHMM(schedule.time);
       if (lp.minuteOfDay >= target.minuteOfDay) {
         routine.lastTriggeredSlot = `${lp.dateKey}@${target.text}`;
@@ -259,7 +313,12 @@ export class RoutineStore {
       if (!prompt) throw new PolicyError('routine-prompt-required', 'Routine prompt is required');
       r.prompt = prompt.slice(0, 4000);
     }
-    if ((!r.enabled && patch.enabled === true) || patch.schedule) r.resumedAt = nowIso(nowMs);
+    if ((!r.enabled && patch.enabled === true) || patch.schedule) {
+      r.resumedAt = nowIso(nowMs);
+      r.planId = randomUUID();
+      r.pauseUntil = r.skipSlot = null;
+      if (patch.schedule) r.lastTriggeredSlot = null;
+    }
     if (typeof patch.enabled === 'boolean') r.enabled = patch.enabled;
     if (patch.schedule !== undefined) r.schedule = normalizeSchedule(patch.schedule);
     if (patch.concurrencyPolicy !== undefined) {
@@ -285,6 +344,27 @@ export class RoutineStore {
     return { ...r, scheduleLabel: formatScheduleLabel(r.schedule) };
   }
 
+  plan(routineId, { skip, pauseUntil, previousPlan }, nowMs = Date.now()) {
+    const state = this.load();
+    const r = state.routines.find(x => x.routineId === routineId);
+    if (!r || !r.enabled) throw new PolicyError('route-refused', '排程不存在或已暫停');
+    if (previousPlan !== undefined && previousPlan !== (r.planId ?? null))
+      throw new PolicyError('route-refused', '已有新的排程設定，請重新整理。');
+    r.planId = randomUUID();
+    if (skip && skip === nextSlot(r, nowMs)?.key && !r.skipSlot) {
+      r.skipSlot = skip;
+    } else if (skip === null) {
+      r.skipSlot = null;
+    } else if (!skip && (pauseUntil === null || Date.parse(pauseUntil) > nowMs)) {
+      r.pauseUntil = pauseUntil ? nowIso(Date.parse(pauseUntil)) : null;
+      r.resumedAt = nowIso(nowMs);
+      r.skipSlot = null;
+    } else throw new PolicyError('route-refused', '排程時間已變更，請重新確認下一次執行時間');
+    r.updatedAt = nowIso(nowMs);
+    this.save(state);
+    return r;
+  }
+
   remove(routineId) {
     const state = this.load();
     const idx = state.routines.findIndex(x => x.routineId === routineId);
@@ -294,12 +374,21 @@ export class RoutineStore {
     return removed;
   }
 
-  async runRoutine(routineId, { ledger, submitAndWake, slotKey = null, manual = false, nowMs = Date.now() }) {
+  async runRoutine(routineId, { ledger, submitAndWake, slotKey = null, manual = false, requestId = null, nowMs = Date.now() }) {
     const state = this.load();
     const r = state.routines.find(x => x.routineId === routineId);
     if (!r) throw new PolicyError('routine-not-found', `Routine not found: ${routineId}`);
 
     const ledgerState = ledger.load();
+    if (manual && requestId != null && !/^[a-f0-9-]{36}$/i.test(String(requestId)))
+      throw new PolicyError('invalid-request-id', '手動執行識別無效');
+    const effectiveSlot = slotKey || `manual:${requestId ?? nowMs}`;
+    const idempotencyKey = `routine:${r.routineId}:${effectiveSlot}`;
+    if (manual && requestId) {
+      const prior = ledgerState.tasks.find(t => t.ownerMemberId === r.ownerMemberId &&
+        t.routineId === routineId && t.idempotencyKey === idempotencyKey);
+      if (prior) return { triggered:true, deduplicated:true, task:prior, attempt:prior.attempts[0] };
+    }
     if (!manual && (!r.enabled || !slotKey ||
         slotKey !== computeDueSlot(r, nowMs, ledgerState.paused?.active ? null : ledgerState.paused?.updatedAt))) {
       return { triggered: false, reason: 'not-due' };
@@ -329,7 +418,6 @@ export class RoutineStore {
       }
     }
 
-    const effectiveSlot = slotKey || `manual:${nowMs}`;
     const payload = {
       title: `[例行] ${r.name}`,
       prompt: r.prompt,
@@ -342,13 +430,14 @@ export class RoutineStore {
       ownerMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
       actorMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
       routineId: r.routineId,
-      idempotencyKey: `routine:${r.routineId}:${effectiveSlot}`,
+      idempotencyKey,
       live: true,
     };
 
     // Reserve synchronously before yielding. Never write the pre-await snapshot back.
     if (slotKey) {
       r.lastTriggeredSlot = slotKey;
+      r.skipSlot = null;
       this.save(state);
     }
     const record = outcome => {
@@ -402,6 +491,20 @@ export class RoutineStore {
     const results = [];
     for (const r of state.routines) {
       if (!r.enabled) continue;
+      if (r.skipSlot && computeDueSlot({ ...r, skipSlot: null }, nowMs) === r.skipSlot) {
+        const fresh = this.load();
+        const current = fresh.routines.find(x => x.routineId === r.routineId);
+        if (current?.skipSlot === r.skipSlot && current.enabled) {
+          current.lastTriggeredSlot = current.skipSlot;
+          current.skipSlot = null;
+          current.planId = randomUUID();
+          current.lastOutcome = 'skipped:operator';
+          current.skipCount++;
+          this.save(fresh);
+          ledger.appendEvent('routine-skipped', { routineId: r.routineId, slotKey: r.skipSlot, reason: 'operator' }, nowMs);
+        }
+        continue;
+      }
       const slotKey = computeDueSlot(r, nowMs);
       if (!slotKey) continue;
       const res = await this.runRoutine(r.routineId, {

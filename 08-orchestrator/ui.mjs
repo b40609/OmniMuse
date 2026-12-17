@@ -2,6 +2,7 @@
 // Zero external dependencies, strict SHA-256 CSP, 100dvh, >=16px inputs, >=44px touch targets,
 // tabbed navigation, one-tap clipboard copy with iOS fallback, live 3-step pairing tracker, light/dark themes.
 
+import { libraryTools, libraryCss, libraryScript } from './library-ui.mjs';
 import { workspaceCss, workspaceScript, welcome } from './workspace-ui.mjs';
 import { dispatchScript } from './dispatch-ui.mjs';
 import { coast, coastCss, mark, personScript, portraits } from './coast.mjs';
@@ -881,6 +882,7 @@ const css = `
   }
   ${coastCss}
   ${workspaceCss}
+  ${libraryCss}
 `;
 
 const js = `
@@ -918,6 +920,7 @@ const js = `
   };
 
   ${workspaceScript}
+  ${libraryScript}
 
   // Theme preference
   function applyTheme(pref) {
@@ -1005,7 +1008,9 @@ const js = `
     const data = await res.json().catch(() => ({ ok: false, message: '回應格式錯誤' }));
     if (!res.ok) {
       const detail = data?.details?.reasons?.join(', ') || data?.details?.blockedReasons?.join(', ');
-      throw new Error(detail ? data.message + '（' + detail + '）' : (data.message || 'HTTP ' + res.status));
+      const error = new Error(detail ? data.message + '（' + detail + '）' : (data.message || 'HTTP ' + res.status));
+      error.status = res.status;
+      throw error;
     }
     return data;
   }
@@ -1100,6 +1105,7 @@ const js = `
 
   // Tab switching
   function switchTab(name) {
+    closeTools();
     state.tab = name;
     $('toast').classList.remove('show');
     $('home-add').hidden = name !== 'inbox';
@@ -1301,10 +1307,17 @@ const js = `
         } finally { sendBtn.disabled = false; }
       });
       row.append(sendBtn);
-      const delay = action('晚一小時再看', () => setDelay(Date.now() + 3600000));
+      async function syncDelay(later) {
+        try {
+          await mark({action:'defer',question:key,later});
+          setDelay(model().deferred[key]);
+          if (!later) input.focus();
+        } catch(e) { pushAlert(e.message); }
+      }
+      const delay = action('晚一小時再看', () => syncDelay(true));
       const controls = line('div', '', 'actions-row');
       const note = line('span', '', 'hint');
-      const resume = action('現在回覆', () => { setDelay(0); input.focus(); });
+      const resume = action('現在回覆', () => syncDelay(false));
       const key = input.dataset.question;
       function setDelay(until) {
         const deferred = until > Date.now();
@@ -1312,11 +1325,11 @@ const js = `
         else deferredQuestions.delete(key);
         input.hidden = row.hidden = delay.hidden = deferred;
         note.hidden = resume.hidden = !deferred;
-        note.textContent = deferred ? '本頁延後至 ' + new Date(until).toLocaleTimeString('zh-TW', { hour:'2-digit', minute:'2-digit' }) +
+        note.textContent = deferred ? '已延後至 ' + new Date(until).toLocaleTimeString('zh-TW', { hour:'2-digit', minute:'2-digit' }) +
           '。原任務仍在等待，不會自動回答。' : '';
       }
-      setDelay(deferredQuestions.get(key));
-      input.resumeReply = () => setDelay(0);
+      setDelay(model().deferred?.[key]);
+      input.resumeReply = () => { if (input.hidden) syncDelay(false); };
       controls.append(delay, note, resume);
       item.append(top, qBody, input, row, controls);
       list.prepend(item);
@@ -2443,9 +2456,17 @@ const js = `
       runBtn.addEventListener('click', async () => {
         runBtn.disabled = true;
         try {
-          const res = await api('/routines/' + encodeURIComponent(r.routineId) + '/run', 'POST', {});
+          const slot = 'omnimuse-run:' + r.routineId;
+          let requestId = crypto.randomUUID();
+          try {
+            requestId = sessionStorage.getItem(slot) || requestId;
+            sessionStorage.setItem(slot, requestId);
+          } catch {}
+          const res = await api('/routines/' + encodeURIComponent(r.routineId) + '/run', 'POST', {requestId});
+          if (!res.ok) throw new Error('結果未知，請先核對上次任務');
+          try { sessionStorage.removeItem(slot); } catch {}
           if (res.triggered) {
-            showToast('已觸發例行任務 ' + (res.task?.taskId || ''));
+            showToast(res.deduplicated ? '已找回上次任務，沒有重複觸發' : '已觸發例行任務 ' + (res.task?.taskId || ''));
           } else {
             pushAlert('本次略過：' + (res.reason || 'skipped'), true);
           }
@@ -2477,6 +2498,7 @@ const js = `
 
       row.append(runBtn, toggleBtn, delBtn);
       item.append(top, meta, promptPrev, row);
+      scheduleTools(item,r,row);
 
       if (state.confirmingDeleteRoutineId === r.routineId) {
         const pop = document.createElement('div');
@@ -3481,7 +3503,7 @@ const js = `
     state.sending = true;
     renderGoal();
     try {
-      const res = await sendTask($('quick-form'), { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
+      const res = await sendOwnerTask($('quick-form'), { ...route, title: prompt.slice(0, 80), prompt, live: true, requireReady: true });
       if (sentDraft === state.draftKey && $('goal').value.trim() === prompt) {
         $('goal').value = '';
         $('reference').value = '';
@@ -3495,7 +3517,7 @@ const js = `
       document.querySelector('#panel-tasks [data-filter="all"]')?.click();
       switchTab('tasks');
       focusTask(res.task.taskId);
-      showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
+      showToast(res.deduplicated ? '已找回原任務，沒有重複送出' : '已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
     } catch (err) { pushAlert(err.message); }
     finally { state.sending = false; renderGoal(); }
   };
@@ -3514,6 +3536,7 @@ const js = `
       if (serial !== refreshSerial) return;
       state.summary = summary;
       state.tasks = tasksData.tasks || [];
+      state.library = tasksData.library;
       state.routines = routinesData.routines || [];
       state.membersData = membersData;
       state.events = eventsData.events || [];
@@ -3528,6 +3551,7 @@ const js = `
       renderConnection();
       renderEvents(state.events);
       renderDeliveries();
+      renderLibrary();
     } catch (err) {
       pushAlert('無法載入台帳：' + err.message);
     }
@@ -3668,10 +3692,10 @@ const js = `
     const btn = $('submit-btn');
     btn.disabled = true;
     try {
-      const res = await sendTask($('task-form'), formPayload());
+      const res = await sendOwnerTask($('task-form'), formPayload());
       $('task-form').reset();
       $('route-preview').classList.add('hidden');
-      showToast('已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
+      showToast(res.deduplicated ? '已找回原任務，沒有重複送出' : '已排隊，等待 ' + displayName(res.attempt.worker) + ' 接單');
       await refresh();
       document.querySelector('#panel-tasks [data-filter="all"]')?.click();
       switchTab('tasks');
@@ -3701,7 +3725,7 @@ const js = `
     const f = $('routine-form');
     const btn = $('routine-submit-btn');
     const stype = f.elements.scheduleType.value;
-    const schedule = { type: stype };
+    const schedule = { type: stype, timeZone:f.elements.timeZone.value.trim() };
     if (stype === 'interval') {
       schedule.intervalMinutes = Number(f.elements.intervalMinutes.value || 60);
     } else {
@@ -3799,14 +3823,14 @@ const js = `
 
   refresh();
   setInterval(() => {
-    for (const input of $('attention-list').querySelectorAll('input[data-question][hidden]')) {
-      if (deferredQuestions.get(input.dataset.question) <= Date.now()) input.resumeReply();
-    }
+    if (!document.hidden && [...$('attention-list').querySelectorAll('input[data-question][hidden]')]
+        .some(input => deferredQuestions.get(input.dataset.question) <= Date.now())) return refresh();
     if (document.hidden || state.pairPollTimer || state.sending || (state.tab === 'inbox' && state.person) ||
         !['inbox', 'workers', 'tasks', 'results'].includes(state.tab) || state.confirmingRevokeId ||
         state.confirmingReconnectId || state.confirmingDisableTeam ||
         state.revisingTaskId || state.inspectingTaskId || document.querySelector('.panel:not([hidden]) details[open]') ||
         document.activeElement?.matches('input, textarea, select') ||
+        !$('search-box').hidden || !$('notifications').hidden ||
         document.querySelector('#attention-list input:not(:placeholder-shown)')) return;
     refresh();
   }, 8000);
@@ -3864,6 +3888,7 @@ ${portraits}
 
 <main class="main">
   <div id="alerts" aria-live="polite"></div>
+  ${libraryTools}
 
   <!-- TAB 1: INBOX -->
   <section id="panel-inbox" class="panel" role="tabpanel">
@@ -3945,6 +3970,14 @@ ${portraits}
       </div>
       <div id="attention-list" class="row-list"></div>
     </div>
+    <section class="section" id="returning" hidden>
+      <h2 class="sec-title">接著讀</h2>
+      <div id="resume-list" class="library-list"></div>
+    </section>
+    <section class="section" id="next-section" hidden>
+      <div class="sec-head"><h2 class="sec-title">接下來</h2><button type="button" class="sm" data-go="routines">管理排程</button></div>
+      <div id="upcoming" class="library-list"></div>
+    </section>
     <div class="section" id="recent-section" hidden>
       <div class="sec-head"><h2 class="sec-title">接著做</h2><button type="button" class="sm" data-go="tasks">全部任務</button></div>
       <div id="recent-tasks"></div>
@@ -3955,6 +3988,8 @@ ${portraits}
       <h1 class="page-title">成果</h1>
       <p class="page-sub">按交件時間排列 · 只顯示你的任務</p>
     </div></div>
+    <details id="result-filter"></details>
+    <p id="no-filter-results" class="hint" hidden>沒有符合條件的交件，請改選所有版本。</p>
     <div id="deliveries" class="panel-list"></div>
   </section>
   <section id="panel-more" class="panel" role="tabpanel" hidden>
@@ -4070,7 +4105,7 @@ ${portraits}
     <div class="section">
       <div class="sec-head">
         <h2 class="sec-title">新增主機端例行排程</h2>
-        <span class="sec-sub">台灣時間（UTC+8）· 尊重暫停鍵 · 自動防重疊</span>
+        <span class="sec-sub">本機來源 · 尊重暫停鍵 · 自動防重疊</span>
       </div>
       <div class="sec-body">
         <form id="routine-form" class="form-stack">
@@ -4089,8 +4124,12 @@ ${portraits}
               <label class="seg-opt"><input type="radio" name="scheduleType" value="interval"><span>定時間隔</span></label>
             </div>
           </fieldset>
+          <label class="field">排程時區
+            <input type="text" name="timeZone" value="Asia/Taipei" list="zones" required maxlength="64">
+            <datalist id="zones"><option>Asia/Taipei</option><option>Asia/Tokyo</option><option>America/New_York</option><option>Europe/London</option><option>UTC</option></datalist>
+          </label>
           <div id="routine-time-wrap">
-            <label class="field">觸發時間（24 小時制 HH:MM，台灣時間）
+            <label class="field">觸發時間（24 小時制 HH:MM，依排程時區）
               <input type="text" name="time" value="08:30" placeholder="08:30" maxlength="5">
             </label>
           </div>

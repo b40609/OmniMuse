@@ -493,6 +493,7 @@ export class OrchestratorLedger {
       title, prompt, input.requestedTarget, input.kind, priority, input.project, input.projectPath,
       input.requiresPersonalContext, input.requiresFile, input.includeMemory, input.allowSharing,
       input.expectedGeneration, input.expectedBindingId, input.teamMode, input.reference, parentTaskId,
+      ...(input.sourceVersion ? [input.sourceVersion] : []),
     ])).digest('hex');
     if (idempotencyKey) {
       const existing = state.tasks.find(
@@ -551,6 +552,7 @@ export class OrchestratorLedger {
       taskId,
       parentTaskId,
       ...(team ? { team } : {}),
+      ...(isOwner && input.sourceVersion ? { sourceVersion: input.sourceVersion } : {}),
       routineId: input.routineId ? String(input.routineId).trim().slice(0, 80) : null,
       ownerMemberId: effectiveOwner,
       executorMemberId,

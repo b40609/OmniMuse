@@ -1544,3 +1544,38 @@ test('P1 單人首派鎖定連線與回應，輪詢、追問、接續與交件�
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].attempts[0].summary, summary);
 });
+
+test('P2 source references stay private, pinned to content and recipient, including native claim', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const worker = await pair({ workerId:'omi' });
+  const other = await pair({ workerLabel:'協助核對' });
+  const body = { requestedTarget:worker.workerId, expectedBindingId:worker.bindingId,
+    kind:'background', title:'合成比較', prompt:'ORIGINAL_PRIVATE_PROMPT', allowSharing:false, includeMemory:false };
+  const root = (await owner('tasks',body)).json;
+  const ids = {taskId:root.task.taskId, attemptId:root.attempt.attemptId};
+  assert.equal((await worker.cmd('task.claim',ids)).status,200);
+  assert.equal((await worker.cmd('task.complete',{...ids,summary:'FIRST_ONLY\n原幣 USD'})).status,200);
+  const library = async () => (await owner('tasks')).json.library;
+  const version = (await library()).versions[ids.attemptId].id;
+  const reference = {...body,prompt:'另開摘要',sourceVersion:version};
+  assert.equal((await owner('tasks',{...reference,allowSharing:true})).status,409);
+  assert.equal((await owner('tasks',{...reference,requestedTarget:other.workerId,expectedBindingId:other.bindingId})).status,409);
+  assert.equal((await owner('tasks',{...reference,sourceVersion:'missing'})).status,409);
+  const revise = {target:worker.workerId,expectedBindingId:worker.bindingId,version,
+    feedback:'換新版本',baseAttemptId:ids.attemptId,live:false};
+  const url = 'tasks/'+ids.taskId+'/revise';
+  const revised = (await owner(url,revise)).json;
+  assert.equal((await owner(url,revise)).status,409);
+  assert.equal((await owner('library',{action:'adopt',version,currentAttemptId:ids.attemptId,adoptionKey:null,lines:[0]})).status,409);
+  const next = {...ids,attemptId:revised.attempt.attemptId};
+  await worker.cmd('task.claim',next);
+  assert.equal((await worker.cmd('task.complete',{...next,summary:'SECOND_ONLY'})).status,200);
+  const child = (await owner('tasks',reference)).json;
+  const claim = await worker.cmd('task.claim',{taskId:child.task.taskId,attemptId:child.attempt.attemptId});
+  assert.match(claim.json.promptBody,/FIRST_ONLY/);
+  assert.doesNotMatch(claim.json.promptBody,/ORIGINAL_PRIVATE_PROMPT|SECOND_ONLY/);
+  assert.equal((await other.poll()).queuedTasks.length,0);
+  await pair({workerId:'omi'});
+  assert.equal((await owner('tasks',reference)).status,409);
+  assert.equal(srv.handler.ledger.listTasks().length,2);
+});

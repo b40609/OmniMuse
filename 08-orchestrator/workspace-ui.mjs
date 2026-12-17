@@ -160,8 +160,7 @@ export const workspaceScript = `
       new Date(cur.externalRef.claimedAt).toLocaleString('zh-TW'), 'hint'));
     item.append(box);
     if (task.status === 'done' && cur?.summary) item.append(action('查看交件', () => {
-      switchTab('results');
-      $('delivery-' + cur.attemptId)?.focus();
+      openVersion(cur);
     }));
   }
   function renderDeliveries() {
@@ -202,6 +201,7 @@ export const workspaceScript = `
         line('h2', task.title), content, line('p', displayName(a.worker) + ' · ' +
           new Date(a.updatedAt).toLocaleString('zh-TW') + ' · 助理回報，內容待核對', 'hint'),
         line('p', '原對話未連接，可複製文字自行貼回。', 'hint'), controls);
+      versionTools(card, task, a, content);
       list.append(card);
     }
   }
