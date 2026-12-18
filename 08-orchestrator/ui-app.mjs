@@ -1361,21 +1361,50 @@ export function buildUiClientScript(labelsJson) {
       tabs + '</div><div class="split-columns">' + list + detail + '</div>';
   }
 
+  function sourceImpactChanges(parentTask, source, impact) {
+    if (!parentTask || !source?.latestAttemptId || !impact?.sourceLines?.length) return [];
+    const oldAttempt = (parentTask.attempts || []).find(a => a.attemptId === source.attemptId);
+    const newAttempt = (parentTask.attempts || []).find(a => a.attemptId === source.latestAttemptId);
+    const oldLines = String(oldAttempt?.summary || '').split(/\\r?\\n/);
+    const newLines = String(newAttempt?.summary || '').split(/\\r?\\n/);
+    return impact.sourceLines.map(line => ({
+      line,
+      before: (oldLines[line - 1] ?? '').trim().slice(0, 200),
+      after: (newLines[line - 1] ?? '').trim().slice(0, 200),
+    }));
+  }
+
   function renderSourceLinks(task) {
     const links=state.library?.links;
     const node=links?.[task.taskId];
     if (!node) return '';
+    const impact=state.library?.impact?.[task.taskId];
     const byId=new Map(ownRootTasks().map(t=>[t.taskId,t]));
     const open=(id,label)=>'<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="'+
       esc(id)+'">'+esc(label)+'</button>';
     let html=node.unavailable?'<p>原引用版本或連線已失效，無法核對來源。</p>':'';
     const source=node.source;
     if (source && byId.has(source.taskId)) {
-      html+='<p>引用「'+esc(byId.get(source.taskId).title)+'」第 '+source.number+' 版</p>'+
+      const parentTask = byId.get(source.taskId);
+      html+='<p>引用「'+esc(parentTask.title)+'」第 '+source.number+' 版</p>'+
         open(source.attemptId,'查看引用版');
       if (source.latestAttemptId) html+=open(source.latestAttemptId,'查看新版 · 第 '+source.latestNumber+' 版');
       if (node.needsReview) html+='<p class="status-tag warm">'+
         (source.latestAttemptId?'原件已有新版':'上游來源已有新版，請從引用版回溯')+'，請核對。仍保留原引用。</p>';
+      const changed = sourceImpactChanges(parentTask, source, impact);
+      if (changed.length) {
+        html+='<details class="inline-details source-impact-diff" open><summary>原件變更段落定位（'+changed.length+' 段）</summary>'+
+          changed.map(c=>'<p class="muted"><strong>第 '+c.line+' 段：</strong>'+
+            (c.before?'原「'+esc(c.before)+'」':'（新增）')+' → '+
+            (c.after?'新「'+esc(c.after)+'」':'（移除）')+'</p>').join('')+
+          (impact?.derivedLines?.length
+            ? '<p><strong>可能受影響的衍生段落：</strong>第 '+impact.derivedLines.map(i=>i+1).join('、')+' 段</p>'
+            : '')+
+          (impact?.attemptId
+            ? '<div class="action-cluster mt-sm"><button type="button" class="btn-secondary" data-act="draft-source-revision" data-task="'+esc(task.taskId)+'" data-attempt="'+esc(impact.attemptId)+'">帶入修訂草稿（不自動送出）</button></div>'
+            : '')+
+          '</details>';
+      }
     }
     if (node.children.length) {
       html+='<strong>衍生工作</strong>';
@@ -1388,6 +1417,43 @@ export function buildUiClientScript(labelsJson) {
       }
     }
     return html?'<section class="decision-facts source-links" aria-label="來源與衍生工作">'+html+'</section>':'';
+  }
+
+  function renderTaskHistory(task) {
+    const halted = (task.attempts || []).map((a, idx) => ({ a, num: idx + 1 }))
+      .filter(({ a }) => ['cancelled', 'stopped'].includes(a.status) || a.stopState !== 'none');
+    const approvals = (task.attempts || []).flatMap(a => {
+      const m = state.library?.versions?.[a.attemptId];
+      return (m?.previousApprovals || []).map(item => ({ versionNum: m.number, at: item.at, lines: item.lines }));
+    });
+    const projDecisions = task.project ? (state.summary.desk?.decisions || []).filter(d => d.project === task.project) : [];
+    const supersededDecisions = projDecisions.filter(d => d.supersededBy || d.status === 'superseded');
+    if (!halted.length && !approvals.length && !supersededDecisions.length && !(task.revisions?.length)) return '';
+    let body = '';
+    if (halted.length) {
+      body += '<p><strong>取消／停止紀錄</strong></p>' + halted.map(({ a, num }) =>
+        '<p class="muted">第 ' + num + ' 輪 · ' + esc(taskStatusLabel({ status: a.status })) +
+        ' · ' + fmtTime(a.updatedAt) +
+        (a.stopReason || a.stopNote || a.summary ? ' · ' + esc(a.stopReason || a.stopNote || a.summary) : '') +
+        (a.uncertainExternalAction ? '（可能有未確認外部動作）' : '') + '</p>'
+      ).join('');
+    }
+    if (task.revisions?.length) {
+      body += '<p><strong>修訂請求紀錄</strong></p>' + task.revisions.map((r, i) =>
+        '<p class="muted">修訂 #' + (i + 1) + ' · ' + fmtTime(r.at || r.createdAt) + ' · ' + esc((r.feedback || '').slice(0, 140)) + '</p>'
+      ).join('');
+    }
+    if (approvals.length) {
+      body += '<p><strong>先前後續核准／改選紀錄</strong></p>' + approvals.map(ap =>
+        '<p class="muted">v' + ap.versionNum + ' 曾於 ' + fmtTime(ap.at) + ' 核准第 ' + (ap.lines || []).map(i => i + 1).join('、') + ' 段（已被較新採用取代，舊核准僅屬原版）</p>'
+      ).join('');
+    }
+    if (supersededDecisions.length) {
+      body += '<p><strong>專案已取代決定</strong></p>' + supersededDecisions.map(d =>
+        '<p class="muted">「' + esc(d.title || d.value) + '」已被較新決定取代' + (d.supersededAt ? ' · ' + fmtTime(d.supersededAt) : '') + '</p>'
+      ).join('');
+    }
+    return '<details class="inline-details task-history"><summary>取消與取代歷程</summary>' + body + '</details>';
   }
 
   function rememberList() {
@@ -1571,6 +1637,7 @@ export function buildUiClientScript(labelsJson) {
             '</p><button class="btn-primary" data-act="focus-question" data-task="'+esc(task.taskId)+'">前往回答</button></div>':'')+
           (task.status==='blocked'?'<p class="task-warning">工作受阻。請先核對最後回報與外部結果，再決定下一步。</p>':'')+
           renderSourceLinks(task) +
+          renderTaskHistory(task) +
           (task.sourcePin ? '<p>指定來源 · ' + (task.sourcePin.source==='muse'?'Muse 原生':'OmniKeep') +
             ' · 版本 ' + esc(task.sourcePin.version) + ' · 僅原連線可讀。若來源失效，請停止後重新選擇。</p>' : '') +
           '<details class="inline-details task-progress"><summary>處理進度與連線資訊</summary>'+
@@ -3175,6 +3242,40 @@ export function buildUiClientScript(labelsJson) {
         showToast('已送出修訂要求（沿用原主任務）');
         await refreshAll();
       } catch (err) { pushAlert('修訂遭拒（草稿已保留）', err.message, 'danger'); }
+    } else if (act === 'draft-source-revision') {
+      const tid = el.dataset.task;
+      const aid = el.dataset.attempt;
+      const node = state.library?.links?.[tid];
+      const impact = state.library?.impact?.[tid];
+      const source = node?.source;
+      const parentTask = ownRootTasks().find(t => t.taskId === source?.taskId);
+      const changed = sourceImpactChanges(parentTask, source, impact);
+      if (!node || !changed.length || !aid) return;
+      state.selectedAttemptId = aid;
+      state.tab = 'artifacts';
+      state.artifactFilter = 'all';
+      state.sheet = null;
+      state.artifactSubView = 'read';
+      state.searchOpen = false;
+      state.mobileDetail = 'artifact';
+      if (impact?.derivedLines?.length) {
+        state.selectedSegments[aid] ??= new Set();
+        for (const lineIdx of impact.derivedLines) state.selectedSegments[aid].add(lineIdx);
+      }
+      const existingDraft = (state.revisionDrafts[aid] || '').trim();
+      if (existingDraft) {
+        render();
+        pushAlert('已保留既有修訂草稿', '未覆蓋你尚未送出的修訂內容；受影響段落已標記，請自行核對後再送出。', 'warn');
+        return;
+      }
+      const summaryLines = changed.slice(0, 6).map(c =>
+        '原件第 ' + c.line + ' 段：' + (c.before || '（無）') + ' → ' + (c.after || '（移除）')
+      ).join('；');
+      state.revisionDrafts[aid] = '依原件「' + (parentTask?.title || '原件') + '」第 ' + source.latestNumber +
+        ' 版更新核對，請檢查並同步更新受影響內容，其餘限制保留：' + summaryLines;
+      render();
+      showToast('已帶入修訂草稿（尚未送出）');
+      document.querySelector('.rev-input')?.focus();
     } else if (act === 'artifact-modify') {
       state.selectedAttemptId = el.getAttribute('data-attempt');
       state.tab = 'artifacts';

@@ -21,12 +21,58 @@ export function requireVersion(tasks, id) {
   conflict('原交件已變更或無法存取，請重新整理後核對版本。');
 }
 
+function diffLines(oldText, newText) {
+  const before = String(oldText || '').split(/\r?\n/);
+  const after = String(newText || '').split(/\r?\n/);
+  const max = Math.max(before.length, after.length);
+  const changed = [];
+  for (let i = 0; i < max && changed.length < 20; i++) {
+    const a = (before[i] ?? '').trim();
+    const b = (after[i] ?? '').trim();
+    if (a !== b) {
+      changed.push({ line: i + 1, before: a.slice(0, 200), after: b.slice(0, 200) });
+    }
+  }
+  return changed;
+}
+
+function findAffectedDerivedLines(changedLines, derivedText) {
+  if (!changedLines?.length || !derivedText) return [];
+  const tokens = new Set();
+  for (const item of changedLines) {
+    const src = item.before || '';
+    for (const m of src.matchAll(/(?:USD|TWD|NTD|JPY|EUR|NT\$|\$)\s*\d[\d,.]*|\d[\d,.]+%?/gi)) {
+      tokens.add(m[0].trim().toLowerCase());
+    }
+    for (const part of src.split(/[\s,，。、；;：:()（）「」『』/]+/)) {
+      const clean = part.trim();
+      if (clean.length >= 2 && clean.length <= 24 && !/^(?:以及|但是|如果|因為|所以|我們|目前|以下|以上|這個|那個|可以|需要)$/.test(clean)) {
+        tokens.add(clean.toLowerCase());
+      }
+    }
+  }
+  if (!tokens.size) return [];
+  const derivedLines = String(derivedText).split(/\r?\n/);
+  const hits = [];
+  for (let i = 0; i < derivedLines.length; i++) {
+    const low = derivedLines[i].toLowerCase();
+    for (const tok of tokens) {
+      if (low.includes(tok)) {
+        hits.push(i);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
 // Recompute from immutable version references. A missing edge must not reveal a title or count.
 function sourceLinks(tasks, versions, bindingFor, add) {
   const links=Object.create(null);
+  const impact=Object.create(null);
   const outputs=new Map(), eligible=new Map(), bindings=new Map();
   const owned=tasks.filter(t=>own(t) && !t.team && !t.grantId && !t.attempts.some(a=>a.grantId));
-  if (!owned.some(t=>t.sourceVersion)) return links;
+  if (!owned.some(t=>t.sourceVersion)) return { links, impact };
   for (const task of owned) {
     const current=task.attempts.find(a=>a.attemptId===task.currentAttemptId);
     if (!current?.bindingId ||
@@ -39,7 +85,7 @@ function sourceLinks(tasks, versions, bindingFor, add) {
     const valid=a=>a.bindingId===current.bindingId && a.worker===current.worker &&
       !a.grantId && !a.uncertainExternalAction && a.progressShareable!==false;
     if (latest && !valid(latest)) continue;
-    eligible.set(task.taskId,{task,current});
+    eligible.set(task.taskId,{task,current,latest:latest || null});
     for (const a of publishedAttempts.filter(valid))
       outputs.set(versions[a.attemptId].id,{task,a,latest});
   }
@@ -60,6 +106,16 @@ function sourceLinks(tasks, versions, bindingFor, add) {
     if (a!==latest) {
       source.latestAttemptId=latest.attemptId;
       source.latestNumber=versions[latest.attemptId].number;
+      const changed=diffLines(a.summary, latest.summary);
+      if (changed.length) {
+        impact[task.taskId]={
+          sourceLines:changed.map(c=>c.line),
+          ...(child.latest ? {
+            attemptId:child.latest.attemptId,
+            derivedLines:findAffectedDerivedLines(changed, child.latest.summary),
+          } : {}),
+        };
+      }
     }
   }
   // Propagate one digest per path, parent first. No recursion or unbounded ancestry lists.
@@ -80,7 +136,7 @@ function sourceLinks(tasks, versions, bindingFor, add) {
     add(2,{taskId:id,sourceUpdate:true},change.digest,'來源已有新版，請核對「'+task.title+'」',
       change.time,current.bindingId);
   }
-  return links;
+  return { links, impact };
 }
 
 export class OwnerLibrary {
@@ -155,8 +211,8 @@ export class OwnerLibrary {
     }
     const last = data.last && versions[data.last.attemptId]?.id === data.last.id
       ? data.last : data.last ? { unavailable: true } : null;
-    const links=sourceLinks(tasks,versions,this.bindingFor,add);
-    return { versions, links, last, stale, deferred, wake,
+    const { links, impact } = sourceLinks(tasks,versions,this.bindingFor,add);
+    return { versions, links, impact, last, stale, deferred, wake,
       reminders: reminders.filter(r=>!r.completed).sort((a,b)=>a.due-b.due), notices: notices.sort((a,b) => a.level - b.level || Date.parse(b.time) - Date.parse(a.time)) };
   }
 

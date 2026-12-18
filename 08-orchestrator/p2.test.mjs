@@ -272,3 +272,21 @@ test('D14.11 D07.08 原版與多層衍生關係、更新通知去重、換綁及
   assert.equal(view().links.report.source,undefined);
   assert.deepEqual(alerts().map(n=>n.taskId),['current']);
 });
+
+test('D07.08 D14.11 原件變更段落定位與受影響衍生段落計算，換綁與無變更時歸零',()=>{
+  let bindingId='first';
+  const library=new OwnerLibrary(temp(),()=>({bindingId,ownerMemberId:'owner',status:'ready'}));
+  const original={...root(),attempts:[output('v1','方案說明\n月費 USD 50\n未含稅')]};
+  const derived={...root(),taskId:'summary',title:'管理層摘要',currentAttemptId:'d1',allowSharing:false,
+    sourceVersion:versionOf(original.attempts[0]),
+    attempts:[output('d1','摘要開頭\n目前估算 USD 50 每月\n結論不變')]};
+  const tasks=[derived,original];
+  assert.equal(library.view(tasks,[]).impact.summary,undefined);
+  original.attempts.push(output('v2','方案說明\n月費 USD 65\n未含稅'));
+  original.currentAttemptId='v2';
+  const res=library.view(tasks,[]);
+  assert.deepEqual(res.impact.summary,{sourceLines:[2],attemptId:'d1',derivedLines:[1]});
+  assert.doesNotMatch(JSON.stringify(res.impact),/USD|方案說明|摘要開頭/);
+  bindingId='rebound';
+  assert.equal(library.view(tasks,[]).impact.summary,undefined);
+});
