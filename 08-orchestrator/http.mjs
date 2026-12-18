@@ -16,6 +16,7 @@ import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 import { renderOrchestratorPage } from './ui.mjs';
 import { NativeProtocolStore } from './native/store.mjs';
+import { createGadgetIdentitySync } from './native/gadget-identity.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { changeRoom, protectAdoption, roomsForOwner } from './collaboration.mjs';
@@ -66,7 +67,8 @@ function errorStatus(err) {
   if (err.code === 'rate-limited') return 429;
   if (['task-not-found', 'attempt-not-found', 'routine-not-found', 'member-not-found', 'invite-not-found', 'grant-not-found', 'inspection-not-found', 'unknown-worker', 'unknown-target'].includes(err.code)) return 404;
   if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner'].includes(err.code)) return 403;
-  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists'].includes(err.code)) return 409;
+  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists', 'identity-changed', 'profile-sync-disabled'].includes(err.code)) return 409;
+  if (['gadget-auth-rejected', 'gadget-vm-unavailable', 'gadget-noise-failed'].includes(err.code)) return 502;
   return 400;
 }
 
@@ -83,9 +85,11 @@ export function createOrchestratorHandler({
   memberAllowedOrigins = null,
   // Optional trusted, read-only providers. No credentials or provider URLs from the browser.
   sourceReaders = {},
+  gadgetSyncOptions = null,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
   const nativeStore = new NativeProtocolStore(dataDir);
+  const gadgetIdentity = createGadgetIdentitySync({ dataDir, nativeStore, ...(gadgetSyncOptions || {}) });
   nativeStore.primaryWorker = () => ledger.load().primaryWorkerId;
   ledger.retainsPersonalAccess = worker => nativeStore.retainsPersonalAccess(worker);
   ledger.bindingForWorker = worker => nativeStore.getActiveBindingForWorker(worker);
@@ -330,6 +334,7 @@ export function createOrchestratorHandler({
         summary.desk = deskView(context(state,nowMs));
         summary.rooms = roomsForOwner(state,nativeStore);
         summary.ownerProfiles = nativeStore.ownerProfiles();
+        summary.gadgetIdentity = gadgetIdentity.summary();
         summary.sourceReaders=['muse','omnikeep'].filter(readerFor);
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
@@ -681,6 +686,79 @@ export function createOrchestratorHandler({
           throw new PolicyError('revision-refused','原生資料或連線已變更，請重新核對。');
         ledger.appendEvent('native-profile-sync',{workerId:b.workerId,bindingId:b.bindingId,enabled:body.enabled});
         sendJson(res,200,{ok:true});
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/gadget-pairing') {
+        const body = await readJsonBody(req);
+        const workerId = typeof body.workerId === 'string' ? body.workerId.trim() : '';
+        const worker = ledger.load().workers?.[workerId];
+        if (!worker || worker.ownerMemberId !== OWNER_MEMBER_ID || worker.channel === 't3') {
+          throw new PolicyError('unknown-worker', '找不到可用的自有 Muse');
+        }
+        if (body.remove === true) {
+          const removed = gadgetIdentity.removeWorker(workerId);
+          ledger.appendEvent('gadget-pairing-removed', { workerId, removed });
+          sendJson(res, 200, { ok: true, removed, summary: gadgetIdentity.credentialStore.summaryFor(workerId) });
+          return true;
+        }
+        const pairing = body.pairing && typeof body.pairing === 'object' ? body.pairing : body;
+        let summary;
+        try {
+          summary = gadgetIdentity.configureWorker(workerId, pairing);
+        } catch (err) {
+          throw new PolicyError('invalid-gadget-pairing', err?.message === 'missing-access-token'
+            ? '請提供官方 Muse Gadget 配對檔中的 access_token'
+            : '官方 Muse Gadget 配對資料格式不正確');
+        }
+        ledger.appendEvent('gadget-pairing-configured', { workerId, hasRefreshToken: summary.hasRefreshToken });
+        let syncResult = null;
+        if (body.syncNow === true) {
+          const b = nativeStore.getActiveBindingForWorker(workerId);
+          if (isReady(b, OWNER_MEMBER_ID) && !b.profileDisabled) {
+            syncResult = await gadgetIdentity.syncWorker(workerId, b.bindingId, { preferLight: body.preferLight === true });
+          }
+        }
+        sendJson(res, 200, { ok: true, summary, syncResult });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/sync-profile') {
+        const body = await readJsonBody(req);
+        const b = nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!isReady(b, OWNER_MEMBER_ID) || (body.bindingId && b.bindingId !== body.bindingId)) {
+          throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
+        }
+        const result = await gadgetIdentity.syncWorker(b.workerId, b.bindingId, { preferLight: body.preferLight === true });
+        if (!result.ok) {
+          const messages = {
+            'profile-sync-disabled': '此連線已停用原生資料同步，請先允許同步再重試',
+            'gadget-credentials-missing': '尚未設定官方 Muse Gadget 配對憑證，請先匯入官方配對檔',
+            'gadget-auth-rejected': '官方 Muse Gadget 憑證已遭拒或過期，請重新配對',
+            'gadget-vm-unavailable': '目前無法自官方 Muse API 取得對應 VM',
+            'gadget-noise-failed': '無法建立官方 Muse Gadget 加密連線',
+            'identity-changed': '偵測到來源 VM 身分與原連線不同，已拒絕覆寫以保護原身分與頭像',
+          };
+          throw new PolicyError(result.code || 'sync-failed', messages[result.code] || '原生身分同步失敗', {
+            code: result.code,
+            httpStatus: result.httpStatus ?? null,
+          });
+        }
+        ledger.appendEvent('native-profile-synced', {
+          workerId: b.workerId,
+          bindingId: b.bindingId,
+          nameSynced: result.nameSynced,
+          avatarSynced: result.avatarSynced,
+          avatarStatus: result.avatarStatus,
+          scopeMissing: result.scopeMissing,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          nameSynced: result.nameSynced,
+          avatarSynced: result.avatarSynced,
+          avatarStatus: result.avatarStatus,
+          scopeMissing: result.scopeMissing,
+        });
         return true;
       }
 
@@ -1313,6 +1391,7 @@ export function createOrchestratorHandler({
 
   handleOrchestrator.native = native;
   handleOrchestrator.nativeStore = nativeStore;
+  handleOrchestrator.gadgetIdentity = gadgetIdentity;
   handleOrchestrator.member = member;
   handleOrchestrator.memberStore = memberStore;
   handleOrchestrator.ledger = ledger;

@@ -243,15 +243,29 @@ export function buildUiClientScript(labelsJson) {
       '<label>留白即跟隨原名，原生名稱不變<input class="text-input alias-input" maxlength="80" value="' + esc(p?.alias) + '"></label>' +
       '<button class="btn-secondary" data-act="save-alias" data-worker="' + esc(id) + '" data-binding="' + esc(b.bindingId) +
       '" data-previous="' + esc(p?.alias) + '">儲存暱稱</button></details>' : '';
+    const gadget = state.summary.gadgetIdentity?.[id];
+    const gadgetSync = isReadyBinding(b) ? (
+      '<div class="action-cluster">' +
+      (gadget?.configured && !b.profileDisabled
+        ? '<button class="btn-secondary" data-act="sync-native-profile" data-worker="' + esc(id) + '" data-bid="' + esc(b.bindingId) + '">立即同步名稱與頭像</button>'
+        : '') +
+      '</div>' +
+      '<details class="inline-details"><summary>原生同步來源 · ' + (gadget?.configured ? '已設定官方 Gadget 憑證' : '尚未設定官方憑證') + '</summary>' +
+      '<p class="muted">透過 Meta 官方 Muse Gadget API（需含 gadget.identity.read 權限的裝置配對）直接同步穩定身分、名稱與頭像。憑證僅儲存在主機本機，不會外洩至任務紀錄。</p>' +
+      '<label>貼上官方 musegadget pairing.json 內容<textarea class="text-input gadget-pairing-input" rows="3" placeholder="{&quot;access_token&quot;:&quot;...&quot;,&quot;refresh_token&quot;:&quot;...&quot;,&quot;device_id&quot;:&quot;...&quot;,&quot;preferred_vm_id&quot;:&quot;...&quot;}"></textarea></label>' +
+      '<div class="action-cluster"><button class="btn-secondary" data-act="save-gadget-pairing" data-worker="' + esc(id) + '">儲存憑證並同步</button>' +
+      (gadget?.configured ? '<button class="btn-ghost" data-act="remove-gadget-pairing" data-worker="' + esc(id) + '">移除本機憑證</button>' : '') +
+      '</div></details>'
+    ) : '';
     const sync = b?.identityKey && isReadyBinding(b) ? '<button class="btn-ghost" data-act="profile-sync" data-id="' +
       esc(id) + '" data-bid="' + esc(b.bindingId) + '" data-previous="' + esc(p?.syncedAt) +
       '" data-enabled="' + (b.profileDisabled?'1':'0') + '">' +
       (b.profileDisabled?'允許下次同步原生資料':'移除此連線的同步資料並停止同步') + '</button>' : '';
-    if (!p?.syncedAt) return status + alias + '<p class="muted">' +
+    if (!p?.syncedAt) return status + gadgetSync + alias + '<p class="muted">' +
       (b?.profileDisabled?'已停止同步此連線的原生個人資料。':'尚未取得原生個人資料。') + '</p>' + sync;
     const fields = [['名稱',p.name],['形象',p.appearance],['簡介',p.description],
       ['語言',p.language],['語氣',p.tone],['個性',p.personality],['自我介紹',p.introduction]];
-    return status + alias + '<details class="inline-details"><summary>原生資料 · ' + fmtTime(p.syncedAt) + '</summary>' +
+    return status + gadgetSync + alias + '<details class="inline-details"><summary>原生資料 · ' + fmtTime(p.syncedAt) + '</summary>' +
       fields.map(([label,value]) => '<p>' + label + '　' + esc(value || '未取得') + '</p>').join('') +
       '<p>頭像　' + (p.avatar ? '來源提供' : '未取得') + '</p>' + sync + '</details>';
   }
@@ -3283,6 +3297,43 @@ export function buildUiClientScript(labelsJson) {
       state.composer.lastNote = '已指定交給 ' + workerLabel(wid) + '，填寫需求後按「送出交辦」才會送出。';
       render();
       document.getElementById('main-composer-input')?.focus();
+    } else if (act === 'sync-native-profile') {
+      const preferLight = document.documentElement.dataset.theme === 'light';
+      try {
+        const res = await api('/native/sync-profile', { method: 'POST', body: { workerId: el.dataset.worker, bindingId: el.dataset.bid, preferLight } });
+        await refreshAll();
+        if (res.scopeMissing) {
+          pushAlert('已同步身分，但缺少頭像讀取權限', '目前憑證未取得 gadget.identity.read，無法讀取原生頭像。', 'warn');
+        } else if (res.avatarStatus === 'pending') {
+          showToast('已同步名稱，原生頭像仍在產生中');
+        } else if (res.nameSynced && res.avatarSynced) {
+          showToast('已同步原生名稱與頭像');
+        } else {
+          showToast('已同步可用原生資料');
+        }
+      } catch (err) { pushAlert('原生同步未完成', err.message, 'warn'); }
+    } else if (act === 'save-gadget-pairing') {
+      const box = el.closest('details').querySelector('.gadget-pairing-input');
+      let pairing;
+      try { pairing = JSON.parse(box.value.trim()); } catch { pushAlert('格式錯誤', '請貼上有效的 JSON 配對內容', 'warn'); return; }
+      const preferLight = document.documentElement.dataset.theme === 'light';
+      try {
+        const res = await api('/native/gadget-pairing', { method: 'POST', body: { workerId: el.dataset.worker, pairing, syncNow: true, preferLight } });
+        box.value = '';
+        await refreshAll();
+        if (res.syncResult && !res.syncResult.ok) {
+          pushAlert('已儲存憑證，但即時同步失敗', '錯誤代碼：' + res.syncResult.code, 'warn');
+        } else {
+          showToast('已儲存官方憑證並完成同步');
+        }
+      } catch (err) { pushAlert('無法儲存憑證', err.message, 'warn'); }
+    } else if (act === 'remove-gadget-pairing') {
+      if (!confirm('移除此助理的本機官方 Gadget 同步憑證？已連線的任務通道不受影響。')) return;
+      try {
+        await api('/native/gadget-pairing', { method: 'POST', body: { workerId: el.dataset.worker, remove: true } });
+        await refreshAll();
+        showToast('已移除本機同步憑證');
+      } catch (err) { pushAlert('無法移除憑證', err.message, 'warn'); }
     } else if (act==='profile-sync') {
       const enabled=el.dataset.enabled==='1';
       if (!confirm(enabled?'允許下次接入時同步個人資料？目前仍須等待來源回應。':

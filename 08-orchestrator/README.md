@@ -8,6 +8,10 @@
 
 `verify-owner-journey.py` 使用合成資料。正式顯示檢查另跑，仍須分別查驗原生來源授權、改名換圖後的更新、實際接單與成果回傳。使用 OmniKit 決策清單時，保留 `verify` 列出的未驗項，全案正式可用須另通過 `release`。部署成功與背景回應都不足以證明原生同步。
 
+### 官方 Muse Gadget 身分與頭像同步
+
+`native/gadget-noise.mjs` 與 `native/gadget-identity.mjs` 依 Meta 官方 `muse-gadget-sdk` 協定實作純 Node.js 同步連接器：以本機 `0600` 憑證檔（`<dataDir>/gadget-credentials.json`）向 `https://api.muse.ai/fetch_vms` 取得目標 VM（401 時單次經 `/device_token/refresh` 安全輪換），再透過 `Noise_XX_25519_AESGCM_SHA256` 連線至 `SERVICE_GADGET` 呼叫 `GET /api/gadget/me` 與 `GET /api/gadget/identity`（需 `gadget.identity.read` 權限），下載並驗證圖片 magic bytes 後寫入 `NativeProtocolStore.confirmIdentity`。憑證絕不回傳瀏覽器或進入任務台帳；頭像下載失敗或 `202 Pending` 時保留前一張已驗證頭像；偵測到 VM 換帳號時回傳 `409 identity-changed` 拒絕覆寫。可在私網「我的 Muse」展開「原生同步來源」匯入官方 `musegadget` `pairing.json` 並觸發同步。
+
 ## 核心設計（對齊 P0-A／P0-B 藍圖）
 
 1. **獨立雙入口（主 Muse 離線仍可控）**：
