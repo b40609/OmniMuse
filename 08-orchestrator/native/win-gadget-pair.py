@@ -828,7 +828,7 @@ def selftest() -> int:
 
     handler = SetupProtocolHandler(
         session=session,
-        send_packets=lambda pkts: tx_log.extend(pkts),
+        send_packets=tx_log.extend,
         get_mtu=lambda: 64,
         on_credentials=lambda rec: (saved.append(rec), True)[1],
         sdk_token="mgst_example",
