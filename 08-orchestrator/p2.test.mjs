@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OwnerLibrary, versionOf } from './library.mjs';
 import { RoutineStore, normalizeSchedule, nextSlot, computeDueSlot } from './routines.mjs';
-import { suggestedAction, noticeBadge, searchOwnerRows } from './ui-app.mjs';
+import { continuationRows, suggestedAction, noticeBadge, searchOwnerRows } from './ui-app.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'omnimuse-p2-'));
@@ -180,7 +180,7 @@ test('D13.06 D13.07 跨夜安靜、例外、各連線密度與合併上限不清
   assert.equal(list.length,5);
 });
 
-test('D15.01 D15.02 以裝置日期、授權投影、兩字及正規化條件搜尋，其他動作僅產生建議',()=>{
+test('D15.01 D15.02 D15.03 以裝置日期、授權投影、兩字及正規化條件搜尋，其他動作僅產生建議',()=>{
   const now=new Date(2026,11,18);
   const rows=['甲','乙'].map((project,i)=>({project,worker:'w',kind:'artifacts',time:new Date(2026,11,10),
     fields:{標題:'臺灣Ａ報價',助理:'小禾',交件:'表格'},content:'臺灣Ａ報價 小禾 表格',item:i}));
@@ -189,6 +189,20 @@ test('D15.01 D15.02 以裝置日期、授權投影、兩字及正規化條件搜
   assert.deepEqual(find('上星期 台灣A 那份表格'),[0]);
   assert.deepEqual(find('小禾上次整理的報價'),[0]);
   assert.deepEqual(find('昨天報價'),[]);
+  const work=(id,time,extra={})=>({taskId:id,title:'研究',project:'甲',status:'in_progress',
+    currentAttemptId:id,attempts:[{attemptId:id,stopState:'none',bindingId:'b',worker:'w',updatedAt:time}],...extra});
+  const yesterday=new Date(2026,11,17,23,59);
+  const tasks=[work('early',new Date(2026,11,17)),work('late',yesterday),work('new',now),
+    ...[{project:'乙'},{redacted:true},{ownerMemberId:'friend'},{teamRoot:'root'},{grantId:'g'},
+      {status:'done'},{status:'stopped'},{currentAttemptId:'other'}].map(x=>work('excluded',yesterday,x))];
+  const resume=suggestedAction('請幫我繼續昨天那個。');
+  assert.equal(resume.kind,'resume');
+  const matches=(binding)=>continuationRows(tasks,resume.value,'甲',()=>binding,now).map(r=>r.task.taskId);
+  assert.deepEqual(matches('b'),['late','early']);
+  assert.deepEqual(matches('rebound'),[]);
+  tasks[1].attempts[0].stopState='stop_requested';
+  assert.deepEqual(matches('b'),['early']);
+  assert.equal(suggestedAction('繼續撰寫一份新的報告'),null);
   assert.equal(suggestedAction('繼續修改上次的報告').value,'報告');
   assert.equal(suggestedAction('以後請用繁體中文').field,'語言');
   assert.equal(suggestedAction('明天提醒我核對').kind,'reminder');

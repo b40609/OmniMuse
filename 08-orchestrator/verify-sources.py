@@ -129,11 +129,93 @@ def verify(browser, device, origin):
     created = req.value.json()["task"]
     assert created["sourcePin"]["source"] == "omnikeep" and not created["allowSharing"]
     assert "原文" not in req.value.text()
+    compose = page.locator("#main-composer-input")
+    expect(compose).to_have_value("原先私人草稿")
+    box = page.locator("#local-suggestion")
+    compose.fill("繼續昨天那個。")
+    expect(box).to_contain_text("沒有符合")
+    page.click("#composer-submit-btn")
+    expect(box).to_contain_text("沒有符合")
+    compose.fill("繼續今天那個")
+    expect(box).to_contain_text("指定來源")
+    box.locator('[data-act="resume-cancel"]').click()
+    expect(compose).to_have_value("繼續今天那個")
+    compose.fill("整理第二件工作")
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as second:
+        page.click("#composer-submit-btn")
+    assert second.value.ok
+    expect(compose).to_have_value("")
+    for width in (320, 390, 768, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        compose.fill("繼續上次的工作")
+        picks = box.locator('[data-act="resume-pick"]')
+        expect(picks).to_have_count(2)
+        picks.filter(has_text="第二件").click()
+        expect(box).to_contain_text("整理第二件工作")
+        assert "指定來源" not in box.inner_text()
+        box.locator('[data-act="resume-other"]').click()
+        picks.filter(has_text="深入研究").click()
+        expect(box).to_contain_text("指定來源")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        box.locator('[data-act="resume-enter"]').click()
+        expect(page.locator(".artifact-workspace")).to_contain_text(created["taskId"])
+        page.click('.nav-item[data-tab="home"]')
+        expect(compose).to_have_value("繼續上次的工作")
+    assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 2
+    assert page.request.post(origin + "/fixture/done").ok
+    page.reload(wait_until="networkidle")
+    page.locator('[data-act="open-artifact"]').first.click()
+    expect(page.locator(".paragraph").first).to_contain_text("USD 50")
+    page.click('[data-act="artifact-new"]')
+    expect(compose).to_have_value("")
+    expect(page.locator("#composer-project")).to_have_value("")
+    expect(page.locator("#composer-private-only")).to_be_checked()
+    compose.fill("獨立撰寫一份新計畫")
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as blank:
+        page.click("#composer-submit-btn")
+    assert blank.value.ok
+    payload = blank.value.request.post_data_json
+    assert payload["prompt"] == "獨立撰寫一份新計畫"
+    assert not payload["allowSharing"] and not payload["includeMemory"]
+    assert not any(
+        payload.get(k)
+        for k in ("sourceVersion", "sourcePin", "workspace", "reference", "project")
+    )
+    independent = blank.value.json()["task"]
+    assert independent["prompt"] == payload["prompt"]
+    assert not independent.get("parentTaskId")
+    expect(compose).to_have_value("")
+    page.click('.nav-item[data-tab="artifacts"]')
+    page.locator('[data-act="select-artifact"]').first.click()
+    original = page.locator(".rev-input").get_attribute("data-attempt").split("#")[0]
+    page.fill(".rev-input", "保留原幣並說明差異")
+    page.click('[data-act="submit-revise"]')
+    expect(page.locator('[data-act="submit-revise"]')).to_be_disabled()
+    page.click('.nav-item[data-tab="home"]')
+    compose.fill("繼續上次的工作")
+    expect(box.locator('[data-act="resume-pick"]')).to_have_count(3)
+    box.locator('[data-act="resume-pick"]').filter(has_text="新計畫").click()
+    expect(box.locator('[data-act="open-artifact"]')).to_have_count(0)
+    box.locator('[data-act="resume-other"]').click()
+    box.locator(f'[data-act="resume-pick"][data-id^="{original}#"]').click()
+    expect(box).to_contain_text("保留原幣並說明差異")
+    expect(box).to_contain_text("第 1 版")
+    box.locator('[data-act="open-artifact"]').click()
+    expect(page.locator(".paragraph").first).to_contain_text("USD 50")
+    assert page.request.post(origin + "/fixture/rebind").ok
+    page.reload(wait_until="networkidle")
+    compose.fill("繼續上次的工作")
+    expect(box).to_contain_text("沒有符合")
+    assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 3
     assert not errors, errors
     print(
         "WebKit",
         browser.version,
-        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, 0 errors",
+        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, resume zero/one/many, no duplicate, blank, previous version, rebind, 0 errors",
     )
 
 

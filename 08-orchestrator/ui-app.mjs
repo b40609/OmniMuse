@@ -61,6 +61,22 @@ export function noticeBadge(notices, preferences, now=new Date()) {
   return keys.size>limit ? limit+'+' : String(keys.size || '');
 }
 
+// Resolve references only against the owner's current, bound work. Never reroute.
+export function continuationRows(tasks, query, project, bindingFor, now=new Date()) {
+  const rows=[];
+  for (const task of tasks) {
+    if (task.redacted || task.teamRoot || task.roomReview || task.grantId ||
+        (task.ownerMemberId || 'owner')!=='owner' || (project && task.project!==project) ||
+        !['queued','dispatched','in_progress','waiting_input','blocked'].includes(task.status)) continue;
+    const attempt=task.attempts?.find(a=>a.attemptId===task.currentAttemptId);
+    if (!attempt?.bindingId || attempt.stopState!=='none' || attempt.uncertainExternalAction ||
+        attempt.progressShareable===false || attempt.grantId || attempt.bindingId!==bindingFor(attempt.worker)) continue;
+    const time=Math.max(Date.parse(attempt.updatedAt)||0,Date.parse(task.updatedAt)||0);
+    rows.push({kind:'tasks',active:true,time,fields:{標題:task.title,專案:task.project},task,attempt});
+  }
+  return searchOwnerRows(rows,query,{type:'tasks'},now).matches.sort((a,b)=>b.time-a.time);
+}
+
 // Suggest local actions only. Opening a draft never authorizes a write or a dispatch.
 export function suggestedAction(text) {
   const value=text.trim();
@@ -68,6 +84,8 @@ export function suggestedAction(text) {
     return {kind:'find',label:'先查工作區',value:value.replace(/^(?:請)?(?:幫我)?(?:找出|搜尋|查找)/,'')};
   if (/^(?:請)?(?:幫我)?(?:繼續修改|修改上次|接著修改)/.test(value))
     return {kind:'edit',label:'先找要修改的版本',value:value.replace(/^(?:請)?(?:幫我)?(?:繼續修改|修改上次|接著修改)(?:上次)?的?/,'')};
+  const resume=value.match(/^(?:請)?(?:幫我)?(?:繼續|接續|接著做)(今天|昨天|前天|上週|本週|上次)?的?(那個|那件|那份|之前的)?(?:工作|任務)?[。！!？?]?$/);
+  if (resume) return {kind:'resume',label:'選擇原工作',value:resume[1]==='上次'?'':resume[1]||''};
   if (/^(?:今天|明天|後天|今晚|請|幫我|早上|下午|晚上|[0-9])*.{0,12}提醒我/.test(value))
     return {kind:'reminder',label:'填入提醒草稿',value};
   if (/^(?:請|幫我)*(?:每天|平日|每週|每星期)/.test(value))
@@ -85,6 +103,7 @@ export function buildUiClientScript(labelsJson) {
   const LABELS = ${labelsJson};
   ${portableFile.toString()}
   ${searchOwnerRows.toString()}
+  ${continuationRows.toString()}
   ${noticeBadge.toString()}
   ${suggestedAction.toString()}
 
@@ -652,6 +671,7 @@ export function buildUiClientScript(labelsJson) {
         const ae = document.activeElement;
         const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
         if (!typing && !state.sheet && !document.querySelector('details[open]')) render();
+        else if (resumeIntent()) showLocalSuggestion();
       }
     } catch (err) {
       if (seq<lastApplied) return;
@@ -1017,7 +1037,7 @@ export function buildUiClientScript(labelsJson) {
       composerAlertHtml +
       '<div class="composer-foot">' +
         '<div class="flex-grow">' +
-          '<div class="txt-strong-sm">' + esc(verbMeta.impact) + '</div>' +
+          '<div class="txt-strong-sm" id="composer-impact">' + esc(verbMeta.impact) + '</div>' +
           '<div class="muted" id="composer-status-note">' + esc(state.composer.lastNote) + '</div>' +
         '</div>' +
         '<button type="button" class="btn-primary" id="composer-submit-btn" data-act="execute-composer"' + (sendBlocked ? ' disabled' : '') + '>' + esc(verbMeta.cta) + '</button>' +
@@ -2197,11 +2217,67 @@ export function buildUiClientScript(labelsJson) {
     showLocalSuggestion();
   }
 
+  function resumeIntent() {
+    const draft=getDraft();
+    if (state.composer.verb!=='dispatch' || draft.contextBanner || draft.outcomeUnknown) return null;
+    const action=suggestedAction(draft.text);
+    return action?.kind==='resume' ? action : null;
+  }
+
+  function resumeRows() {
+    const intent=resumeIntent();
+    if (!intent) return [];
+    return continuationRows(ownRootTasks(),intent.value,getDraft().project.trim(),worker=>{
+      const binding=activeBinding(worker);
+      return isReadyBinding(binding) ? binding.bindingId : null;
+    });
+  }
+
+  function resumePanel(rows,selected) {
+    const item=rows.find(r=>r.attempt.attemptId===selected);
+    const cancel='<button type="button" class="btn-ghost" data-act="resume-cancel">回到草稿</button>';
+    if (!item) return '<div class="decision-facts"><strong>' +
+      (rows.length ? '選擇要接續的工作' : '沒有符合日期與專案的未完成工作，請核對原助理連線或查看任務。') +
+      '</strong>' + rows.map(({task,attempt,time})=>'<button type="button" class="flat-row row-col" data-act="resume-pick" data-id="' +
+        esc(attempt.attemptId)+'"><strong>'+esc(task.title)+'</strong><span>'+esc(task.project||'未指定專案')+
+        ' · '+esc(workerLabel(attempt.worker))+' · '+fmtTime(time)+' · '+esc(taskStatusLabel(task))+'</span></button>').join('')+
+      cancel+'</div>';
+    const {task,attempt}=item;
+    const prev=allDeliveries().find(d=>d.task.taskId===task.taskId && d.attempt.progressShareable!==false && !d.attempt.uncertainExternalAction);
+    const decision=task.answeredQuestions?.at(-1);
+    return '<div class="decision-facts"><strong>接續「'+esc(task.title)+'」</strong><p>'+esc(workerLabel(attempt.worker))+
+      ' · '+esc(task.project||'未指定專案')+' · '+esc(taskStatusLabel(task))+' · '+fmtTime(item.time)+'</p>'+
+      '<p>原始目標 · '+esc(task.prompt?.slice(0,200)||task.title)+'</p>'+
+      (attempt.revisionFeedback?'<p>本輪修訂 · '+esc(attempt.revisionFeedback.slice(0,160))+'</p>':'')+
+      (attempt.summary?'<p>上次進度 · '+esc(attempt.summary.slice(0,160))+'</p>':'')+
+      (task.allowSharing===false?'<p>僅限原助理處理，禁止轉交</p>':'')+
+      (decision?'<p>最近決定 · '+esc(decision.answer.slice(0,160))+'</p>':'')+
+      (task.pendingQuestion?'<p>待確認 · '+esc(task.pendingQuestion.question||task.pendingQuestion.title)+'</p>':'')+
+      (task.sourcePin?'<p>指定來源 · '+esc(task.sourcePin.source)+' · '+esc(task.sourcePin.version)+' · 僅限原連線</p>':'')+
+      (prev?'<p>前次成果 · 第 '+prev.versionNum+' 版 · '+esc(prev.attempt.summary.slice(0,120))+'</p>'+
+        '<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="'+esc(prev.attempt.attemptId)+'">查看前次成果</button>':'')+
+      '<div class="action-cluster"><button type="button" class="btn-primary" data-act="resume-enter" data-id="'+esc(attempt.attemptId)+
+      '">回原任務接續</button>'+(rows.length>1?'<button type="button" class="btn-secondary" data-act="resume-other">換一件</button>':'')+
+      cancel+'</div></div>';
+  }
+
   function showLocalSuggestion() {
     const box = document.getElementById('local-suggestion');
     if (!box) return;
     const suggestion = state.composer.verb==='dispatch' && !getDraft().sourcePin && suggestedAction(getDraft().text);
-    box.innerHTML = suggestion ? '<button class="btn-ghost" data-act="use-suggestion">' +
+    if (state.composer.verb==='dispatch') {
+      const intent=resumeIntent();
+      const btn=document.getElementById('composer-submit-btn');
+      btn.textContent=intent?'查看原工作':'送出交辦';
+      document.getElementById('composer-impact').textContent=intent?'只查本機，保留草稿，不建單':'送出後可在任務追蹤';
+      if (intent) {
+        const rows=resumeRows();
+        const choice=getDraft().resumeChoice;
+        box.innerHTML=choice==='closed'?'':resumePanel(rows,choice ?? (rows.length===1?rows[0].attempt.attemptId:null));
+        return;
+      }
+    }
+    box.innerHTML = suggestion && suggestion.kind!=='resume' ? '<button class="btn-ghost" data-act="use-suggestion">' +
       esc(suggestion.label) + ' · 不送出</button>' : '';
   }
 
@@ -2255,6 +2331,12 @@ export function buildUiClientScript(labelsJson) {
       }
       state.composer.lastNote = '問題已複製，請貼回原對話送出。尚未傳送給 Muse。';
       render();
+      return;
+    }
+    if (resumeIntent()) {
+      if (draft.resumeChoice==='closed') draft.resumeChoice=null;
+      showLocalSuggestion();
+      document.querySelector('#local-suggestion button')?.focus();
       return;
     }
     if (draft.needsConfirmation || state.composer.submitting || document.getElementById('composer-submit-btn')?.disabled) return;
@@ -2380,6 +2462,29 @@ export function buildUiClientScript(labelsJson) {
     if (!el) return;
     const act = el.getAttribute('data-act');
 
+    if (act==='resume-cancel') {
+      getDraft().resumeChoice='closed';
+      document.getElementById('local-suggestion').replaceChildren();
+      document.getElementById('main-composer-input').focus();
+      return;
+    }
+    if (['resume-pick','resume-other','resume-enter'].includes(act)) {
+      const rows=resumeRows();
+      const row=rows.find(r=>r.attempt.attemptId===el.dataset.id);
+      if (act==='resume-enter' && row) {
+        state.taskFilter='all';
+        state.selectedTaskId=row.task.taskId;
+        state.tab='tasks';
+        state.mobileDetail='task';
+        render();
+      } else {
+        const box=document.getElementById('local-suggestion');
+        getDraft().resumeChoice=row?.attempt.attemptId || '';
+        box.innerHTML=resumePanel(rows,getDraft().resumeChoice);
+        box.querySelector('button')?.focus();
+      }
+      return;
+    }
     if (act==='source-draft') {
       const pin=el.closest('.source-panel').selection;
       if (!pin || activeBinding(pin.workerId)?.bindingId!==pin.bindingId)
@@ -3449,6 +3554,7 @@ export function buildUiClientScript(labelsJson) {
     } else if (t.id === 'main-composer-input') {
       const target=resolveComposerTarget();
       getDraft().text = t.value;
+      getDraft().resumeChoice=null;
       if (state.composer.verb==='dispatch' && target.mode==='direct' && !isLiveBinding(target.binding))
         getDraft().needsConfirmation=true;
       showLocalSuggestion();
@@ -3460,6 +3566,8 @@ export function buildUiClientScript(labelsJson) {
       if (t.id==='composer-decisions') draft.includeDecisions = t.checked;
       else if (t.id==='composer-project') {
         draft.project=t.value;
+        draft.resumeChoice=null;
+        showLocalSuggestion();
         state.syncedDrafts=null;
         document.getElementById('draft-list')?.replaceChildren();
       }
