@@ -37,9 +37,9 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -720,7 +720,7 @@ async def run_windows_ble_pairing(
             return MAX_PACKET_BYTES + 3
         try:
             return max(23, int(clients[0].session.max_pdu_size))
-        except Exception:
+        except (AttributeError, OSError, TypeError, ValueError):
             return MAX_PACKET_BYTES + 3
 
     async def notify_packets_async(packets: list[bytes]) -> None:
@@ -750,7 +750,7 @@ async def run_windows_ble_pairing(
             import subprocess
             proc = subprocess.run(
                 ["node", str(sync_script), "--data-dir", str(credentials_file.parent), "--worker", worker_id],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=30, check=False,
             )
             if proc.stdout.strip():
                 print(f"[SYNC] {proc.stdout.strip()}", flush=True)
@@ -783,7 +783,7 @@ async def run_windows_ble_pairing(
                 finally:
                     deferral.complete()
             asyncio.run_coroutine_threadsafe(handle(), loop)
-        except Exception:
+        except (OSError, RuntimeError, TypeError, ValueError):
             deferral.complete()
 
     rx_char.add_write_requested(on_write_requested)
