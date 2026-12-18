@@ -272,8 +272,12 @@ export class RoutineStore {
     if ((schedule.prepareMinutes || schedule.freshMinutes) && prompt.length>3800)
       throw new PolicyError('invalid-schedule','設定時效的排程請將指示限制在 3800 字內。');
     const ts = nowIso(nowMs);
+    const sourceVersion = typeof input.sourceVersion === 'string' && /^[a-f0-9]{64}$/.test(input.sourceVersion.trim())
+      ? input.sourceVersion.trim()
+      : null;
     const routine = {
       ...(transferId ? {transferId} : {}),
+      ...(sourceVersion ? { sourceVersion } : {}),
       routineId: `rt-${nowMs.toString(36)}-${randomUUID().slice(0, 8)}`,
       ownerMemberId,
       name: name.slice(0, 120),
@@ -456,6 +460,7 @@ export class RoutineStore {
       projectPath: (r.ownerMemberId || OWNER_MEMBER_ID) === OWNER_MEMBER_ID ? r.projectPath : null,
       ownerMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
       actorMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
+      ...(r.sourceVersion ? { sourceVersion: r.sourceVersion } : {}),
       routineId: r.routineId,
       idempotencyKey,
       live: true,

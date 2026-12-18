@@ -925,6 +925,7 @@ button.flat-row:hover { background: var(--wash); }
 .pct-72 { width: 72%; }
 .pct-92 { width: 92%; }
 .pct-100 { width: 100%; }
+.att-preview-img { max-width: 100%; max-height: 240px; border-radius: 8px; display: block; margin: 8px 0; }
 
 .decision-facts, .artifact-workspace { min-width:0; overflow-wrap:anywhere; }
 .desktop-layout, .open-version { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }

@@ -22,6 +22,9 @@ import { createNativeMuseProtocol } from './native/protocol.mjs';
 const gadgetIdentityMod = existsSync(new URL('./native/gadget-identity.mjs', import.meta.url))
   ? await import('./native/gadget-identity.mjs')
   : null;
+const sourceReadersMod = existsSync(new URL('./native/source-readers.mjs', import.meta.url))
+  ? await import('./native/source-readers.mjs')
+  : null;
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { changeRoom, protectAdoption, roomsForOwner } from './collaboration.mjs';
 import { OwnerLibrary, requireVersion } from './library.mjs';
@@ -89,6 +92,8 @@ export function createOrchestratorHandler({
   memberAllowedOrigins = null,
   // Optional trusted, read-only providers. No credentials or provider URLs from the browser.
   sourceReaders = {},
+  enableDefaultSourceReaders = false,
+  omnikeepDbPath = null,
   gadgetSyncOptions = null,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
@@ -107,12 +112,31 @@ export function createOrchestratorHandler({
   ledger.bindingForWorker = worker => nativeStore.getActiveBindingForWorker(worker);
   const routines = new RoutineStore(dataDir);
   const library = new OwnerLibrary(dataDir,ledger.bindingForWorker);
+  const effectiveSourceReaders = { ...sourceReaders };
+  const resolvedOmniKeepDb = typeof omnikeepDbPath === 'string' && omnikeepDbPath.trim() ? omnikeepDbPath.trim() : null;
+  let managedOmniKeepReader = false;
+  if (enableDefaultSourceReaders && sourceReadersMod) {
+    if (!effectiveSourceReaders.muse && gadgetIdentityMod) {
+      effectiveSourceReaders.muse = sourceReadersMod.createMuseGadgetSourceReader({
+        credentialStore: gadgetIdentity.credentialStore,
+        nativeStore,
+        ...(gadgetSyncOptions || {}),
+      });
+    }
+    if (!effectiveSourceReaders.omnikeep && resolvedOmniKeepDb) {
+      managedOmniKeepReader = true;
+      effectiveSourceReaders.omnikeep = sourceReadersMod.createOmniKeepReadOnlyReader({
+        dbPath: resolvedOmniKeepDb,
+        isAuthorized: () => library.getSourceAccess().omnikeep === true,
+      });
+    }
+  }
   const context = (state=ledger.load(),now=Date.now()) => ({
     state,store:nativeStore,library:library.load(),now,routines,
   });
   const readerFor = source => {
     if (!['muse','omnikeep'].includes(source)) return null;
-    const reader=sourceReaders[source];
+    const reader=effectiveSourceReaders[source];
     return ['list','read','authorized'].every(k=>typeof reader?.[k]==='function') ? reader : null;
   };
 
@@ -347,7 +371,14 @@ export function createOrchestratorHandler({
         summary.rooms = roomsForOwner(state,nativeStore);
         summary.ownerProfiles = nativeStore.ownerProfiles();
         summary.gadgetIdentity = gadgetIdentity.summary();
-        summary.sourceReaders=['muse','omnikeep'].filter(readerFor);
+        const omnikeepAvailable = Boolean(managedOmniKeepReader && resolvedOmniKeepDb && existsSync(resolvedOmniKeepDb));
+        const omnikeepEnabled = omnikeepAvailable && library.getSourceAccess().omnikeep === true;
+        summary.sourceAccess = { omnikeepAvailable, omnikeepEnabled };
+        summary.sourceReaders = ['muse', 'omnikeep'].filter(src => {
+          if (!readerFor(src)) return false;
+          if (src === 'omnikeep' && managedOmniKeepReader) return omnikeepEnabled;
+          return true;
+        });
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
@@ -628,6 +659,9 @@ export function createOrchestratorHandler({
 
       if (req.method === 'POST' && sub === '/routines') {
         const body = await readJsonBody(req);
+        if (body.sourceVersion) {
+          requireVersion(ledger.load().tasks, body.sourceVersion);
+        }
         const pin = body.requestedTarget && body.requestedTarget !== 'auto'
           ? ledger.recipient(body.requestedTarget, body).bindingId : undefined;
         const created = routines.create({ ...body, expectedBindingId: pin, ownerMemberId: OWNER_MEMBER_ID });
@@ -687,6 +721,20 @@ export function createOrchestratorHandler({
 
       if (req.method==='POST' && sub==='/sources') {
         sendJson(res,200,await sourceView(await readJsonBody(req)));
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/source-access') {
+        const body = await readJsonBody(req);
+        if (body.source !== 'omnikeep' || typeof body.enabled !== 'boolean') {
+          throw new PolicyError('invalid-source-access', '請指定有效的來源與授權狀態');
+        }
+        if (body.enabled && (!resolvedOmniKeepDb || !existsSync(resolvedOmniKeepDb))) {
+          throw new PolicyError('source-unavailable', '本機尚未設定可唯讀存取的 OmniKeep 資料庫');
+        }
+        const access = library.setSourceAccess('omnikeep', body.enabled);
+        ledger.appendEvent('source-access-updated', { source: 'omnikeep', enabled: access.omnikeep });
+        sendJson(res, 200, { ok: true, sourceAccess: { omnikeepAvailable: Boolean(managedOmniKeepReader && resolvedOmniKeepDb && existsSync(resolvedOmniKeepDb)), omnikeepEnabled: access.omnikeep } });
         return true;
       }
 

@@ -160,7 +160,7 @@ function extractVmIdFromUrl(urlStr) {
   }
 }
 
-function buildNoiseUrl(vmEntry, noiseHost, allowLoopback) {
+export function buildNoiseUrl(vmEntry, noiseHost, allowLoopback) {
   const vmId = vmEntry.vmId || vmEntry.vm_id;
   if (noiseHost && vmId) {
     const host = String(noiseHost).trim().toLowerCase();

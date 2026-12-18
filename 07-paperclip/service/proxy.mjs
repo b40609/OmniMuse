@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { entry } from '../runtime/entry.mjs';
 import { createOrchestratorHandler } from '../../08-orchestrator/http.mjs';
-import { appendFileSync, lstatSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream';
 import { constants, createBrotliCompress, createGzip } from 'node:zlib';
@@ -167,9 +168,15 @@ export async function startProxies({
   const authority = checkOrigin(privateOrigin);
   if (!isAbsolute(home)) throw new Error('Absolute OMNIMUSE_HOME required');
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  const defaultOmniKeepDb = process.env.OMNIMUSE_OMNIKEEP_DB
+    || (existsSync(join(homedir(), 'Desktop', 'OmniKeep', 'omnikeep.db'))
+      ? join(homedir(), 'Desktop', 'OmniKeep', 'omnikeep.db')
+      : null);
   const orchestratorHandler = orchestrator || createOrchestratorHandler({
     dataDir: process.env.OMNIMUSE_ORCHESTRATOR_DIR || join(home, 'orchestrator'),
     doorbellEnvFile: process.env.OMNIMUSE_DOORBELL_ENV || join(home, 'doorbell.env'),
+    enableDefaultSourceReaders: true,
+    omnikeepDbPath: defaultOmniKeepDb,
   });
   const log = join(home, 'traffic.jsonl');
   const existing = lstatSync(log, { throwIfNoEntry: false });

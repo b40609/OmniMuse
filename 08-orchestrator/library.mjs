@@ -67,12 +67,14 @@ function findAffectedDerivedLines(changedLines, derivedText) {
 }
 
 // Recompute from immutable version references. A missing edge must not reveal a title or count.
-function sourceLinks(tasks, versions, bindingFor, add) {
+function sourceLinks(tasks, routines, versions, bindingFor, add) {
   const links=Object.create(null);
   const impact=Object.create(null);
+  const routineUpdates=Object.create(null);
   const outputs=new Map(), eligible=new Map(), bindings=new Map();
   const owned=tasks.filter(t=>own(t) && !t.team && !t.grantId && !t.attempts.some(a=>a.grantId));
-  if (!owned.some(t=>t.sourceVersion)) return { links, impact };
+  const ownedRoutines=(Array.isArray(routines) ? routines : []).filter(r => r && (r.ownerMemberId || OWNER_MEMBER_ID) === OWNER_MEMBER_ID && r.sourceVersion);
+  if (!owned.some(t=>t.sourceVersion) && !ownedRoutines.length) return { links, impact, routineUpdates };
   for (const task of owned) {
     const current=task.attempts.find(a=>a.attemptId===task.currentAttemptId);
     if (!current?.bindingId ||
@@ -136,7 +138,29 @@ function sourceLinks(tasks, versions, bindingFor, add) {
     add(2,{taskId:id,sourceUpdate:true},change.digest,'來源已有新版，請核對「'+task.title+'」',
       change.time,current.bindingId);
   }
-  return { links, impact };
+  for (const r of ownedRoutines) {
+    const parent = outputs.get(r.sourceVersion);
+    if (!parent) continue;
+    const { a, latest } = parent;
+    const parentEntry = entry(parent.task.taskId);
+    parentEntry.routines ??= [];
+    parentEntry.routines.push({ routineId: r.routineId, name: r.name, attemptId: a.attemptId, number: versions[a.attemptId].number });
+    if (a !== latest) {
+      const changed = diffLines(a.summary, latest.summary);
+      routineUpdates[r.routineId] = {
+        taskId: parent.task.taskId,
+        attemptId: a.attemptId,
+        number: versions[a.attemptId].number,
+        latestAttemptId: latest.attemptId,
+        latestNumber: versions[latest.attemptId].number,
+        sourceLines: changed.map(c => c.line),
+      };
+      add(2, { routineId: r.routineId, taskId: parent.task.taskId, sourceUpdate: true },
+        key('routine-source', r.routineId, versions[latest.attemptId]?.id),
+        '來源已有新版，請核對排程「' + r.name + '」', latest.updatedAt, latest.bindingId);
+    }
+  }
+  return { links, impact, routineUpdates };
 }
 
 export class OwnerLibrary {
@@ -147,7 +171,26 @@ export class OwnerLibrary {
 
   load() {
     return existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8'))
-      : { marks: {}, adopted: {}, dismissed: {}, last: null };
+      : { marks: {}, adopted: {}, dismissed: {}, sourceAccess: {}, last: null };
+  }
+
+  getSourceAccess() {
+    const raw = this.load().sourceAccess;
+    return {
+      omnikeep: raw?.omnikeep === true,
+    };
+  }
+
+  setSourceAccess(source, enabled) {
+    if (source !== 'omnikeep' || typeof enabled !== 'boolean') {
+      conflict('僅支援設定 OmniKeep 唯讀來源授權。');
+    }
+    const data = this.load();
+    data.sourceAccess = { ...(data.sourceAccess || {}), [source]: enabled };
+    const temp = this.path + '.' + process.pid + '.tmp';
+    writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
+    renameSync(temp, this.path);
+    return this.getSourceAccess();
   }
 
   // Build links and alerts from current, authorized records, never a cached copy of the text.
@@ -211,8 +254,8 @@ export class OwnerLibrary {
     }
     const last = data.last && versions[data.last.attemptId]?.id === data.last.id
       ? data.last : data.last ? { unavailable: true } : null;
-    const { links, impact } = sourceLinks(tasks,versions,this.bindingFor,add);
-    return { versions, links, impact, last, stale, deferred, wake,
+    const { links, impact, routineUpdates } = sourceLinks(tasks,routines,versions,this.bindingFor,add);
+    return { versions, links, impact, routineUpdates, last, stale, deferred, wake,
       reminders: reminders.filter(r=>!r.completed).sort((a,b)=>a.due-b.due), notices: notices.sort((a,b) => a.level - b.level || Date.parse(b.time) - Date.parse(a.time)) };
   }
 

@@ -142,10 +142,16 @@ export function buildUiClientScript(labelsJson) {
 
   function sourcePanel(id) {
     const b=activeBinding(id), readers=state.summary?.sourceReaders || [];
-    if (!b?.identityKey || !isReadyBinding(b) || b.profileDisabled || !readers.length ||
+    const okAccess = state.summary?.sourceAccess;
+    if (!b?.identityKey || !isReadyBinding(b) || b.profileDisabled || (!readers.length && !okAccess?.omnikeepAvailable) ||
         state.summary.desk?.mode==='fresh') return '';
     const list=(source,kind,days,label)=>'<button type="button" class="btn-ghost" data-act="source-list" data-provider="' +
       source + '" data-kind="' + kind + '" data-days="' + days + '">' + label + '</button>';
+    const okToggle = okAccess?.omnikeepAvailable
+      ? '<button type="button" class="btn-ghost" data-act="toggle-source-access" data-source="omnikeep" data-next="' +
+        (okAccess.omnikeepEnabled ? '0' : '1') + '">' +
+        (okAccess.omnikeepEnabled ? '撤銷 OmniKeep 唯讀授權' : '授權 OmniKeep 唯讀收藏') + '</button>'
+      : '';
     return '<details class="inline-details source-panel" data-worker="' + esc(id) + '" data-bid="' + esc(b.bindingId) +
       '"><summary>按需查看 · ' + esc(workerLabel(id)) + '</summary>' +
       '<p class="muted">預設不匯入。只列出有權查看的項目，選取後才讀取文字。關閉即清除預覽，不建單或改變收藏進度。</p>' +
@@ -155,6 +161,7 @@ export function buildUiClientScript(labelsJson) {
         list('muse','history',30,'近 30 天對話') + list('muse','history',0,'選擇對話') +
         list('muse','artifact',0,'原生作品') : '') +
         (readers.includes('omnikeep') ? list('omnikeep','bookmark',0,'OmniKeep 收藏') : '') +
+        okToggle +
         '<button class="btn-ghost" data-act="source-clear">不匯入並關閉</button></div>' +
         '<div class="source-results" aria-live="polite"></div></details>';
   }
@@ -1416,6 +1423,14 @@ export function buildUiClientScript(labelsJson) {
           (links[child.taskId]?.needsReview?' · 來源更新待核對':'')+'</span></button>';
       }
     }
+    if (node.routines?.length) {
+      const rtUpdates = state.library?.routineUpdates || {};
+      html+='<strong>衍生排程</strong>';
+      for (const rt of node.routines) {
+        html+='<div class="flat-row row-col"><strong>'+esc(rt.name)+'</strong><span>引用第 '+rt.number+' 版'+
+          (rtUpdates[rt.routineId]?' · 來源更新待核對（最新第 '+rtUpdates[rt.routineId].latestNumber+' 版）':'')+'</span></div>';
+      }
+    }
     return html?'<section class="decision-facts source-links" aria-label="來源與衍生工作">'+html+'</section>':'';
   }
 
@@ -1514,9 +1529,10 @@ export function buildUiClientScript(labelsJson) {
       '</div>' +
       '<div id="schedule-section" class="section-bar"><h2>例行排程</h2><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="new-routine">＋ 新增排程</button></div>' +
       '<div class="flat-list">' +
-        (state.routines.length ? state.routines.map(r =>
-          '<div class="flat-row row-wrap">' +
-            '<div class="row-main"><strong>' + esc(r.name) + '</strong><small>' + esc(r.scheduleLabel || '') + ' · ' + esc(workerLabel(r.requestedTarget)) + ' · 下次開始 ' + (r.next ? fmtTime(r.next) : '—') + '</small>' +
+        (state.routines.length ? state.routines.map(r => {
+          const rtUpd = state.library?.routineUpdates?.[r.routineId];
+          return '<div class="flat-row row-wrap">' +
+            '<div class="row-main"><strong>' + esc(r.name) + (rtUpd ? ' <span class="status-tag warm">來源有新版 v' + rtUpd.number + '→v' + rtUpd.latestNumber + '</span>' : '') + '</strong><small>' + esc(r.scheduleLabel || '') + ' · ' + esc(workerLabel(r.requestedTarget)) + ' · 下次開始 ' + (r.next ? fmtTime(r.next) : '—') + '</small>' +
             '<small>本機 · ' + esc(r.schedule?.timeZone || '固定時差') + ' · 逾 ' + (r.schedule.graceMinutes ?? 120) + ' 分鐘略過' +
             (r.schedule.freshMinutes ? ' · 資料時效 ' + r.schedule.freshMinutes + ' 分鐘' : '') +
             ' · 已執行 ' + r.runCount + ' 次 · 略過或失敗 ' + r.skipCount + ' 次</small>' +
@@ -1532,8 +1548,8 @@ export function buildUiClientScript(labelsJson) {
               '<button type="button" class="btn-ghost" data-act="routine-run" data-id="' + esc(r.routineId) + '">手動執行</button>' +
               '<button type="button" class="btn-danger" data-act="routine-del" data-id="' + esc(r.routineId) + '">刪除</button>' +
             '</div>' +
-          '</div>'
-        ).join('') : '<div class="flat-row"><div class="row-main"><small>尚未設定本機排程。</small></div></div>') +
+          '</div>';
+        }).join('') : '<div class="flat-row"><div class="row-main"><small>尚未設定本機排程。</small></div></div>') +
       '</div>' +
     '</div>';
 
@@ -1748,6 +1764,20 @@ export function buildUiClientScript(labelsJson) {
               (sel.meta?.id ? '<button type="button" class="btn-ghost" data-act="mark-read-pos" data-ver="' + esc(sel.meta.id) + '" data-pos="' + idx + '">記住位置</button>' : '') +
             '</section>'
           ).join('') +
+          (sel.attempt.attachments?.length
+            ? '<section class="decision-facts mt-sm" aria-label="隨附檔案"><strong>隨附檔案（' + sel.attempt.attachments.length + ' 件，已去重）</strong>' +
+              sel.attempt.attachments.map(att =>
+                '<div class="diff-item">' +
+                  '<strong>' + esc(att.name) + '</strong>' +
+                  '<p class="muted">' + esc(att.mime) + ' · ' + esc(String(att.size || 0)) + ' bytes' + (att.sha256 ? ' · SHA-256 ' + esc(att.sha256.slice(0, 12)) : '') + '</p>' +
+                  (att.dataUrl ? '<img class="att-preview-img" src="' + esc(att.dataUrl) + '" alt="' + esc(att.name) + '">' : '') +
+                  (att.previewText ? '<div class="reading">' + esc(att.previewText) + '</div>' : '') +
+                  ((att.previewText || att.dataUrl)
+                    ? '<div class="action-cluster mt-sm"><button type="button" class="btn-ghost" data-act="download-attachment" data-attempt="' + esc(sel.attempt.attemptId) + '" data-att="' + esc(att.id) + '">下載原始檔案</button></div>'
+                    : '<p class="muted">僅提供安全索引，無可下載預覽內容。</p>') +
+                '</div>'
+              ).join('') + '</section>'
+            : '') +
         '</div>' +
         '<div class="action-cluster mb-md">' +
           (sel.meta?.completed ? '<button class="btn-secondary" data-act="complete-artifact" data-undo="1" data-ver="' + esc(sel.meta.id) + '">復原標記完成</button>' : '') +
@@ -3119,6 +3149,29 @@ export function buildUiClientScript(labelsJson) {
       link.href = URL.createObjectURL(new Blob([d.attempt.summary],{type:'text/plain;charset=utf-8'}));
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    } else if (act === 'download-attachment') {
+      const d = allDeliveries().find(d => d.attempt.attemptId === el.dataset.attempt);
+      const att = d?.attempt?.attachments?.find(a => a.id === el.dataset.att);
+      if (!att) return pushAlert('找不到這份附件','請重新整理後核對。','warn');
+      const link = document.createElement('a');
+      link.download = att.name || 'attachment.bin';
+      if (att.dataUrl) {
+        link.href = att.dataUrl;
+        link.click();
+      } else if (att.previewText) {
+        link.href = URL.createObjectURL(new Blob([att.previewText], { type: 'text/plain;charset=utf-8' }));
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      }
+    } else if (act === 'toggle-source-access') {
+      const enable = el.dataset.next === '1';
+      try {
+        await api('/source-access', { method: 'POST', body: { source: el.dataset.source, enabled: enable } });
+        showToast(enable ? '已授權唯讀查詢 OmniKeep 收藏（不改變收藏進度）' : '已立即撤銷 OmniKeep 唯讀授權');
+        await refreshAll();
+      } catch (e) {
+        pushAlert('無法變更來源授權', e.message, 'warn');
+      }
     } else if (act==='close-version') {
       state.openedResults=state.openedResults.filter(id=>id!==el.dataset.version);
       const items=allDeliveries();

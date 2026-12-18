@@ -677,6 +677,42 @@ export class OrchestratorLedger {
     if (patch.review) attempt.review = patch.review;
     if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, 4000) : null;
+    if (Array.isArray(patch.attachments)) {
+      const seenSha = new Set();
+      const clean = [];
+      for (const raw of patch.attachments) {
+        if (!raw || typeof raw !== 'object') continue;
+        const name = String(raw.name || '').replace(/[\x00-\x1f\\/]+/g, '_').trim().slice(0, 120);
+        const mime = String(raw.mime || 'application/octet-stream').trim().toLowerCase().slice(0, 80);
+        if (!name || /(?:html|svg|javascript|ecmascript|script)/i.test(mime)) continue;
+        const size = Number.isInteger(raw.size) && raw.size >= 0 ? raw.size : 0;
+        const sha256 = typeof raw.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256.trim())
+          ? raw.sha256.trim().toLowerCase()
+          : null;
+        if (sha256) {
+          if (seenSha.has(sha256)) continue;
+          seenSha.add(sha256);
+        }
+        const previewText = typeof raw.previewText === 'string' && raw.previewText.trim()
+          ? raw.previewText.slice(0, 4000)
+          : null;
+        const dataUrl = typeof raw.dataUrl === 'string' && raw.dataUrl.length <= 190_000 &&
+          /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(raw.dataUrl)
+          ? raw.dataUrl
+          : null;
+        clean.push({
+          id: typeof raw.id === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(raw.id) ? raw.id : `att-${clean.length + 1}`,
+          name,
+          mime,
+          size,
+          sha256,
+          previewText,
+          dataUrl,
+        });
+        if (clean.length >= 8) break;
+      }
+      attempt.attachments = clean;
+    }
     if (patch.error !== undefined) attempt.error = patch.error ? String(patch.error).slice(0, 1000) : null;
     if (attempt.status === 'done' && task.requiresFile && !attempt.verifiedArtifactId) {
       attempt.status = 'failed';
