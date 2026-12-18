@@ -91,6 +91,13 @@ def walk(browser, device, origin):
                     and m["minTouchHeight"] >= 44
                 ), (name, width, theme, m)
                 style = page.evaluate("""() => {
+                    scrollTo(0,0);
+                    for (const button of document.querySelectorAll('.topbar button, .app-nav button')) {
+                        const r = button.getBoundingClientRect();
+                        if (!r.width || !r.height) continue;
+                        const hit = document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                        if (!button.contains(hit)) throw new Error("covered control: "+button.dataset.act);
+                    }
                     const root = getComputedStyle(document.documentElement);
                     const body = getComputedStyle(document.body);
                     const el = document.querySelector('.composer-box, .artifact-workspace, .onboarding-stage');
@@ -176,6 +183,10 @@ def walk(browser, device, origin):
     assert "執行中" in page.inner_text("main")
     check("working")
     fixture("ask")
+    page.click('.nav-item[data-tab="tasks"]')
+    page.locator('[data-act="select-task"]').first.click()
+    page.locator('[data-act="focus-question"]').first.click()
+    page.wait_for_selector(".reply-input")
     page.click('[data-act="pick-q-opt"]:has-text("按年")')
     assert page.input_value(".reply-input") == "按年"
     page.click('[data-act="defer-q"]:has-text("延後 1 小時")')
@@ -206,6 +217,15 @@ def walk(browser, device, origin):
         for x in ("USD 600", "JPY 72000", "未列稅額", "原對話未連接")
     )
     check("result")
+    page.locator(".paragraph .reading").first.click()
+    assert not page.locator(".seg-chk:checked").count()
+    page.locator(".seg-chk").first.check()
+    page.click('[data-act="reading-focus"]')
+    assert "USD 600" in page.inner_text(".focus-reader")
+    assert not page.locator(".seg-chk").count()
+    page.click('[data-act="reading-focus"]')
+    assert page.locator(".seg-chk").first.is_checked()
+    page.locator(".seg-chk").first.uncheck()
     page.get_by_text("複製全文", exact=True).click()
     assert page.evaluate("window.testClip") == chr(10).join(
         page.locator(".paragraph .reading").all_inner_texts()

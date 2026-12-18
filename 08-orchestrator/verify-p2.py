@@ -108,6 +108,10 @@ def walk(browser, device, origin):
     phone.reload(wait_until="networkidle")
     phone.locator(".flat-row").filter(has_text="未讀").first.wait_for()
     phone.click('header [data-sheet="notif"]')
+    phone.click('[data-act="notice-filter"][data-key="action"]')
+    assert not phone.locator('[data-act="open-notice-ver"]').count()
+    assert data()["library"]["notices"]
+    phone.click('[data-act="notice-filter"][data-key="results"]')
     action(phone, "open-notice-ver")
     action(phone, "pin-artifact")
     phone.wait_for_selector('[data-act="pin-artifact"][data-next="0"]')
