@@ -162,6 +162,12 @@ export class NativeProtocolStore {
     });
   }
 
+  _effectiveOwnerMemberId(b) {
+    if (!b) return null;
+    if (Object.hasOwn(b, 'ownerMemberId')) return b.ownerMemberId;
+    return ['omi', 'muse-trial'].includes(b.workerId) ? 'owner' : null;
+  }
+
   // Called only by a trusted identity verifier. Pairing requests, labels and
   // self-reported client fields never establish continuity.
   confirmIdentity(bindingId, issuer, subject, profile) {
@@ -169,12 +175,19 @@ export class NativeProtocolStore {
     return this.mutate(state => {
       const b = state.bindings[bindingId];
       if (b?.status !== 'ready') throw new Error('inactive-binding');
-      const key = sha256Hex(JSON.stringify([b.ownerMemberId, issuer, subject]));
-      if (b.identityKey && b.identityKey !== key) throw new Error('identity-changed');
+      const ownerMemberId = this._effectiveOwnerMemberId(b);
+      const key = sha256Hex(JSON.stringify([ownerMemberId, issuer, subject]));
+      const legacyKey = !Object.hasOwn(b, 'ownerMemberId')
+        ? sha256Hex(JSON.stringify([undefined, issuer, subject]))
+        : null;
+      if (b.identityKey && b.identityKey !== key && b.identityKey !== legacyKey) throw new Error('identity-changed');
+      if (!Object.hasOwn(b, 'ownerMemberId') && ownerMemberId === 'owner') {
+        b.ownerMemberId = 'owner';
+      }
       b.identityKey = key;
       // Only an authenticated adapter can supply these optional display fields.
       // A new binding never inherits profile data from a previous occupant.
-      if (profile !== undefined && b.ownerMemberId === 'owner' && !b.profileDisabled) {
+      if (profile !== undefined && ownerMemberId === 'owner' && !b.profileDisabled) {
         const display = { syncedAt: new Date().toISOString() };
         for (const field of ['name', 'description', 'appearance', 'language', 'tone', 'personality', 'introduction']) {
           const value = profile?.[field];
@@ -196,7 +209,7 @@ export class NativeProtocolStore {
   ownerProfiles() {
     const {bindings, ownerAliases = {}} = this.load();
     return Object.fromEntries(Object.values(bindings)
-      .filter(b => b.ownerMemberId === 'owner' && b.status === 'ready' && b.identityKey &&
+      .filter(b => this._effectiveOwnerMemberId(b) === 'owner' && b.status === 'ready' && b.identityKey &&
         (b.ownerProfile || ownerAliases[b.identityKey]))
       .map(b => [b.bindingId, { ...b.ownerProfile, ...(ownerAliases[b.identityKey] ?
         { alias:ownerAliases[b.identityKey] } : {}) } ]));
@@ -205,7 +218,7 @@ export class NativeProtocolStore {
   setProfileSync(bindingId, enabled, previous) {
     return this.mutate(state=>{
       const b=state.bindings[bindingId];
-      if (b?.ownerMemberId!=='owner' || b.status!=='ready' || !b.identityKey ||
+      if (this._effectiveOwnerMemberId(b)!=='owner' || b.status!=='ready' || !b.identityKey ||
           typeof enabled!=='boolean' || enabled!==!!b.profileDisabled ||
           previous!==(b.ownerProfile?.syncedAt ?? null)) return false;
       b.profileDisabled=!enabled;
@@ -217,7 +230,7 @@ export class NativeProtocolStore {
   setOwnerAlias(bindingId, alias, previous) {
     return this.mutate(state => {
       const b = state.bindings[bindingId];
-      if (b?.ownerMemberId !== 'owner' || b.status !== 'ready' || !b.identityKey ||
+      if (this._effectiveOwnerMemberId(b) !== 'owner' || b.status !== 'ready' || !b.identityKey ||
           typeof alias !== 'string' || alias.length > 80 || /[\x00-\x1f]/u.test(alias) ||
           (state.ownerAliases?.[b.identityKey] || '') !== previous) return false;
       state.ownerAliases ??= {};

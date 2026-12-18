@@ -25,8 +25,9 @@ export const DEFAULT_MUSE_API_BASE = 'https://api.muse.ai';
 export const GADGET_ISSUER = 'meta-muse-gadget';
 export const MAX_AVATAR_BYTES = 190_000; // Base64 stays strictly under store.mjs 256,000-char cap.
 const FETCH_TIMEOUT_MS = 15_000;
-const ALLOWED_API_HOST_RE = /^(?:[a-z0-9-]+\.)*muse\.ai$/i;
-const ALLOWED_IMAGE_HOST_RE = /^(?:(?:[a-z0-9-]+\.)*muse\.ai|(?:[a-z0-9-]+\.)*fbcdn\.net|(?:[a-z0-9-]+\.)*fbsbx\.com)$/i;
+const ALLOWED_API_HOST_RE = /^(?:(?:[a-z0-9-]+\.)*muse\.ai|hatch-api\.meta\.ai)$/i;
+const ALLOWED_NOISE_HOST_RE = /^(?:(?:[a-z0-9-]+\.)*muse\.ai|(?:[a-z0-9-]+\.)*metaaivm\.com)$/i;
+const ALLOWED_IMAGE_HOST_RE = /^(?:(?:[a-z0-9-]+\.)*muse\.ai|(?:[a-z0-9-]+\.)*metaaivm\.com|(?:[a-z0-9-]+\.)*meta\.ai|(?:[a-z0-9-]+\.)*fbcdn\.net|(?:[a-z0-9-]+\.)*fbsbx\.com)$/i;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function atomicWriteJson(filePath, value) {
@@ -160,22 +161,23 @@ function extractVmIdFromUrl(urlStr) {
 }
 
 function buildNoiseUrl(vmEntry, noiseHost, allowLoopback) {
+  const vmId = vmEntry.vmId || vmEntry.vm_id;
+  if (noiseHost && vmId) {
+    const host = String(noiseHost).trim().toLowerCase();
+    if (!isAllowedHost(host, ALLOWED_NOISE_HOST_RE, allowLoopback)) throw new Error('disallowed-vm-host');
+    const scheme = (allowLoopback && LOOPBACK_HOSTS.has(host)) ? 'ws' : 'wss';
+    return `${scheme}://${host}/v1/noise?vm_id=${encodeURIComponent(vmId)}`;
+  }
   const raw = vmEntry.vmWsUrl || vmEntry.vm_ws_url || vmEntry.vm_url || '';
   if (raw) {
     const u = new URL(raw);
     const secure = u.protocol === 'wss:' || u.protocol === 'https:';
     const local = allowLoopback && (u.protocol === 'ws:' || u.protocol === 'http:') && LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
     if (!secure && !local) throw new Error('disallowed-vm-url');
-    if (!isAllowedHost(u.hostname, ALLOWED_API_HOST_RE, allowLoopback)) throw new Error('disallowed-vm-host');
+    if (!isAllowedHost(u.hostname, ALLOWED_NOISE_HOST_RE, allowLoopback)) throw new Error('disallowed-vm-host');
     u.protocol = secure ? 'wss:' : 'ws:';
     if (!u.pathname || u.pathname === '/') u.pathname = '/v1/noise';
     return u.toString();
-  }
-  const vmId = vmEntry.vmId || vmEntry.vm_id;
-  if (noiseHost && vmId) {
-    const host = `${vmId}.${noiseHost}`.toLowerCase();
-    if (!isAllowedHost(host, ALLOWED_API_HOST_RE, allowLoopback)) throw new Error('disallowed-vm-host');
-    return `wss://${host}/v1/noise`;
   }
   throw new Error('missing-vm-ws-url');
 }
@@ -213,7 +215,7 @@ export class GadgetCredentialStore {
     const rawApiUrl = String(input?.api_url_v2 || input?.apiUrlV2 || '').trim();
     const apiUrlV2 = rawApiUrl ? normalizeApiBase(rawApiUrl, { allowLoopback: this.allowLoopback }) : null;
     const rawNoiseHost = String(input?.noise_host || input?.noiseHost || '').trim().toLowerCase();
-    if (rawNoiseHost && !isAllowedHost(rawNoiseHost, ALLOWED_API_HOST_RE, this.allowLoopback)) {
+    if (rawNoiseHost && !isAllowedHost(rawNoiseHost, ALLOWED_NOISE_HOST_RE, this.allowLoopback)) {
       throw new Error('disallowed-noise-host');
     }
     const noiseHost = rawNoiseHost || null;
