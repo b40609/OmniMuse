@@ -81,6 +81,8 @@ export function createOrchestratorHandler({
   routineTickMs = 30_000,
   secureMemberCookie = true,
   memberAllowedOrigins = null,
+  // Optional trusted, read-only providers. No credentials or provider URLs from the browser.
+  sourceReaders = {},
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
   const nativeStore = new NativeProtocolStore(dataDir);
@@ -92,6 +94,76 @@ export function createOrchestratorHandler({
   const context = (state=ledger.load(),now=Date.now()) => ({
     state,store:nativeStore,library:library.load(),now,routines,
   });
+  const readerFor = source => {
+    if (!['muse','omnikeep'].includes(source)) return null;
+    const reader=sourceReaders[source];
+    return ['list','read','authorized'].every(k=>typeof reader?.[k]==='function') ? reader : null;
+  };
+
+  // Query projections only. Neither source text nor item names enter the task ledger.
+  async function sourceView(body) {
+    const {workerId,bindingId,source,kind,days,action,id,version}=body;
+    const reader=readerFor(source);
+    const reject=()=>{throw new PolicyError('revision-refused','來源、版本或授權已變更，請重新核對。');};
+    const validId=x=>typeof x==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(x);
+    const project=projectName(body.project);
+    if (!reader || !validId(workerId) || !validId(bindingId) ||
+        !(source==='muse' ? ['history','unfinished','artifact'] : ['bookmark']).includes(kind) ||
+        ![7,30,null].includes(days) || !['list','read'].includes(action) ||
+        (action==='read' && (!validId(id) || !validId(version)))) reject();
+    const now=Date.now();
+    const since=days ? now-days*86400000 : null;
+    function recipient() {
+      const state=ledger.load();
+      const b=nativeStore.getActiveBindingForWorker(workerId);
+      if (!readyOwner(state,nativeStore,workerId,bindingId) || !b.identityKey || b.profileDisabled ||
+          state.desk.mode==='fresh' || (state.desk.mode==='project' && !project)) reject();
+      return b.identityKey;
+    }
+    const identityKey=recipient();
+    const scope=Object.freeze({identityKey,workerId,bindingId,source,kind,project,since,
+      ...(action==='read'?{id,version}:{})});
+    const controller=new AbortController();
+    const signal=controller.signal;
+    const timer=setTimeout(()=>controller.abort(),10000);
+    const timeout=new Promise((_,fail)=>signal.addEventListener('abort',()=>fail(new Error()),{once:true}));
+    async function check() {
+      if (await Promise.race([reader.authorized(scope,signal),timeout])!==true ||
+          recipient()!==identityKey || readerFor(source)!==reader) reject();
+    }
+    try {
+      await check();
+      const response=await Promise.race([reader[action](scope,signal),timeout]);
+      await check();
+      if (response?.identityKey!==identityKey || response.bindingId!==bindingId) reject();
+      const valid=item=>item && item.kind===kind && validId(item.id) && validId(item.version) &&
+        (item.project ?? '')===project && typeof item.title==='string' && item.title.trim() &&
+        Number.isSafeInteger(item.createdAt) && item.createdAt>=0 && item.createdAt<=now &&
+        (!since || item.createdAt>=since);
+      if (action==='read') {
+        const item=response.item;
+        if (!valid(item) || item.id!==id || item.version!==version || item.readable!==true || typeof item.text!=='string' ||
+            !item.text.trim() || item.text.length>80000) reject();
+        return {text:item.text};
+      }
+      if (!Array.isArray(response.items)) reject();
+      const items=[], seen=new Set();
+      for (const item of response.items.filter(valid).sort((a,b)=>b.createdAt-a.createdAt)) {
+        const key=JSON.stringify([item.id,item.version]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({id:item.id,version:item.version,title:item.title.slice(0,180),createdAt:item.createdAt,
+          creator:typeof item.creator==='string'?item.creator.slice(0,80):null,
+          editable:item.editable===true,readable:item.readable===true});
+        if (items.length===51) break;
+      }
+      return {items:items.slice(0,50),more:items.length>50 || response.more===true};
+    } catch {
+      // Never relay provider exception text or request details to the client.
+      reject();
+    } finally { clearTimeout(timer); }
+  }
+
   ledger.workspaceText = (task,attempt,now) => attachment(context(ledger.load(),now),task,attempt);
   const memberStore = new MemberStore(dataDir);
   memberStore.bindingForGrant = id => nativeStore.getActiveBindingForWorker(id);
@@ -245,6 +317,7 @@ export function createOrchestratorHandler({
         summary.desk = deskView(context(state,nowMs));
         summary.rooms = roomsForOwner(state,nativeStore);
         summary.ownerProfiles = nativeStore.ownerProfiles();
+        summary.sourceReaders=['muse','omnikeep'].filter(readerFor);
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
@@ -579,6 +652,11 @@ export function createOrchestratorHandler({
 
       if (req.method === 'GET' && sub === '/native/bindings') {
         sendJson(res, 200, { bindings: nativeStore.listBindings(), publicOrigin });
+        return true;
+      }
+
+      if (req.method==='POST' && sub==='/sources') {
+        sendJson(res,200,await sourceView(await readJsonBody(req)));
         return true;
       }
 

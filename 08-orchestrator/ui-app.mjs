@@ -121,6 +121,76 @@ export function buildUiClientScript(labelsJson) {
       esc(Array.from(name.trim())[0] || '？') + '</span>';
   }
 
+  function sourcePanel(id) {
+    const b=activeBinding(id), readers=state.summary?.sourceReaders || [];
+    if (!b?.identityKey || !isReadyBinding(b) || b.profileDisabled || !readers.length ||
+        state.summary.desk?.mode==='fresh') return '';
+    const list=(source,kind,days,label)=>'<button type="button" class="btn-ghost" data-act="source-list" data-provider="' +
+      source + '" data-kind="' + kind + '" data-days="' + days + '">' + label + '</button>';
+    return '<details class="inline-details source-panel" data-worker="' + esc(id) + '" data-bid="' + esc(b.bindingId) +
+      '"><summary>按需查看 · ' + esc(workerLabel(id)) + '</summary>' +
+      '<p class="muted">預設不匯入。只列出有權查看的項目，選取後才讀取文字。關閉即清除預覽，不建單或改變收藏進度。</p>' +
+      '<label>指定專案（留白僅查無專案項目）<input class="text-input source-project" maxlength="80"></label>' +
+      '<div class="action-cluster">' + (readers.includes('muse') ?
+        list('muse','unfinished',0,'未完成工作') + list('muse','history',7,'近 7 天對話') +
+        list('muse','history',30,'近 30 天對話') + list('muse','history',0,'選擇對話') +
+        list('muse','artifact',0,'原生作品') : '') +
+        (readers.includes('omnikeep') ? list('omnikeep','bookmark',0,'OmniKeep 收藏') : '') +
+        '<button class="btn-ghost" data-act="source-clear">不匯入並關閉</button></div>' +
+        '<div class="source-results" aria-live="polite"></div></details>';
+  }
+
+  function clearSource(panel) {
+    panel.request=null;
+    panel.query=null;
+    panel.querySelector('.source-results').replaceChildren();
+  }
+  document.addEventListener('toggle',e=>{
+    if (e.target.matches('.source-panel') && !e.target.open) clearSource(e.target);
+  },true);
+  document.addEventListener('input',e=>{
+    if (e.target.matches('.source-project')) clearSource(e.target.closest('.source-panel'));
+  });
+  window.addEventListener('pagehide',()=>document.querySelectorAll('.source-panel').forEach(clearSource));
+
+  async function viewSource(el) {
+    const panel=el.closest('.source-panel');
+    if (el.dataset.act==='source-clear') { clearSource(panel); panel.open=false; return; }
+    const listing=el.dataset.act==='source-list';
+    const {worker,bid}=panel.dataset;
+    const project=panel.querySelector('.source-project').value.trim();
+    const query=listing ? {workerId:worker,bindingId:bid,source:el.dataset.provider,kind:el.dataset.kind,
+      days:Number(el.dataset.days)||null,project} : panel.query;
+    if (!query || query.project!==project) return;
+    const result=panel.querySelector('.source-results');
+    const request=panel.request={};
+    panel.query=query;
+    const provider=query.source==='muse'?'Muse 原生':'OmniKeep';
+    const title=el.dataset.title;
+    const current=()=>panel.isConnected && panel.open && panel.request===request;
+    result.textContent='正在核對來源與授權…';
+    try {
+      const data=await api('/sources',{method:'POST',body:{...query,action:listing?'list':'read',
+        ...(listing?{}:{id:el.dataset.id,version:el.dataset.version})}});
+      if (!current()) return;
+      if (listing) {
+        result.innerHTML='<p>' + provider + (data.more?' · 僅列最近 50 項':'') + '</p>' +
+          (data.items.length ? data.items.map(item=>'<div class="decision-facts"><strong>' + esc(item.title) +
+          '</strong><p>' + esc(item.creator||'建立者未提供') + ' · ' + esc(new Date(item.createdAt).toLocaleString('zh-TW')) +
+          ' · 版本 ' + esc(item.version) + (item.editable?' · 來源可編輯':'') + '</p>' +
+          (item.readable ? '<button class="btn-secondary" data-act="source-read" data-id="' + esc(item.id) +
+            '" data-title="' + esc(item.title) + '" data-version="' + esc(item.version) + '">查看這一版</button>' :
+            '<p>僅提供索引，請回原來源查看。</p>') + '</div>').join('') : '<p>這個範圍沒有可顯示的項目。</p>');
+      } else {
+        result.innerHTML='<h3>' + provider + ' · ' + esc(title) + ' · ' + esc(el.dataset.version) +
+          '</h3><p class="reading"></p>';
+        result.querySelector('.reading').textContent=data.text;
+      }
+    } catch {
+      if (current()) result.textContent='無法取得這個版本。請重新選擇來源並核對連線、專案與授權。';
+    }
+  }
+
   function profileDetails(id) {
     const p = profileFor(id);
     const b = activeBinding(id);
@@ -128,7 +198,7 @@ export function buildUiClientScript(labelsJson) {
     const checks = [['身分驗證', !!b?.identityKey],['背景回應', !!b?.backgroundReplyVerified],
       ['實際接單',attempts.some(a => a.externalRef?.claimedAt)],['原生個人資料',!!p?.syncedAt],
       ['原對話接續',false],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
-    const status = '<details class="inline-details"><summary>接入驗收 · ' + checks.filter(c=>c[1]).length + ' / 6</summary>' +
+    const status = sourcePanel(id) + '<details class="inline-details"><summary>接入驗收 · ' + checks.filter(c=>c[1]).length + ' / 6</summary>' +
       checks.map(([label,ok])=>'<p>' + label + '　' + (ok?'已取得紀錄':'待驗證') + '</p>').join('') + '</details>';
     const alias = b?.identityKey && isReadyBinding(b) ? '<details class="inline-details"><summary>工作區暱稱</summary>' +
       '<label>留白即跟隨原名，原生名稱不變<input class="text-input alias-input" maxlength="80" value="' + esc(p?.alias) + '"></label>' +
@@ -487,7 +557,17 @@ export function buildUiClientScript(labelsJson) {
       const oldPrimary=primaryId();
       const oldBinding=activeBinding(oldPrimary)?.bindingId;
       const priorRecipients = state.sheet === 'new-room' ? roomRecipients() : '';
+      if (document.querySelector('.source-panel[open]') &&
+          (state.summary?.desk?.mode!==status.desk?.mode || JSON.stringify(state.summary?.sourceReaders)!==JSON.stringify(status.sourceReaders)))
+        silent=false;
       state.summary = status;
+      for (const panel of document.querySelectorAll('.source-panel[open]')) {
+        const b=activeBinding(panel.dataset.worker);
+        if (!isReadyBinding(b) || b.bindingId!==panel.dataset.bid || b.profileDisabled) {
+          clearSource(panel);
+          silent=false;
+        }
+      }
       if (oldPrimary!==primaryId() || oldBinding!==activeBinding(primaryId())?.bindingId) {
         state.teamInstruction='';
         if (oldPrimary!==primaryId() && !state.composer.target && state.composer.drafts[priorKey]?.text)
@@ -1419,6 +1499,8 @@ export function buildUiClientScript(labelsJson) {
 
     const listPane = '<div>' +
       '<div class="section-bar mt-0"><h1>成果庫</h1><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button></div>' +
+      (ownWorkers().map(w=>sourcePanel(w.id)).join('') ||
+        '<p class="muted">此處只列工作區交件。尚未取得原生作品讀取權限，原作品請回 Muse 查看。</p>') +
       '<p class="muted my-sm">依交件時間排列。只有經你明確採用的段落才能列為正式參考。</p>' +
       '<div class="flat-list">' +
         '<div class="chip-row">' + [['all','全部'],['unread','未讀'],['pinned','已釘選'],['pending','待採用'],['adopted','已採用']].map(([key,label]) =>
@@ -2271,6 +2353,7 @@ export function buildUiClientScript(labelsJson) {
     if (!el) return;
     const act = el.getAttribute('data-act');
 
+    if (['source-list','source-read','source-clear'].includes(act)) return viewSource(el);
     if (act === 'toggle-theme') {
       state.theme = state.theme === 'light' ? 'dark' : 'light';
       try { localStorage.setItem(THEME_KEY, state.theme); } catch {}

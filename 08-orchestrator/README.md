@@ -48,10 +48,24 @@ node 08-orchestrator/cli.mjs resume
 
 從首頁選「連接我正在使用的 Muse」。只把一次性指令交給本人的 Muse，完成授權與背景確認後即可直接交辦。重載同一分頁會按連線識別恢復進度，不保存配對指令。指令遺失時可重新產生，原指令會失效。首次不匯入歷史、作品或附件。
 
-- **首頁**預設指定已連接的單一主助理，不附加主機記憶。不同指定、連線與試派分開保留草稿，僅限目前頁面。失聯會停送，換綁後須重新選擇。選項只填入，按送出才建單或回覆。追問可延後一小時，與同工作區的其他裝置同步。
+- **首頁**預設指定已連接的單一主助理，不附加主機記憶。不同指定、連線與試派分開保留草稿，預設只留目前頁面。可明確另存本人工作區，7 天內從同一連線與專案取回。失聯會停送，恢復後需重新指定。換綁不會自動帶入舊稿。選項只填入，按送出才建單或回覆。追問可延後一小時，與同工作區的其他裝置同步。
 - **任務**可查排隊、接單、進度及任務討論。原對話尚無可靠定位，請用討論中的追問與回覆核對決定。
 - **成果**列出本人主任務各輪實際交回的文字，可複製貼回原對話。交件不代表已驗收。可逐段採用文字，原生附件與實機跨裝置另驗。
 - **我的 Muse**管理連接。進階交辦、例行排程與朋友授權也從這裡進入。
+
+## 按需查看原生歷史、作品與收藏
+
+在「我的 Muse」或「成果」展開「按需查看」。選擇未完成工作、近 7 天或 30 天的對話、指定對話、原生作品或 OmniKeep 收藏。專案留空只查未指定專案的項目。每次先取最近 50 個版本的索引，點「查看這一版」才取文字。附件僅列來源提供的索引。關閉面板即清除預覽。來源正文不寫進本機任務、搜尋或備份。
+
+此功能預設關閉。未接入來源、身分尚未確認、已停止同步或使用全新模式時，不會顯示該助理的來源選單。正式 Muse 與 OmniKeep 服務尚未接線。本機測試以合成來源執行。
+
+### 來源介面
+
+主機可在 `createOrchestratorHandler` 的 `sourceReaders` 選項提供 `muse` 或 `omnikeep`。兩者各接受以下三個唯讀方法，參考 [隔離測試](sources.test.mjs)。每個方法都接收唯讀的 `scope` 和 `AbortSignal`，須尊重取消，並自行核對上游帳號、專案、用途及逐筆讀取權限。請勿把瀏覽器輸入當成授權。
+
+- `authorized(scope, signal)` 必須明確傳回 `true`。主機在讀取前後各核對一次。範圍含 `identityKey`、`workerId`、`bindingId`、`source`、`kind`、`project` 和毫秒時間 `since`。無時間限制時為 `null`。讀取單筆時另含 `id` 和 `version`。
+- `list(scope, signal)` 傳回 `{ identityKey, bindingId, items, more }`。每筆含 `id`、`version`、`kind`、`project`、`title`、`createdAt`（Unix 毫秒）、`creator`、`readable` 與 `editable`。索引不可含全文。Muse 的類型為 `history`、`unfinished`、`artifact`，OmniKeep 僅接受 `bookmark`。
+- `read(scope, signal)` 在上游重新檢查指定版本，傳回 `{ identityKey, bindingId, item }`。該筆含相同欄位及最多 80,000 字元的 `text`。不執行其中的標記或指令，不更改已讀、收藏、封存與探索進度。此介面不提供寫回。
 
 ## P2 隔日接續
 
@@ -160,11 +174,15 @@ foreach ($id in (@('02') + (21..43))) {
 ~~~powershell
 node --test 08-orchestrator/*.test.mjs 08-orchestrator/native/*.test.mjs 08-orchestrator/eval/*.test.mjs
 python -X utf8 08-orchestrator/verify-mobile-ui.py
+python -X utf8 08-orchestrator/verify-owner-journey.py
+python -X utf8 08-orchestrator/verify-sources.py
 python -X utf8 08-orchestrator/verify-p1.py
 python -X utf8 08-orchestrator/verify-p2.py
 python -X utf8 08-orchestrator/verify-p3.py
 python -X utf8 08-orchestrator/verify-p4.py
 ~~~
+
+舊版完整巡檢 `python -X utf8 08-orchestrator/verify-mobile-ui.py` 仍依賴舊控制台的選擇器，需另行遷移。保留原檢查和供上述測試使用的共用環境。
 
 ## 去 Paperclip 原生協定（階段 N1）
 
