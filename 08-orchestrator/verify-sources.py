@@ -73,7 +73,7 @@ def verify(browser, device, origin):
     page.on("response", lambda r: errors.append(r.status) if r.status >= 400 else None)
     page.on("requestfailed", lambda r: errors.append(r.failure))
     page.goto(origin + "/operator/orchestrator", wait_until="networkidle")
-    page.click('.nav-item[data-tab="artifacts"]')
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
     panel = page.locator(".source-panel")
     panel.locator("summary").click()
 
@@ -110,11 +110,11 @@ def verify(browser, device, origin):
         assert not panel.locator(".source-results").text_content()
         panel.locator(".source-project").fill("")
     assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
-    page.click('.nav-item[data-tab="home"]')
+    page.click('.nav-btn:visible[data-tab="home"]')
     page.click('[data-act="open-composer"]')
     page.fill("#main-composer-input", "原先私人草稿")
     page.click('[data-act="close-composer"]')
-    page.click('.nav-item[data-tab="artifacts"]')
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
     panel.locator("summary").click()
     panel.locator('[data-kind="unfinished"]').click()
     panel.locator('[data-act="source-read"]').click()
@@ -124,7 +124,7 @@ def verify(browser, device, origin):
     page.click('[data-act="clear-context-banner"]')
     assert page.input_value("#main-composer-input") == "原先私人草稿"
     page.click('[data-act="close-composer"]')
-    page.click('.nav-item[data-tab="artifacts"]')
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
     panel.locator("summary").click()
     panel.locator('[data-kind="bookmark"]').click()
     panel.locator('[data-act="source-read"]').click()
@@ -180,7 +180,7 @@ def verify(browser, device, origin):
         if page.locator('[data-act="close-composer"]').count():
             page.click('[data-act="close-composer"]')
         expect(page.locator(".artifact-workspace")).to_contain_text(created["taskId"])
-        page.click('.nav-item[data-tab="home"]')
+        page.click('.nav-btn:visible[data-tab="home"]')
         page.click('[data-act="open-composer"]')
         expect(compose).to_have_value("繼續上次的工作")
     page.click('[data-act="close-composer"]')
@@ -213,13 +213,13 @@ def verify(browser, device, origin):
     page.click('[data-act="open-composer"]')
     expect(compose).to_have_value("")
     page.click('[data-act="close-composer"]')
-    page.click('.nav-item[data-tab="artifacts"]')
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
     page.locator('[data-act="select-artifact"]').first.click()
     original = page.locator(".rev-input").get_attribute("data-attempt").split("#")[0]
     page.fill(".rev-input", "保留原幣並說明差異")
     page.click('[data-act="submit-revise"]')
     expect(page.locator('[data-act="submit-revise"]')).to_be_disabled()
-    page.click('.nav-item[data-tab="home"]')
+    page.click('.nav-btn:visible[data-tab="home"]')
     page.click('[data-act="open-composer"]')
     compose.fill("繼續上次的工作")
     expect(box.locator('[data-act="resume-pick"]')).to_have_count(3)
@@ -231,7 +231,16 @@ def verify(browser, device, origin):
     expect(box).to_contain_text("第 1 版")
     box.locator('[data-act="open-artifact"]').click()
     expect(page.locator(".paragraph").first).to_contain_text("USD 50")
-    page.click('[data-act="artifact-branch"]')
+    template = page.locator(".template-panel")
+    template.locator("summary").click()
+    template.locator('[data-act="template-export"]').click()
+    code = template.locator(".template-code").input_value()
+    assert "USD" not in code and "omnimuse-template/1" in code
+    template.locator('[data-template="flow"]').last.check()
+    template.locator('[data-act="template-import"]').click()
+    assert template.locator('[data-template="flow"]').first.is_checked()
+    template.locator('[data-act="artifact-branch"]').click()
+    expect(compose).to_have_value("整理者，請整理一頁摘要，以條列呈現。保留原幣及單位。")
     compose.fill("衍生摘要")
     with page.expect_response(
         lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
@@ -250,7 +259,7 @@ def verify(browser, device, origin):
     updates = [n for n in catalog["notices"] if n.get("sourceUpdate")]
     assert [n["taskId"] for n in updates] == [child["taskId"]]
     assert independent["taskId"] not in catalog["links"]
-    page.click('.nav-item[data-tab="artifacts"]')
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
     page.locator(f'[data-act="select-artifact"][data-attempt="{original}#a2"]').click()
     links = page.locator(".source-links")
     expect(links).to_contain_text("來源更新待核對")

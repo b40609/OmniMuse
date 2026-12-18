@@ -265,3 +265,103 @@ test('D15.07 已決事項按專案明示附加，取代、休眠、全新模式�
   pair();
   assert.throws(()=>preview());
 });
+
+test('D12.06 opt-in only, adopted corrections grouped by binding and project, no raw feedback or grants',()=>{
+  const {ctx,pair}=fixture();
+  const who=pair(), c=ctx();
+  const change=(choice,id,extra={})=>changeDesk(c,{action:'learning',...who,choice,id,
+    confirm:true,revision:c.state.desk.revision,...extra});
+  const view=()=>deskView(c).learning;
+  const add=(project,overrides={})=>{
+    const taskId=randomUUID();
+    const a={attemptId:taskId,revisionFromAttemptId:'prev',worker:who.workerId,bindingId:who.bindingId,
+      status:'done',summary:'報告',revisionFeedback:'請先列結論。私人文字'};
+    c.state.tasks.push({taskId,currentAttemptId:taskId,ownerMemberId:'owner',executorMemberId:'owner',
+      project,attempts:[{attemptId:'prev',bindingId:who.bindingId},a],...overrides});
+    c.library.adopted[taskId]={id:versionOf(a),lines:[0]};
+  };
+  add('甲'); add('甲'); add('乙'); add('甲',{grantId:'no'});
+  assert.equal(view().enabled,false);
+  change('enable');
+  assert.deepEqual(view().suggestions,[]);
+  add('甲');
+  const [item]=view().suggestions;
+  assert.equal(item.count,3);
+  assert.doesNotMatch(JSON.stringify(view()),/私人文字/);
+  change('skip',item.id);
+  assert.deepEqual(view().suggestions,[]);
+  add('甲');
+  c.state.desk.mode='project';
+  assert.throws(()=>change('assistant',item.id));
+  change('project',item.id);
+  assert.equal(c.state.desk.rules[0].project,'甲');
+  assert.equal(c.state.desk.rules[0].value,item.value);
+  assert.deepEqual(view().suggestions,[]);
+  add('乙'); add('乙');
+  change('mute',view().suggestions[0].id);
+  add('乙');
+  assert.deepEqual(view().suggestions,[]);
+  assert.throws(()=>change('enable',null,{bindingId:'stale'}));
+  change('disable');
+  assert.equal(view().enabled,false);
+});
+
+test('D14.05 revision locations and attachment-sensitive versions', async()=>{
+  const {revisionLocation}=await import('./ui-app.mjs');
+  assert.equal(revisionLocation('text','abc','abc abc'),null);
+  assert.equal(revisionLocation('text','abc','xxabc'),'第 3 至 5 字「abc」');
+  assert.equal(revisionLocation('time','01:60:02'),null);
+  assert.equal(revisionLocation('area','80,50,21,5'),null);
+  assert.match(revisionLocation('area','80,50,20,5'),/寬 20%/);
+  assert.equal(revisionLocation('cells','a1:b3'),'表格 A1:B3');
+  assert.equal(revisionLocation('page','0'),null);
+  const a={attemptId:'a',worker:'omi',bindingId:'b',summary:'相同'};
+  assert.equal(versionOf(a),versionOf({...a,attachments:[{id:'legacy'}]}));
+  assert.notEqual(versionOf(a),versionOf({...a,attachmentVersion:1,attachments:[{id:'file'}]}));
+});
+
+test('D15.02 device-local reminders prefill only explicit future times',async()=>{
+  const {reminderTime}=await import('./ui-app.mjs');
+  const now=new Date(2026,11,31,13,1);
+  assert.equal(reminderTime('明天下午三點半提醒我收件',now),'2027-01-01T15:30');
+  assert.equal(reminderTime('今晚八點提醒我收件',now),'2026-12-31T20:00');
+  assert.equal(reminderTime('後天 09:10 提醒我收件',now),'2027-01-02T09:10');
+  for(const s of ['今天上午十點','明天三點','明天 24:00','明天 10:70','下週'])
+    assert.equal(reminderTime(s+'提醒我收件',now),'');
+});
+
+test('D12.10 D14.11 portable templates accept only public selections',async()=>{
+  const {workTemplate}=await import('./ui-app.mjs');
+  const valid={schema:'omnimuse-template/1',flow:'擷取待辦事項',role:'研究員',format:'條列',rule:'保留原幣及單位'};
+  assert.match(workTemplate(valid),/擷取待辦事項/);
+  assert.equal(workTemplate({...valid,project:'private'}),null);
+  assert.equal(workTemplate({...valid,role:'private'}),null);
+});
+
+test('D13.02 check-in is opt-in, zone specific, skippable and respects weekdays',async()=>{
+  const {dailyCheckIn}=await import('./ui-app.mjs');
+  const pref={zone:'Asia/Taipei',weekdays:true,at:'17:00'};
+  const now=new Date('2026-12-18T09:00:00Z');
+  assert.equal(dailyCheckIn({},now),'');
+  assert.equal(dailyCheckIn(pref,now),'2026-12-18');
+  assert.equal(dailyCheckIn({...pref,dismissed:'2026-12-18'},now),'');
+  assert.equal(dailyCheckIn(pref,new Date(+now-1)),'');
+  assert.equal(dailyCheckIn(pref,new Date(+now+86400000)),'');
+});
+
+test('D14.12 encrypted transfer payload includes inert private attachment previews only by opt-in',()=>{
+  const old=fixture(), next=fixture();
+  old.publish(old.pair());
+  const state=old.ledger.load();
+  state.tasks[0].attempts[0].attachments=[{name:'備註.txt',previewText:'PRIVATE_FILE',internal:'EXCLUDED'}];
+  old.ledger.save(state);
+  assert.doesNotMatch(JSON.stringify(old.move('export')),/PRIVATE_FILE/);
+  const data=old.move('export',{includeAttachments:true});
+  assert.doesNotMatch(JSON.stringify(data),/EXCLUDED/);
+  const malicious=structuredClone(data);
+  malicious.archive[0].attachments[0].dataUrl='data:text/html;base64,AAAA';
+  assert.throws(()=>next.move('restore',{data:malicious}));
+  next.move('restore',{data});
+  assert.equal(next.view().archive[0].attachments[0].previewText,'PRIVATE_FILE');
+  assert.doesNotMatch(JSON.stringify(next.move('export')),/PRIVATE_FILE/);
+});

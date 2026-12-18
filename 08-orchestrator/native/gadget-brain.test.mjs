@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BRAIN_FILES,
+  ENHANCEMENT_PACKS,
   BrainSnapshotStore,
   MAX_BRAIN_BACKUPS,
   analyzeBrainRecord,
@@ -107,7 +108,13 @@ test('buildMuseUpdateInstruction backs up before preparing enhancement, memory-m
 
     const summary = analyzeBrainRecord(store.getBindingRecord('bind-1'));
     assert.equal(summary.skillCount, 1);
-    assert.ok(summary.appliedPacks.includes('verify-first'));
+    assert.deepEqual(summary.appliedPacks, []);
+    const record = store.getBindingRecord('bind-1');
+    const pack = ENHANCEMENT_PACKS.find(p => p.id === enh.packId);
+    record.latest.files['SOUL.md'].content += pack.addLines[0];
+    assert.deepEqual(analyzeBrainRecord(record).appliedPacks, []);
+    record.latest.files['SOUL.md'].content += pack.addLines.slice(1).join('\n');
+    assert.ok(analyzeBrainRecord(record).appliedPacks.includes('verify-first'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

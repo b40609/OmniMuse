@@ -8,10 +8,24 @@ const array = a => Array.isArray(a) && a.length<=10000 ? a : refuse('備份清�
 const record = x => x && typeof x==='object' && !Array.isArray(x) ? x : refuse('備份項目無效。');
 const stamp = n => Number.isSafeInteger(n) && n>0 && n<8640000000000000 ? n : refuse('日期無效。');
 const format = 'omnimuse-personal-1';
-function snapshot(ctx) {
+// Restore as inert downloadable data, never as an execution or sharing request.
+function portableAttachments(items=[]) {
+  if (!Array.isArray(items) || items.length>8) refuse('附件清單無效。');
+  return items.map(item=>{
+    record(item);
+    const name=text(item.name,120).replace(/[\\/\x00-\x1f]/g,'_');
+    const {dataUrl,previewText}=item;
+    if (dataUrl!=null && (typeof dataUrl!=='string' || dataUrl.length>190000 ||
+        !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl))) refuse('備份圖片無效。');
+    if (previewText!=null && (typeof previewText!=='string' || previewText.length>4000)) refuse('備份文字預覽無效。');
+    return {name,dataUrl:dataUrl||null,previewText:previewText||null};
+  });
+}
+
+function snapshot(ctx,includeAttachments) {
   const {state,library,routines,now}=ctx;
   const d=deskView(ctx);
-  const archive=[...d.archive];
+  const archive=d.archive.map(({attachments,...a})=>includeAttachments?{...a,attachments:portableAttachments(attachments)}:a);
   for (const t of state.tasks) {
     if (t.ownerMemberId!=='owner' || t.executorMemberId!=='owner' || t.teamRoot || t.grantId || t.roomId) continue;
     const selection=library.adopted[t.taskId];
@@ -19,6 +33,7 @@ function snapshot(ctx) {
       if (a.status!=='done' || !a.summary || a.grantId || a.progressShareable===false || a.uncertainExternalAction) continue;
       const adopted=selection?.id===versionOf(a);
       archive.push({title:t.title,project:t.project||'',value:a.summary,
+        ...(includeAttachments ? {attachments:portableAttachments(a.attachments)} : {}),
         adopted:adopted ? selection.lines : [],date:a.updatedAt});
     }
   }
@@ -46,7 +61,7 @@ function restore(data) {
     const count=value.split('\n').length;
     const adopted=array(a.adopted);
     if (!adopted.every(i=>Number.isInteger(i) && i>=0 && i<count)) refuse('採用段落無效。');
-    return {title:text(a.title,160),project:projectName(a.project),value,adopted,date:text(a.date,40)};
+    return {title:text(a.title,160),project:projectName(a.project),value,adopted,date:text(a.date,40),attachments:portableAttachments(a.attachments)};
   });
   const ids=new Map();
   for (const r of array(data.pending)) {
@@ -93,7 +108,7 @@ export function transfer(ctx,ledger,body) {
   const d=state.desk;
   if (body.revision!==d.revision) refuse('工作資料已更新，請重新核對。');
   if (body.action==='export') {
-    const data=snapshot(ctx);
+    const data=snapshot(ctx,body.includeAttachments===true);
     if (Buffer.byteLength(JSON.stringify(data))>7*1024*1024) refuse('備份超過 7 MiB，未產生不完整的檔案。');
     restore(data); // Reject anything that could not round-trip before returning a file.
     return data;

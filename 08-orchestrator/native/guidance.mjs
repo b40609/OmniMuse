@@ -30,11 +30,11 @@ const catalog = [
 
 const addMuse = {
   id: 'muse-add', title: '新增 Muse',
-  guide: '直接回答步驟，不重述題目。首次從首頁連接正在使用的 Muse，單人可直接交辦。要加第二位，首頁「＋ 新增 Muse」→ 取名 →「取得連接指令」→ 貼到新帳號私人對話，點 Connect → 等背景測試顯示「已連接」。想試用就按「試派第一件事」指定它，再按「交辦」送出。',
+  guide: '直接回答步驟，不重述題目。首次從首頁連接正在使用的 Muse，單人可直接交辦。要加第二位，「助理與連線」→ 「＋ 新增 Muse」→ 取名 →「取得連接指令」→ 貼到新帳號私人對話，點 Connect → 等背景測試顯示「已連接」。想試用就按「試派第一件事」指定它，再按「交辦」送出。',
 };
 const teamHelp = {
   id: 'muse-team', title: '請主助理分工',
-  guide: '只教操作，不派工。先給能照說的例句「在主助理私人對話說『比較兩份報價，請另一位查漏項，再給我結論』」。再補首次設定才需的步驟「我的 Muse → 連接並通過背景測試 → 啟用智慧分工 → 貼協作指令到主助理私人對話 → 等可用名單」。',
+  guide: '只教操作，不派工。先給能照說的例句「在主助理私人對話說『比較兩份報價，請另一位查漏項，再給我結論』」。再補首次設定才需的步驟「助理與連線 → 連接並通過背景測試 → 啟用智慧分工 → 貼協作指令到主助理私人對話 → 等可用名單」。',
 };
 const uxGuide = '先查現有入口和同類成熟方案，評估重用或整合，附一手依據或標待查。驗收摘要只用一行短語。前段寫要查的現有入口、對照產品及取捨（約30字）。後段寫新手驗收「首頁→按鈕→具體填選→執行→成功後看見的結果」（約45字），保留原目標、數量、時間。';
 const redesign = /改善|改進|優化|重做|重構|設計|開發|競品|業界|調研|比較同類/u;
@@ -57,6 +57,8 @@ function matchGoal(goal) {
     return { ...explore, guide: uxGuide };
   return catalog.find(s => s.intent.test(goal));
 }
+
+export const assignmentSkills = catalog.map(({id,title})=>({id,title}));
 
 export function skillTitle(id) {
   return catalog.find(skill => skill.id === id)?.title || '其他專長';

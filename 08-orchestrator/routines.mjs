@@ -1,8 +1,9 @@
 // Host-side Routine Scheduler for OmniMuse Native (zero external dependencies, Asia/Taipei UTC+8 default).
 // Enforces: global pause respect, concurrencyPolicy (skip_if_active), slot idempotency, and audit logging.
 
+import { replaceFile } from './atomic.mjs';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWNER_MEMBER_ID, PRIORITIES, PolicyError, WORKERS, WORKER_ID_RE } from './policy.mjs';
 
@@ -19,7 +20,7 @@ function nowIso(ms = Date.now()) {
 function atomicWriteJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 function localParts(nowMs, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MIN) {
@@ -460,7 +461,7 @@ export class RoutineStore {
       projectPath: (r.ownerMemberId || OWNER_MEMBER_ID) === OWNER_MEMBER_ID ? r.projectPath : null,
       ownerMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
       actorMemberId: r.ownerMemberId || OWNER_MEMBER_ID,
-      ...(r.sourceVersion ? { sourceVersion: r.sourceVersion } : {}),
+      ...(r.sourceVersion ? { sourceVersion: r.sourceVersion, allowSharing:false, requireContact:true } : {}),
       routineId: r.routineId,
       idempotencyKey,
       live: true,

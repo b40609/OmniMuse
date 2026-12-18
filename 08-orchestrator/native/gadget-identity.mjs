@@ -12,7 +12,8 @@
 // - Preserve the last valid personal image on transient fetch failure / 202 pending.
 // - Reject account changes via store.confirmIdentity('identity-changed').
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { replaceFile } from '../atomic.mjs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   NoiseProtocolError,
@@ -34,7 +35,7 @@ function atomicWriteJson(filePath, value) {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 export function isAllowedHost(hostname, pattern, allowLoopback = false) {

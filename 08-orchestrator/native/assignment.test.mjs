@@ -87,3 +87,10 @@ test('D05.06 私人能力統計與派工共用樣本和重設範圍，排除其�
   tasks[1].grantId='grant';
   assert.deepEqual(view(),{});
 });
+
+test('D11.02 owner exclusions apply to automatic and pinned steps without fallback',()=>{
+  const team=candidates.map(w=>({...w,choices:{price:w.id==='a'?'exclude':'prefer'}}));
+  assert.equal(pick([],{candidates:team}).target.id,'b');
+  assert.equal(pick([],{candidates:team,requested:'a'}).target,undefined);
+  assert.equal(pick([],{candidates:team,requested:'a',skill:null}).target.id,'a');
+});

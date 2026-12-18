@@ -144,7 +144,7 @@ def check_workspace(page, call, writes):
     assert page.input_value("#notice-limit") == "4"
     assert len(writes) == count
     click("close-sheet")
-    page.click('.nav-item[data-tab="muse"]')
+    page.click('.nav-btn:visible[data-tab="muse"]')
     page.locator("summary").filter(has_text="工作區暱稱").first.click()
     page.locator(".alias-input").first.fill("報價助理")
     click("save-alias")
@@ -180,7 +180,7 @@ def check_workspace(page, call, writes):
     assert status()["plans"][0]["notes"][1]["supersedes"] == 0
     assert page.locator(".decision-facts s").inner_text() == "採用按月"
     click("close-sheet")
-    page.click('.nav-item[data-tab="home"]')
+    page.click('.nav-btn:visible[data-tab="home"]')
     page.click('[data-act="open-composer"]')
     page.click("#composer-preview-details summary")
     page.fill("#composer-project", "測試案")
@@ -200,7 +200,7 @@ def check_workspace(page, call, writes):
     changed("desk-sleep-plan")
     assert status()["plans"][0]["sleeping"]
     click("close-sheet")
-    page.click('.nav-item[data-tab="tasks"]')
+    page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
     page.click('[data-sheet="new-routine"]')
     page.fill("#rt-name", "只測下一時段")
     page.fill("#rt-prompt", "整理測試案")
@@ -230,7 +230,7 @@ def check_workspace(page, call, writes):
     page.get_by_text("略過一次", exact=True).wait_for()
     assert routine()["next"]["key"] == slot and routine()["runCount"] == 0
     assert not any(path.endswith("/run") for path, _ in writes)
-    page.click('.nav-item[data-tab="home"]')
+    page.click('.nav-btn:visible[data-tab="home"]')
     page.wait_for_selector(".home-landscape")
     assert any(
         s in page.inner_text("main") for s in ("晨間簡報", "晚間回顧", "本日工作摘要")
@@ -361,7 +361,7 @@ def measure():
             profile_state.get_by_text("已取得名稱，頭像可顯示").wait_for()
             original = int(page.inner_text(".profile-check summary span"))
             page.click('[data-act="finish-onboarding"]')
-            page.wait_for_selector(".welcome")
+            page.wait_for_selector(".glass-window-frame")
             for fields, expected in [
                 ({"name": "", "avatar": avatar}, "未取得原生名稱"),
                 ({}, "未取得原生頭像"),
@@ -370,15 +370,15 @@ def measure():
             ]:
                 call("profile", body=fields)
                 page.reload()
-                page.click('.nav-item[data-tab="muse"]')
+                page.click('.nav-btn:visible[data-tab="muse"]')
                 panel = page.locator(".main-muse .profile-check")
                 panel.locator("summary").click()
                 panel.get_by_text(expected, exact=True).wait_for()
                 assert int(panel.locator("summary span").inner_text()) == original - (fields != {"avatar": avatar})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 print("profile", expected, panel.locator("summary").inner_text())
-            page.click('.nav-item[data-tab="home"]')
-            page.wait_for_selector(".welcome")
+            page.click('.nav-btn:visible[data-tab="home"]')
+            page.wait_for_selector(".glass-window-frame")
             out = {}
 
             def record(key, kind, **values):
@@ -388,13 +388,13 @@ def measure():
             record(
                 "tabs",
                 "journey",
-                tabs=page.locator(".nav-item > span:first-of-type").all_text_contents(),
+                tabs=page.locator(".nav-btn:visible > span:first-of-type").all_text_contents(),
             )
             record(
                 "recognize",
                 "visual",
-                name="小禾" in page.locator("main").inner_text(),
-                portrait=page.locator('main img[alt*="小禾"]').evaluate_all(
+                name="小禾" in page.locator(".app-shell").inner_text(),
+                portrait=page.locator('.app-shell img:visible[alt*="小禾"]').evaluate_all(
                     "els=>els.some(e=>e.naturalWidth>0)"
                 ),
             )
@@ -405,12 +405,14 @@ def measure():
                     while page.locator("html").get_attribute("data-theme") != theme:
                         page.locator('[data-act="toggle-theme"]').evaluate("e=>e.click()")
                     page.wait_for_timeout(100)
+                    page.click('.nav-btn:visible[data-tab="muse"]')
                     a_ok = page.evaluate("""() => {
                       const a=document.querySelector('[data-sheet="add-muse"]');
                       if(!a)return false;const r=a.getBoundingClientRect();
                       return r.top>=0 && r.bottom<=innerHeight && a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
                     }""")
                     page.click('[data-act="open-composer"]')
+                    page.wait_for_timeout(220)
                     m_obj = page.evaluate("""() => {
                       const s=document.querySelector('#composer-submit-btn'), b=s.getBoundingClientRect();
                       const fields=[...document.querySelectorAll('input,textarea')].filter(e=>e.offsetWidth);
@@ -441,15 +443,21 @@ def measure():
                 add=all(m["add"] for m in metrics),
             )
             page.set_viewport_size({"width": 393, "height": 659})
+            page.click('.nav-btn:visible[data-tab="home"]')
             home = add.count()
+            assert home == 1 and add.first.is_visible()
+            add.first.click()
+            assert page.locator('[data-act="submit-add-muse"]').is_visible()
+            page.click('[data-act="close-sheet"]:visible')
+            page.click('.nav-btn:visible[data-tab="muse"]')
             opened = False
-            if home:
+            if add.count():
                 add.first.click()
                 opened = page.locator('[data-act="submit-add-muse"]').is_visible()
                 page.reload()
-            page.click('.nav-item[data-tab="muse"]')
+            page.click('.nav-btn:visible[data-tab="muse"]')
             record("add", "journey", home=home, manage=add.count(), opens=opened)
-            page.click('.nav-item[data-tab="home"]')
+            page.click('.nav-btn:visible[data-tab="home"]')
             page.click('[data-act="open-composer"]')
             page.fill("#main-composer-input", "比較兩份報價")
             page.click('[data-act="set-verb"][data-val="ask"]')
@@ -460,10 +468,10 @@ def measure():
             assert not posted
             page.click('[data-act="set-verb"][data-val="dispatch"]')
             page.click('[data-act="close-composer"]')
-            page.click('.nav-item[data-tab="tasks"]')
+            page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
             page.click('[data-act="pause-all"]')
             page.wait_for_selector('[data-act="resume-all"]')
-            page.click('.nav-item[data-tab="home"]')
+            page.click('.nav-btn:visible[data-tab="home"]')
             page.click('[data-act="open-composer"]')
             assert page.locator("#composer-submit-btn").is_disabled()
             page.click('[data-act="close-composer"]')
@@ -685,7 +693,7 @@ def measure():
                 assert page.locator('[data-act="submit-room"]').is_disabled()
                 assert not page.locator("#room-preview").count()
                 page.click('[data-act="close-sheet"]')
-                page.click('.nav-item[data-tab="home"]')
+                page.click('.nav-btn:visible[data-tab="home"]')
                 page.click('[data-act="open-composer"]')
                 page.fill("#main-composer-input", "完全獨立的私人草稿")
                 page.click('[data-act="close-composer"]')
@@ -718,9 +726,9 @@ def measure():
                 assert not page.is_checked("#rm-confirm")
                 assert "請重新核對" in page.locator("#room-preview").inner_text()
                 page.click('[data-act="close-sheet"]')
-                page.click('.nav-item[data-tab="home"]')
+                page.click('.nav-btn:visible[data-tab="home"]')
                 check_workspace(page, call, writes)
-                page.click('.nav-item[data-tab="muse"]')
+                page.click('.nav-btn:visible[data-tab="muse"]')
                 page.locator("summary").filter(has_text="原生資料 ·").first.click()
                 page.once("dialog", lambda d: d.accept())
                 page.click('[data-act="profile-sync"][data-enabled="0"]')
@@ -730,12 +738,12 @@ def measure():
                 print("profile 已停止同步")
                 assert "報價助理" in page.inner_text("main")
                 assert not page.locator("main img").count()
-                page.click('.nav-item[data-tab="home"]')
+                page.click('.nav-btn:visible[data-tab="home"]')
                 page.click('[data-act="open-composer"]')
                 page.fill("#main-composer-input", "僅交給小禾的私人草稿")
                 call("rebind")
                 page.locator('[data-act="refresh"]').first.evaluate("e=>e.click()")
-                page.get_by_role("heading", name="另一位").wait_for()
+                page.locator(".mobile-agent:visible, .agent-chip:visible").filter(has_text="另一位").wait_for()
                 for _ in range(2):
                     previous = page.locator("#main-composer-input").element_handle()
                     page.evaluate(
@@ -766,7 +774,7 @@ if __name__ == "__main__":
     data = measure()
     for key, item in data.items():
         print(key, item["observed"])
-    assert data["tabs"]["observed"]["tabs"] == ["首頁", "任務", "成果", "我的 Muse"]
+    assert data["tabs"]["observed"]["tabs"] == ["今日待決", "成果室", "大腦與學習", "助理與連線"]
     assert data["add"]["observed"] == {"home": 1, "manage": 1, "opens": True}
     assert data["layout"]["observed"] == {
         "checks": 12,

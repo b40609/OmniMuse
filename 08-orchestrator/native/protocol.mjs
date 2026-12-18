@@ -81,7 +81,7 @@ function authorizedTask(state, task, binding, memberStore, nowMs) {
 }
 
 function queueHead(state, binding, memberStore, nowMs) {
-  if (state.paused?.active || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
+  if (state.paused?.active || binding.intakePaused || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
   let head = null;
   for (const task of state.tasks) {
     if (['done', 'cancelled'].includes(task.status)) continue;
@@ -614,9 +614,14 @@ export function createNativeMuseProtocol({
       if (disposition === 'done' && pendingSupplements(task,attempt,binding).length)
         return {status:409,payload:{error:'supplement-response-required',message:'請先回報補充要求的處理結果和影響。'}};
       let review;
+      const privateResult=task.ownerMemberId===OWNER_MEMBER_ID && binding.ownerMemberId===OWNER_MEMBER_ID &&
+        !task.grantId && !task.roomId && !task.teamRoot;
+      const limit=privateResult ? 64000 : 4000;
+      if (disposition==='done' && body.summary!=null && (typeof body.summary!=='string' || body.summary.length>limit))
+        return {status:409,payload:{error:'summary-required-1-to-'+limit}};
       if ((task.team || task.teamRoot || task.roomId) && disposition === 'done') {
-        if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 4000) {
-          return { status: 409, payload: { error: 'summary-required-1-to-4000' } };
+        if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > limit) {
+          return { status: 409, payload: { error: 'summary-required-1-to-'+limit } };
         }
         const missing = missingFields(task.requiredFields, body.summary);
         if (missing?.length) {
@@ -652,7 +657,9 @@ export function createNativeMuseProtocol({
         status: disposition === 'done' ? 'done' : 'failed',
         review,
         sourceCheck,
-        summary: body.summary ? String(body.summary).slice(0, 4000) : null,
+        summary: disposition==='done' ? body.summary : String(body.summary||'').slice(0,4000) || null,
+        attachments: disposition==='done' && privateResult
+          ? body.attachments : undefined,
         error: disposition === 'blocked' ? String(body.error || 'worker-blocked').slice(0, 400) : null,
       }, nowMs);
       if (task.teamRoot) maybeRingDoorbell(ledger.load().primaryWorkerId, task.teamRoot).catch(() => {});

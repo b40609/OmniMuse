@@ -41,7 +41,7 @@ export function waitingForPoll(binding, tasks, nowMs = Date.now()) {
 }
 
 export function canAutoAssign(binding, owner, state, nowMs = Date.now()) {
-  return isReady(binding, owner) && hasRecentContact(binding, nowMs) && !waitingForPoll(binding, state.tasks, nowMs);
+  return !binding?.intakePaused && isReady(binding, owner) && hasRecentContact(binding, nowMs) && !waitingForPoll(binding, state.tasks, nowMs);
 }
 
 export function coordinator(binding) {
@@ -50,18 +50,18 @@ export function coordinator(binding) {
 
 function candidatesFor(state, store, nowMs, continuing = false) {
   const bindings = new Map(store.listBindings({ ownerMemberId: OWNER })
-    .filter(b => b.automatic === true && (continuing ? isReady(b, OWNER) : canAutoAssign(b, OWNER, state, nowMs)))
-    .map(b => [b.workerId, b.bindingId]));
+    .filter(b => b.automatic === true && !b.intakePaused && (continuing ? isReady(b, OWNER) : canAutoAssign(b, OWNER, state, nowMs)))
+    .map(b => [b.workerId, b]));
   return Object.values(state.workers)
     .filter(w => own(w) && !w.primary && w.channel !== 't3' && bindings.has(w.id))
     .filter(w => decideRoute({ ...workerInput, requestedTarget: w.id }, state, nowMs).allowed)
-    .map(w => ({ id: w.id, bindingId: bindings.get(w.id), name: w.label, specialty: w.specialty,
+    .map(w => ({ id: w.id, bindingId: bindings.get(w.id).bindingId, choices:bindings.get(w.id).skillPolicy?.choices, name: w.label, specialty: w.specialty,
       remaining: w.selfBudget.dailyTaskCap - countWorkerTasksToday(state.tasks,w.id,nowMs), active: countActiveAttempts(state.tasks, w.id) }))
     .sort((a, b) => a.active - b.active || a.id.localeCompare(b.id));
 }
 
 export function roster(state, store, nowMs) {
-  return candidatesFor(state, store, nowMs).map(({ bindingId, ...worker }) => worker);
+  return candidatesFor(state, store, nowMs).map(({ bindingId, choices, ...worker }) => worker);
 }
 
 function required(value, max) {
@@ -119,7 +119,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
       primaryWorkerId:binding.workerId, independent:!!check, steps:requests });
     if (!plan && check && (candidates.length < 2 || (steps[0]?.workerId && steps[0].workerId === steps[1]?.workerId)))
       refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
-    if (!plan) refuse('worker-unavailable', '指定的 Muse 無法接單或預算不足，未改派其他人');
+    if (!plan) refuse('worker-unavailable', '指定的 Muse 無法接單、已排除此能力或預算不足，未改派其他人');
     root.team.steps = steps.map((step, index) => {
       const { prompt, skill } = requests[index];
       const { target, reason } = plan[index];
@@ -174,7 +174,7 @@ export function followUp({ ledger, store, binding, body, nowMs }) {
     return { taskId: child.taskId, workerId: step.workerId, status: result.task.status };
   }
   const workerId = step.workerId;
-  if (child.attempts.length >= 3 || !candidatesFor(state, store, nowMs, true).some(w => w.id === workerId)) {
+  if (child.attempts.length >= 3 || !candidatesFor(state, store, nowMs, true).some(w => w.id === workerId && w.choices?.[child.assignmentSkill]!=='exclude')) {
     refuse('revision-limit', '請告知使用者仍有缺口，停止自動重試');
   }
   const result = ledger.requestRevision(child.taskId, {

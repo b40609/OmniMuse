@@ -1,4 +1,4 @@
-// Private Owner Console HTML — rebuilt from approved prototype/index.html design system
+// Private Owner Console HTML — Scheme A
 // Zero external dependencies, strict SHA-256 CSP, zero inline event handlers, zero native <select>
 import { createHash } from 'node:crypto';
 import { UI_CSS } from './ui-styles.mjs';
@@ -12,7 +12,11 @@ const OWNER_UI_LABELS = Object.freeze({
   connected: '已連接',
   trialTask: '試派第一件事',
   dispatchVerb: '交辦',
-  myMuse: '我的 Muse',
+  logo: 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="105 100 330 320">
+    <linearGradient id="silver" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#696969"/><stop offset="1" stop-color="#d4d4d4"/></linearGradient>
+    <path fill="url(#silver)" d="M114 377Q148 327 163 278C185 199 212 136 250 148Q290 158 281 241C277 282 280 310 291 309Q315 308 340 228C362 158 382 119 410 118Q388 196 388 269Q388 339 426 345Q416 384 386 378Q337 372 341 304Q318 369 273 369Q229 368 235 307L244 236Q227 219 211 282Q173 387 119 402Z"/>
+  </svg>`).toString('base64'),
+  myMuse: '助理與連線',
   enableTeam: '啟用智慧分工',
   teamInstr: '協作指令',
   roster: '可用名單',
@@ -47,6 +51,7 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="icon" type="image/svg+xml" href="${OWNER_UI_LABELS.logo}">
 <title>OmniMuse Orchestrator｜日常助理與協作工作空間</title>
 <style>${UI_CSS}</style>
 </head>

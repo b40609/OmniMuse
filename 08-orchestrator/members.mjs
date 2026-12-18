@@ -2,6 +2,7 @@
 // agent-to-agent permission matrix, isolated member notes, and hash-chained break-glass audit.
 // Zero external dependencies; all invitation codes and session tokens are stored exclusively as SHA-256 hashes.
 
+import { replaceFile } from './atomic.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
@@ -10,7 +11,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -46,7 +46,7 @@ function opaqueToken(prefix, bytes = 24) {
 function atomicWriteJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 function defaultState(nowMs = Date.now()) {

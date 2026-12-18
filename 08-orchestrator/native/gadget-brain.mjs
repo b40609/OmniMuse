@@ -8,8 +8,9 @@
 // - Scoped strictly by bindingId; rebinding isolates snapshots and learned practices.
 // - Never exposes Gadget tokens or raw auth headers to callers.
 
+import { replaceFile } from '../atomic.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   DEFAULT_MUSE_API_BASE,
@@ -82,7 +83,7 @@ function atomicWriteJson(filePath, value) {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 function sha256Text(text) {
@@ -213,10 +214,10 @@ export function analyzeBrainRecord(record) {
   const soulText = files['SOUL.md']?.content || '';
   const agentsText = files['AGENTS.md']?.content || '';
   const { skills, duplicates } = parseSkillsYaml(files['config/skills.yaml']?.content || '');
-  const appliedPackIds = Object.keys(record.enhancements || {});
+  // Preparing a preview is not evidence that Muse wrote it.
   const autoMatchedPacks = ENHANCEMENT_PACKS.filter(p => {
     const target = files[p.targetPath]?.content || '';
-    return p.addLines.some(ln => target.includes(ln.slice(0, 12)));
+    return p.addLines.every(ln => target.includes(ln));
   }).map(p => p.id);
 
   return {
@@ -232,7 +233,7 @@ export function analyzeBrainRecord(record) {
     skillCount: skills.filter(s => s.enabled).length,
     skills,
     skillDuplicates: duplicates,
-    appliedPacks: [...new Set([...appliedPackIds, ...autoMatchedPacks])],
+    appliedPacks: autoMatchedPacks,
     fileSummaries: BRAIN_FILES.map(spec => {
       const f = files[spec.path];
       return {
@@ -459,6 +460,7 @@ export async function syncBrainFromGadget({
   workerId,
   bindingId,
   forceBackup = false,
+  canSave = () => true,
   fetchImpl = globalThis.fetch,
   openWs = openBinaryWebSocket,
   allowLoopback = false,
@@ -575,6 +577,12 @@ export async function syncBrainFromGadget({
     return { ok: false, code: 'brain-scope-missing' };
   }
 
+  const current = nativeStore.getActiveBindingForWorker(workerId);
+  if (!current || current.bindingId!==bindingId || current.status!=='ready' ||
+      current.ownerMemberId!=='owner' || current.profileDisabled || !canSave())
+    return { ok:false, code:'binding-not-ready' };
+  if (!okCount) return { ok:false, code:'brain-empty' };
+
   const saved = brainStore.saveSync(bindingId, {
     vmId: vm.vmId,
     files,
@@ -616,6 +624,7 @@ export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId
     ].join('\n');
     return {
       kind,
+      packId,
       title: pack.title,
       targetPath: pack.targetPath,
       keepPreview,
@@ -639,8 +648,8 @@ export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId
       kind,
       title: '合併重複長期記憶（不刪資料）',
       targetPath: 'MEMORY.md',
-      keepPreview: `目前共有 ${mem.entryCount} 條常駐偏好（空間 ${mem.pct}%）。原件已先備份。`,
-      addPreview: samplePairs || '將重複的格式與習慣條目精簡合併，預估可騰出 15%–25% 常駐記憶空間。',
+      keepPreview: `目前共有 ${mem.entryCount} 條常駐偏好（空間 ${mem.pct}%）。`,
+      addPreview: samplePairs || '未偵測到明顯重複。請 Muse 再檢查語意相同的項目。',
       instruction,
       backupId: backup?.backup?.backupId || null,
       backupCount: backup?.backupCount ?? (rec?.backups?.length || 0),
@@ -672,6 +681,7 @@ export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId
     return {
       kind,
       title: `升級「${item.title}」為專屬技能`,
+      skillSlug: item.skillSlug,
       targetPath: `workspace/custom-skills/${item.skillSlug}/SKILL.md`,
       keepPreview: `做法來源：${item.sourceTitle || '成果閱讀室'}（不佔用常駐 MEMORY.md 空間）。`,
       addPreview: skillMd,
@@ -725,6 +735,7 @@ export function createGadgetBrainSync({
         workerId,
         bindingId,
         forceBackup: Boolean(opts.forceBackup),
+        canSave: opts.canSave,
         fetchImpl,
         openWs,
         allowLoopback,

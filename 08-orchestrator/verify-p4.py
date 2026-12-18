@@ -14,8 +14,18 @@ HERE = Path(__file__).resolve().parent
 base = runpy.run_path(str(HERE / "verify-p1.py"))
 HARNESS = base["HARNESS"].replace(
     "  console.log(origin);",
-    "  if(process.env.P4_FIXTURE==='first') handler.nativeStore.createPairing({workerId:'omi'});console.log(origin);",
+    """  if(process.env.P4_FIXTURE==='first') {
+      const {binding}=handler.nativeStore.createPairing({workerId:'omi'});
+      const store = new BrainSnapshotStore(process.env.OMNIMUSE_TEST_DIR+'/brain-snapshots.json');
+      store.saveSync(binding.bindingId,{vmId:'fixture',files:{
+        'SOUL.md':{exists:true,content:'用繁體中文回答',bytes:21,sha256:'fixture'}
+      }});
+    }
+    console.log(origin);""",
 )
+
+
+HARNESS = "import {BrainSnapshotStore} from './native/gadget-brain.mjs';\n" + HARNESS
 
 
 @contextmanager
@@ -99,6 +109,11 @@ def walk(browser, device, origin, new):
     first.reload()
     click(first, "open-artifact")
     first.locator(".seg-chk").first.check()
+    click(first, "learn-from-artifact")
+    picked = first.input_value("#brain-learn-detail")
+    assert "USD 50" in picked and "未列稅額" not in picked
+    click(first, "brain-save-practice")
+    first.wait_for_selector("#brain-learn-detail", state="detached")
     click(first, "adopt-lines")
     first.wait_for_selector("text=已採用（1 段）")
     first.click('[data-act="artifact-sub"][data-val="share"]')
@@ -123,7 +138,7 @@ def walk(browser, device, origin, new):
     first.wait_for_selector('[data-act="desk-step"][data-index="1"]')
     layout(first)
     click(first, "close-sheet")
-    first.click(".nav-item[data-tab=home]")
+    first.click(".nav-btn:visible[data-tab=home]")
     if not first.locator("#main-composer-input").count():
         first.click('[data-act="open-composer"]')
     first.click("#composer-preview-details > summary")
@@ -198,11 +213,27 @@ def walk(browser, device, origin, new):
     assert len(copied) == 1 and not copied[0]["enabled"]
     assert copied[0]["expectedBindingId"] != old[0]["expectedBindingId"]
     assert not second.request.get(new + "/operator/api/tasks").json()["tasks"]
+    first.click('.nav-btn:visible[data-tab="brain"]')
+    assert picked in first.inner_text("main")
+    first.click('[data-kind="promote-skill"]')
+    first.wait_for_selector('.diff-add-box:has-text("SKILL.md")')
+    click(first, "close-brain-drawer")
+    first.click('[data-kind="soul"]')
+    first.click('[data-pack="verify-first"]')
+    first.wait_for_selector('.diff-keep:has-text("用繁體中文回答")')
+    assert "已套用" not in first.inner_text("main")
+    with first.expect_response("**/api/tasks") as update:
+        click(first, "brain-send")
+    assert update.value.ok, update.value.text()
+    body = update.value.request.post_data_json
+    assert body["expectedBindingId"] and not body["allowSharing"] and not body["includeMemory"]
+    assert "SOUL.md" in body["prompt"]
+    first.wait_for_selector('[data-act="brain-send"]:disabled')
     assert not errors, errors
     print(
         "P4 OK · WebKit",
         browser.version,
-        "· 2 isolated workspaces, 4 widths, rule, adoption, impact, milestone, tracking, encrypted restore, 0 errors",
+        "· 2 isolated workspaces, 4 widths, rule, adoption, learning, private update, impact, milestone, tracking, encrypted restore, 0 errors",
     )
 
 

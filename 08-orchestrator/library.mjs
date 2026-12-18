@@ -1,6 +1,7 @@
 // Private operator metadata only. Never put reading history into native prompts or member views.
+import { replaceFile } from './atomic.mjs';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWNER_MEMBER_ID, PolicyError } from './policy.mjs';
 
@@ -10,7 +11,10 @@ const conflict = message => { throw new PolicyError('revision-refused', message)
 const published = a => a.status === 'done' && a.summary?.trim();
 
 export function versionOf(a) {
-  return key(a.attemptId, a.worker, a.bindingId, a.summary);
+  const parts=[a.attemptId,a.worker,a.bindingId,a.summary];
+  // Keep historical adoption and reading references valid for pre-versioned attachments.
+  if (a.attachmentVersion===1 && a.attachments?.length) parts.push(a.attachments);
+  return key(...parts);
 }
 
 export function requireVersion(tasks, id) {
@@ -189,7 +193,7 @@ export class OwnerLibrary {
     data.sourceAccess = { ...(data.sourceAccess || {}), [source]: enabled };
     const temp = this.path + '.' + process.pid + '.tmp';
     writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
-    renameSync(temp, this.path);
+    replaceFile(temp, this.path);
     return this.getSourceAccess();
   }
 
@@ -345,6 +349,6 @@ export class OwnerLibrary {
     }
     const temp = this.path + '.' + process.pid + '.tmp';
     writeFileSync(temp, JSON.stringify(data), { mode: 0o600 });
-    renameSync(temp, this.path);
+    replaceFile(temp, this.path);
   }
 }

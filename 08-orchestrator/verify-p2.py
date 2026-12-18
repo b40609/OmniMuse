@@ -21,6 +21,7 @@ HARNESS = (
         "case 'sleep':",
         """
     case 'yesterday': ledger.recordAttemptUpdate(t.taskId,t.currentAttemptId,{
+      attachments:[{id:'img',name:'chart.png',mime:'image/png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAAt0lEQVR4nO3QQQkAIADAQKMYySj2f1nBjwzhYAHGjbm2Lhv5wUfBggUrDxYsWHmwYMHKgwULVh4sWLDyYMGClQcLFqw8WLBg5cGCBSsPFixYebBgwcqDBQtWHixYsPJgwYKVBwsWrDxYsGDlwYIFKw8WLFh5sGDByoMFC1YeLFiw8mDBgpUHCxasPFiwYOXBggUrDxYsWHmwYMHKgwULVh4sWLDyYMGClQcLFqw8WLBg5cGCtZ5gHU+mL//2CtfYAAAAAElFTkSuQmCC'}],
       status:'done',summary:'Ａ案每月 USD 50，Ｂ案每年 JPY 72000。\\n稅額未列，保留原幣。'
     },Date.now()-86400000);break;
     case 'sleep':""",
@@ -125,7 +126,7 @@ def walk(browser, device, origin):
     phone.locator('[data-act="mark-read-pos"]').last.click()
     phone.wait_for_selector('.saved-position[data-pos="1"]')
     assert not data()["library"]["notices"]
-    phone.click('.nav-item[data-tab="home"]')
+    phone.click('.nav-btn:visible[data-tab="home"]')
     row = phone.locator(".resume-row").first
     for width in (320, 393, 430):
         phone.set_viewport_size({"width": width, "height": 740})
@@ -136,6 +137,7 @@ def walk(browser, device, origin):
         ).json_value()
         assert measured >= width - 48, (width, measured)
         assert not row.locator('[data-act="hide-artifact"]').is_visible()
+        phone.click('.nav-btn:visible[data-tab="muse"]')
         phone.locator('[data-sheet="add-muse"]').first.click()
         assert not phone.locator("#new-muse-mail").is_visible()
         phone.fill("#new-muse-name", "保留名稱")
@@ -147,6 +149,7 @@ def walk(browser, device, origin):
         assert phone.input_value("#new-muse-spec") == "報價核對"
         phone.fill("#new-muse-spec", "")
         phone.click(".add-muse-form [data-act=close-sheet]")
+        phone.click('.nav-btn:visible[data-tab="home"]')
     phone.locator(".resume-more summary").first.click()
     action(phone, "hide-artifact")
     phone.wait_for_selector('[data-act="restore-hidden"]')
@@ -173,17 +176,38 @@ def walk(browser, device, origin):
     action(desk, "adopt-lines")
     desk.wait_for_selector("text=已採用（1 段）")
     layout(desk)
+    desk.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+    region=desk.locator("svg[data-area]")
+    region.evaluate('el=>el.scrollIntoView({block:"center",behavior:"instant"})')
+    bounds=region.bounding_box()
+    assert bounds and bounds["width"]>=90
+    desk.mouse.move(round(bounds["x"])+10,round(bounds["y"])+10)
+    desk.mouse.down()
+    desk.mouse.move(round(bounds["x"])+60,round(bounds["y"])+50)
+    desk.mouse.up()
+    actual = desk.input_value("#revision-location")
+    assert actual=="10,10,50,40", (actual,bounds,region.bounding_box())
+    desk.locator(".paragraph .reading").first.evaluate('''el=>{
+      const r=document.createRange();
+      r.selectNodeContents(el);
+      const s=window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+    }''')
+    action(desk, "use-selection")
+    assert "USD 50" in desk.input_value("#revision-location")
     desk.fill(".rev-input", "保留原幣並加上年度總價")
     with desk.expect_response("**/revise") as revision:
         action(desk, "submit-revise")
     assert revision.value.ok, revision.value.text()
     t = data()["tasks"][0]
     assert len(t["attempts"]) == 2 and "第 1 段" in t["revisions"][0]["feedback"]
+    assert "USD 50" in t["revisions"][0]["feedback"]
     fixture("done")
     phone.reload(wait_until="networkidle")
     row = phone.locator(".flat-row").filter(has_text="v2")
     assert "未讀" in row.inner_text()
-    phone.click('.nav-item[data-tab="artifacts"]')
+    phone.click('.nav-btn:visible[data-tab="artifacts"]')
     phone.click('[data-act="artifact-filter"][data-val="unread"]')
     with phone.expect_response("**/library"):
         phone.locator('[data-act="select-artifact"]').filter(has_text="v2").click()
@@ -192,17 +216,18 @@ def walk(browser, device, origin):
     action(phone, "close-detail")
     assert phone.locator('[data-act="artifact-filter"][data-val="unread"]').get_attribute("aria-pressed") == "true"
     assert phone.locator('[data-act="select-artifact"]').filter(has_text="v2").count() == 0
-    phone.click('.nav-item[data-tab="home"]')
+    phone.click('.nav-btn:visible[data-tab="home"]')
     row.locator('[data-act="open-artifact"]').click()
-    assert "返回首頁" in phone.inner_text("main")
+    assert "返回今日待決" in phone.inner_text("main")
     phone.click('[data-act="artifact-sub"][data-val="diff"]')
     assert "USD 600" in phone.inner_text("main")
     layout(phone)
-    phone.click('.nav-item[data-tab="artifacts"]')
+    phone.click('.nav-btn:visible[data-tab="artifacts"]')
     phone.click('[data-act="artifact-filter"][data-val="adopted"]')
     assert phone.locator('[data-act="select-artifact"]').count() == 1
     assert "已採用" in phone.inner_text('[data-act="select-artifact"]')
-    phone.click('.nav-item[data-tab="tasks"]')
+    phone.click('.nav-btn:visible[data-tab="home"]')
+    phone.click('[data-act="go-tab"][data-tab="tasks"]:visible')
     phone.click('[data-sheet="new-routine"]')
     phone.fill("#rt-name", "每週合成摘要")
     phone.fill("#rt-prompt", "列出本週摘要")
@@ -213,12 +238,12 @@ def walk(browser, device, origin):
     action(phone, "routine-skip")
     phone.wait_for_selector("text=取消略過")
     layout(phone)
-    phone.click('.nav-item[data-tab="home"]')
+    phone.click('.nav-btn:visible[data-tab="home"]')
     assert "每週合成摘要" in phone.inner_text(
         "main"
     ) and "Asia/Taipei" in phone.inner_text("main")
     for index, mode in enumerate(["artifact-copy", "artifact-branch"]):
-        phone.click('.nav-item[data-tab="artifacts"]')
+        phone.click('.nav-btn:visible[data-tab="artifacts"]')
         phone.locator('[data-act="select-artifact"]').filter(
             has_text="v1"
         ).first.click()

@@ -194,7 +194,8 @@ def walk(browser, device, origin):
     guest.click("#refresh-btn")
     guest.wait_for_selector("#member-reviews article", state="detached")
     assert not guest.request.get(origin + "/api/member/v1/me").json()["reviews"]
-    owner.click('.nav-item[data-tab="tasks"]')
+    owner.click('.nav-btn:visible[data-tab="home"]')
+    owner.click('[data-act="go-tab"][data-tab="tasks"]:visible')
     owner.click('[data-sheet="new-room"]')
     assert owner.input_value("#rm-topic") == ""
     owner.fill("#rm-project", "內部專案")
@@ -210,7 +211,7 @@ def walk(browser, device, origin):
     assert "月費 600" not in owner.inner_text("#room-preview")
     assert not owner.is_checked("#rm-confirm")
     owner.click('[data-act="close-sheet"]')
-    owner.click('.nav-item[data-tab="muse"]')
+    owner.click('.nav-btn:visible[data-tab="muse"]')
     impact = []
 
     def accept_promotion(dialog):
@@ -223,14 +224,14 @@ def walk(browser, device, origin):
     assert promotion.value.ok, promotion.value.text()
     assert "指定排程" in impact[0] and "不移轉" in impact[0]
     owner.wait_for_selector('[data-act="set-primary"][data-worker="omi"]')
-    owner.click('.nav-item[data-tab="home"]')
+    owner.click('.nav-btn:visible[data-tab="home"]')
     owner.click('[data-act="open-composer"]')
     assert owner.input_value("#main-composer-input") == "原助理委託"
     choose("fixture-second")
     assert owner.input_value("#main-composer-input") == "僅給第二位助理"
     assert owner.is_checked("#composer-private-only")
     owner.reload(wait_until="networkidle")
-    assert "松子" in owner.inner_text(".welcome")
+    assert "松子" in owner.text_content(".sidebar-foot")
     owner.click('[data-act="open-composer"]')
     assert not owner.input_value("#main-composer-input")
     guest.click('.mob-nav [data-tab="access"]')

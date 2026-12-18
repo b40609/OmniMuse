@@ -2,9 +2,10 @@
 // Preserves strict taskId / attemptId isolation, dynamic multi-member worker registry,
 // privacy-by-default redaction for owner views, and mutual-lending guardrails.
 
+import { replaceFile } from './atomic.mjs';
 import { emptyDesk } from './continuity.mjs';
 import { randomUUID, createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ATTEMPT_STATUSES,
@@ -48,7 +49,7 @@ function defaultState() {
 function atomicWriteJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 // Privacy-by-default redaction: owner sees friend task metadata & resource usage,
@@ -107,6 +108,7 @@ export function redactTaskForOwner(task, { unlocked = false, inspection = null }
     contextSlice: null,
     attempts: (task.attempts || []).map(a => ({
       ...a,
+      attachments: undefined,
       summary: a.summary ? REDACTED_TEXT : null,
       error: a.error ? '[已遮罩]' : null,
       revisionFeedback: a.revisionFeedback ? REDACTED_TEXT : null,
@@ -676,9 +678,10 @@ export class OrchestratorLedger {
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
     if (patch.review) attempt.review = patch.review;
     if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
-    if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, 4000) : null;
+    if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, task.ownerMemberId===OWNER_MEMBER_ID && !task.grantId ? 64000 : 4000) : null;
     if (Array.isArray(patch.attachments)) {
       const seenSha = new Set();
+      const ids = new Set();
       const clean = [];
       for (const raw of patch.attachments) {
         if (!raw || typeof raw !== 'object') continue;
@@ -686,13 +689,9 @@ export class OrchestratorLedger {
         const mime = String(raw.mime || 'application/octet-stream').trim().toLowerCase().slice(0, 80);
         if (!name || /(?:html|svg|javascript|ecmascript|script)/i.test(mime)) continue;
         const size = Number.isInteger(raw.size) && raw.size >= 0 ? raw.size : 0;
-        const sha256 = typeof raw.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256.trim())
+        let sha256 = typeof raw.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256.trim())
           ? raw.sha256.trim().toLowerCase()
           : null;
-        if (sha256) {
-          if (seenSha.has(sha256)) continue;
-          seenSha.add(sha256);
-        }
         const previewText = typeof raw.previewText === 'string' && raw.previewText.trim()
           ? raw.previewText.slice(0, 4000)
           : null;
@@ -700,8 +699,14 @@ export class OrchestratorLedger {
           /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(raw.dataUrl)
           ? raw.dataUrl
           : null;
+        if (dataUrl) sha256=createHash('sha256').update(Buffer.from(dataUrl.split(',')[1],'base64')).digest('hex');
+        if (sha256 && seenSha.has(sha256)) continue;
+        if (sha256) seenSha.add(sha256);
+        let id=typeof raw.id === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(raw.id) ? raw.id : 'att-'+(clean.length+1);
+        while (ids.has(id)) id=randomUUID();
+        ids.add(id);
         clean.push({
-          id: typeof raw.id === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(raw.id) ? raw.id : `att-${clean.length + 1}`,
+          id,
           name,
           mime,
           size,
@@ -712,6 +717,7 @@ export class OrchestratorLedger {
         if (clean.length >= 8) break;
       }
       attempt.attachments = clean;
+      attempt.attachmentVersion = 1;
     }
     if (patch.error !== undefined) attempt.error = patch.error ? String(patch.error).slice(0, 1000) : null;
     if (attempt.status === 'done' && task.requiresFile && !attempt.verifiedArtifactId) {

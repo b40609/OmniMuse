@@ -7,7 +7,7 @@ import { transfer } from './transfer.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
 import { reviewedSkills } from './native/assignment.mjs';
-import { changeLesson, lessonView } from './native/guidance.mjs';
+import { assignmentSkills, changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
 import { requirementsFor, missingRequirements } from './native/requirements.mjs';
 import { OWNER_MEMBER_ID, PolicyError, decideRoute, sharingAllowed } from './policy.mjs';
@@ -272,6 +272,7 @@ export function createOrchestratorHandler({
     return { ...access, allowedWorkerIds: access.allowedWorkerIds.filter(id => {
       if (id === 't3') return true;
       const binding = nativeStore.getActiveBindingForWorker(id);
+      if (binding?.intakePaused) return false;
       const owner = state.workers[id]?.ownerMemberId;
       if (!body.live && !binding) return owner === actor && (id === state.primaryWorkerId || sharingAllowed(body));
       return owner === actor && (id === state.primaryWorkerId ? isReady(binding, owner)
@@ -304,6 +305,8 @@ export function createOrchestratorHandler({
     const targetWorker = preview.target ? state.workers[preview.target] : null;
     const isCrossMember = targetWorker && (targetWorker.ownerMemberId || OWNER_MEMBER_ID) !== actorMemberId;
 
+    if (preview.target && nativeStore.getActiveBindingForWorker(preview.target)?.intakePaused)
+      throw new PolicyError('route-refused','這位助理已暫停接單，請先恢復接單。');
     if (body.requireContact) checkTransferTarget(preview.target,body.expectedBindingId,state,nowMs);
     const sources = isOwner
       ? allowedSources(state,body.project)
@@ -399,13 +402,15 @@ export function createOrchestratorHandler({
           if (src === 'omnikeep' && managedOmniKeepReader) return omnikeepEnabled;
           return true;
         });
+        summary.assignmentSkills=assignmentSkills;
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
             waitingForPoll(b, state.tasks, nowMs),
         }));
         const primary = nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
-        summary.brain = primary ? gadgetBrain.summaryFor(primary.bindingId) : null;
+        summary.brain = isReady(primary,OWNER_MEMBER_ID) && !primary.profileDisabled &&
+          !['project','fresh'].includes(state.desk.mode) ? gadgetBrain.summaryFor(primary.bindingId) : null;
         if (isReady(primary,OWNER_MEMBER_ID)) {
           summary.reviewedSkills = reviewedSkills(state,primary,summary.nativeBindings
             .filter(b=>!b.isPrimary && isReady(b,OWNER_MEMBER_ID)).map(b=>b.bindingId));
@@ -681,7 +686,11 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && sub === '/routines') {
         const body = await readJsonBody(req);
         if (body.sourceVersion) {
-          requireVersion(ledger.load().tasks, body.sourceVersion);
+          const {task,a}=requireVersion(ledger.load().tasks, body.sourceVersion);
+          if (a.worker!==body.requestedTarget || !a.bindingId || task.team || a.grantId ||
+              a.uncertainExternalAction || a.progressShareable===false ||
+              nativeStore.getActiveBindingForWorker(a.worker)?.bindingId!==a.bindingId)
+            throw new PolicyError('route-refused','排程來源只限原自有助理與原連線。');
         }
         const pin = body.requestedTarget && body.requestedTarget !== 'auto'
           ? ledger.recipient(body.requestedTarget, body).bindingId : undefined;
@@ -759,6 +768,34 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method==='POST' && sub==='/native/skills') {
+        const body=await readJsonBody(req);
+        const active=nativeStore.getActiveBindingForWorker(body.workerId);
+        const choices=body.choices;
+        if (!isReady(active,OWNER_MEMBER_ID) || active.bindingId!==body.bindingId ||
+            (active.skillPolicy?.revision ?? 0)!==body.revision || !choices || typeof choices!=='object' ||
+            Array.isArray(choices) || Object.entries(choices).some(([id,choice])=>
+              !assignmentSkills.some(s=>s.id===id) || !['prefer','exclude'].includes(choice)))
+          throw new PolicyError('revision-refused','請重新核對分工條件。');
+        nativeStore.mutate(s=>{ s.bindings[active.bindingId].skillPolicy={
+          revision:body.revision+1, choices, updatedAt:new Date().toISOString()
+        }; });
+        sendJson(res,200,{ok:true});
+        return true;
+      }
+
+      if (req.method==='POST' && sub==='/native/intake') {
+        const body=await readJsonBody(req);
+        const active=nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!isReady(active,OWNER_MEMBER_ID) || active.bindingId!==body.bindingId ||
+            typeof body.paused!=='boolean' || Boolean(active.intakePaused)===body.paused)
+          throw new PolicyError('revision-refused','接單狀態已變更，請重新核對。');
+        nativeStore.mutate(s=>{ s.bindings[active.bindingId].intakePaused=body.paused; });
+        ledger.appendEvent('native-intake',{bindingId:active.bindingId,paused:body.paused});
+        sendJson(res,200,{ok:true});
+        return true;
+      }
+
       if (req.method==='POST' && sub==='/native/profile-sync') {
         const body=await readJsonBody(req);
         const b=nativeStore.getActiveBindingForWorker(body.workerId);
@@ -813,6 +850,7 @@ export function createOrchestratorHandler({
         const result = await gadgetIdentity.syncWorker(b.workerId, b.bindingId, { preferLight: body.preferLight === true });
         if (!result.ok) {
           const messages = {
+            'brain-empty':'未讀到任何大腦檔案，已保留前次同步。',
             'profile-sync-disabled': '此連線已停用原生資料同步，請先允許同步再重試',
             'gadget-credentials-missing': '尚未設定官方 Muse Gadget 配對憑證，請先匯入官方配對檔',
             'gadget-auth-rejected': '官方 Muse Gadget 憑證已遭拒或過期，請重新配對',
@@ -847,7 +885,8 @@ export function createOrchestratorHandler({
         const state = ledger.load();
         const workerId = parsedUrl.searchParams.get('workerId') || state.primaryWorkerId;
         const b = nativeStore.getActiveBindingForWorker(workerId);
-        if (!b || b.ownerMemberId !== OWNER_MEMBER_ID) {
+        if (!isReady(b,OWNER_MEMBER_ID) || b.profileDisabled || ['fresh','project'].includes(state.desk.mode) ||
+            (parsedUrl.searchParams.has('bindingId') && b.bindingId!==parsedUrl.searchParams.get('bindingId'))) {
           throw new PolicyError('unknown-worker', '找不到可用的自有 Muse 連線');
         }
         const filePath = parsedUrl.searchParams.get('path');
@@ -876,11 +915,17 @@ export function createOrchestratorHandler({
         if (!isReady(b, OWNER_MEMBER_ID) || (body.bindingId && b.bindingId !== body.bindingId)) {
           throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
         }
-        const result = await gadgetBrain.syncWorker(b.workerId, b.bindingId, { forceBackup: body.forceBackup === true });
+        if (['fresh','project'].includes(state.desk.mode)) throw new PolicyError('revision-refused','此記憶模式不讀取原生大腦。');
+        const result = await gadgetBrain.syncWorker(b.workerId, b.bindingId, { forceBackup: body.forceBackup === true,
+          canSave:()=>!['fresh','project'].includes(ledger.load().desk.mode) });
+        const current=nativeStore.getActiveBindingForWorker(workerId);
+        if (!isReady(current,OWNER_MEMBER_ID) || current.bindingId!==b.bindingId || current.profileDisabled ||
+            ['fresh','project'].includes(ledger.load().desk.mode)) throw new PolicyError('revision-refused','連線或記憶模式已變更。');
         if (!result.ok) {
           const messages = {
+            'brain-empty':'未讀到任何大腦檔案，已保留前次同步。',
             'profile-sync-disabled': '此連線已停用原生資料同步，請先允許同步再重試',
-            'gadget-credentials-missing': '尚未設定官方 Muse 裝置配對憑證，請先在連線與權限匯入官方配對檔',
+            'gadget-credentials-missing': '請先在助理與連線匯入官方配對檔',
             'gadget-auth-rejected': '官方 Muse 裝置憑證已過期或遭拒，請重新配對',
             'gadget-vm-unavailable': '目前你的 Muse 處於休眠或離線，先在 Muse App 喚醒一下即可讀取',
             'gadget-noise-failed': '無法建立官方 Muse 加密連線',
@@ -897,7 +942,7 @@ export function createOrchestratorHandler({
           okCount: result.okCount,
           backupCreated: result.backupCreated,
         });
-        sendJson(res, 200, { ok: true, ...result });
+        sendJson(res, 200, { ok: true, ...result, bindingId:b.bindingId });
         return true;
       }
 
@@ -909,10 +954,12 @@ export function createOrchestratorHandler({
         if (!b || b.ownerMemberId !== OWNER_MEMBER_ID || (body.bindingId && b.bindingId !== body.bindingId)) {
           throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
         }
+        if (b.profileDisabled || ['fresh','project'].includes(state.desk.mode) || body.bindingId!==b.bindingId)
+          throw new PolicyError('revision-refused','請核對同步設定與記憶模式。');
         const created = gadgetBrain.createBackup(b.bindingId, typeof body.reason === 'string' ? body.reason.slice(0, 60) : 'manual-snapshot');
         if (!created) throw new PolicyError('revision-refused', '尚未同步過大腦設定檔，請先點「同步大腦」');
         ledger.appendEvent('native-brain-backup', { workerId: b.workerId, bindingId: b.bindingId, backupId: created.backup.backupId });
-        sendJson(res, 200, { ok: true, ...created, summary: gadgetBrain.summaryFor(b.bindingId) });
+        sendJson(res, 200, { ok:true, backupCount:created.backupCount, summary:gadgetBrain.summaryFor(b.bindingId) });
         return true;
       }
 
@@ -924,6 +971,8 @@ export function createOrchestratorHandler({
         if (!b || b.ownerMemberId !== OWNER_MEMBER_ID || (body.bindingId && b.bindingId !== body.bindingId)) {
           throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
         }
+        if (!isReady(b,OWNER_MEMBER_ID) || b.profileDisabled || state.desk.mode!=='normal' || body.bindingId!==b.bindingId)
+          throw new PolicyError('revision-refused','請核對連線，僅一般記憶模式可記下方法與準備更新。');
         if (body.action === 'add') {
           let practice;
           try {
@@ -1298,12 +1347,14 @@ export function createOrchestratorHandler({
         const { allowedWorkerIds, grantsByWorker } = dispatchAccess(OWNER_MEMBER_ID, state, body);
         const preview = decideRoute({ ...body, actorMemberId: OWNER_MEMBER_ID, allowedWorkerIds, grantsByWorker }, state);
         const targetWorker = preview.target ? state.workers[preview.target] : null;
+        if (preview.target && nativeStore.getActiveBindingForWorker(preview.target)?.intakePaused)
+          throw new PolicyError('route-refused','這位助理已暫停接單，請先恢復接單。');
         if (body.live === true && preview.target === 't3' && !body.projectPath?.trim()) {
           throw new PolicyError('route-refused', '請指定本機專案路徑');
         }
         if (body.requireReady && preview.target !== 't3' &&
             !isReady(nativeStore.getActiveBindingForWorker(preview.target), targetWorker?.ownerMemberId)) {
-          throw new PolicyError('route-refused', '這位 Muse 還沒連線，請到「我的 Muse」確認');
+          throw new PolicyError('route-refused', '這位 Muse 還沒連線，請到「助理與連線」確認');
         }
         // Quick dispatch must still have a responsive, explicitly pinned recipient.
         // Advanced dispatch keeps its explicit queue-for-later option.

@@ -94,7 +94,7 @@ def walk(browser, device, origin):
                     scrollTo(0,0);
                     const coveredSel = document.querySelector('.drawer-scrim')
                       ? '.drawer-panel button'
-                      : '.topbar button, .app-nav button';
+                      : '.toolbar button, .nav-btn';
                     const panel = document.querySelector('.drawer-panel');
                     const panelRect = panel ? panel.getBoundingClientRect() : null;
                     for (const button of document.querySelectorAll(coveredSel)) {
@@ -109,14 +109,14 @@ def walk(browser, device, origin):
                     }
                     const root = getComputedStyle(document.documentElement);
                     const body = getComputedStyle(document.body);
-                    const el = document.querySelector('.welcome, .composer-box, .artifact-workspace, .onboarding-stage');
+                    const el = document.querySelector('.glass-card, .composer-box, .artifact-workspace, .onboarding-stage');
                     const maxY = document.documentElement.scrollHeight - innerHeight;
                     scrollTo(0, 200);
                     const scroll = maxY <= 0 || scrollY > 0;
                     scrollTo(0,0);
                     return [body.backgroundColor,root.getPropertyValue('--r-lg').trim(),
                       body.fontFamily,body.fontSize,
-                      getComputedStyle(document.querySelector('.btn-primary,.btn-secondary:not(.welcome-add)')).paddingLeft,
+                      getComputedStyle(document.querySelector('.btn-primary,.btn-secondary')).paddingLeft,
                       scroll,el!==null];
                 }""")
                 expected_bg = {
@@ -125,9 +125,9 @@ def walk(browser, device, origin):
                     "dark": "rgb(16, 19, 26)",
                 }[theme]
                 assert style[0] == expected_bg, (theme, style)
-                assert style[1] == "10px", style
+                assert style[1] == ("10px" if theme == "glass" else "20px"), style
                 assert "IBM Plex Sans" in style[2] and style[3:] == [
-                    "13.34px",
+                    "13.34px" if theme == "glass" else "14.5px",
                     "16px",
                     True,
                     True,
@@ -151,13 +151,13 @@ def walk(browser, device, origin):
     assert page.locator("#main-composer-input").evaluate(
         "el=>el===document.activeElement"
     )
-    assert page.locator(".nav-item > span:first-of-type").all_inner_texts() == [
-        "首頁",
-        "任務",
-        "成果",
-        "我的 Muse",
+    assert page.locator(".nav-btn:visible > span:first-of-type").all_inner_texts() == [
+        "今日待決",
+        "成果室",
+        "大腦與學習",
+        "助理與連線",
     ]
-    assert "主助理" in page.inner_text(".welcome")
+    assert "主助理" in page.text_content(".sidebar-foot")
     page.click('[data-act="close-composer"]')
     check("home")
     page.click('[data-act="open-composer"]')
@@ -194,7 +194,8 @@ def walk(browser, device, origin):
     assert "執行中" in page.inner_text("main")
     check("working")
     fixture("ask")
-    page.click('.nav-item[data-tab="tasks"]')
+    page.click('.nav-btn:visible[data-tab="home"]')
+    page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
     page.locator('[data-act="select-task"]').first.click()
     page.locator('[data-act="focus-question"]').first.click()
     page.wait_for_selector(".reply-input")
@@ -243,7 +244,7 @@ def walk(browser, device, origin):
     )
     page.get_by_text("回到任務討論", exact=True).click()
     assert "你的決定：按年" in page.inner_text(".timeline-list")
-    page.click('.nav-item[data-tab="home"]')
+    page.click('.nav-btn:visible[data-tab="home"]')
     page.click('[data-act="open-composer"]')
     page.fill("#main-composer-input", "限原本的帳號")
     fixture("rebind")
@@ -258,7 +259,7 @@ def walk(browser, device, origin):
     print(
         "P1 OK · WebKit",
         browser.version,
-        "· 6 states × 4 widths × 2 themes · stale reply, discussion, delivery",
+        "· 6 states × 4 widths × 3 themes · stale reply, discussion, delivery",
     )
     ctx.close()
 

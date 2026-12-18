@@ -2005,3 +2005,27 @@ test('D03 D07 D14 D15 來源交辦限定單一接收者，建單、接單與回�
   ledger.bindingForWorker=()=>({bindingId:'replaced'});
   assert.throws(()=>ledger.requestRevision(ids.taskId,{feedback:'調整內容'}),/指定來源限原連線/);
 });
+
+test('D10.09 D14 paused intake fences claims, long native delivery keeps attachments, revocation is repeatable',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const w=await pair({workerId:'omi'});
+  const who={workerId:w.workerId,bindingId:w.bindingId};
+  const {json:{task,attempt}}=await owner('tasks',{title:'長文',prompt:'整理報告',requestedTarget:'omi'});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await owner('native/intake',{...who,paused:true})).status,200);
+  assert.deepEqual((await w.poll()).queuedTasks,[]);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  assert.equal((await owner('native/intake',{...who,paused:false})).status,200);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  await owner('native/intake',{...who,paused:true});
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'x'.repeat(64001)})).status,409);
+  const summary='內容'.repeat(3000)+'尾端限制';
+  const attachments=[{name:'附錄.txt',mime:'text/plain',previewText:'資料表'},{name:'bad.svg',mime:'image/svg+xml'}];
+  assert.equal((await w.cmd('task.complete',{...ids,summary,attachments})).status,200);
+  const saved=srv.handler.ledger.getTask(task.taskId).attempts[0];
+  assert.equal(saved.summary,summary);
+  assert.deepEqual(saved.attachments.map(a=>a.name),['附錄.txt']);
+  for(let i=0;i<2;i++) assert.equal((await owner('native/bindings/'+w.bindingId+'/revoke',{})).status,200);
+  assert.equal((await owner('status')).status,200);
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts[0].summary,summary);
+});

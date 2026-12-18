@@ -1,8 +1,9 @@
 // Durable atomic state store for OmniMuse Native Muse protocol.
 // Zero PostgreSQL, zero plaintext secrets on disk (all tickets, codes, tokens stored as SHA-256 hashes).
 
+import { replaceFile } from '../atomic.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const NATIVE_SCHEMA_VERSION = 1;
@@ -50,7 +51,7 @@ function defaultState() {
 function atomicWriteJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  replaceFile(tmp, filePath);
 }
 
 export class NativeProtocolStore {
@@ -317,7 +318,7 @@ export class NativeProtocolStore {
       b.updatedAt = nowIso;
       b.stopBoundary = {
         ...b.stopBoundary,
-        status: b.stopBoundary.status === 'worker_quiescent' ? 'worker_quiescent' : 'cannot_confirm',
+        status: b.stopBoundary?.status === 'worker_quiescent' ? 'worker_quiescent' : 'cannot_confirm',
         nativeEffectsUnknown: true,
         updatedAt: nowIso,
       };

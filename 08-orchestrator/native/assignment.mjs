@@ -70,13 +70,14 @@ export function reviewedSkills(state,primary,helpers) {
 }
 
 export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId = 'omi', skill, requested, assigned, reserved, statsBySkill, resets }) {
+  if (skill) candidates=candidates.filter(w=>w.choices?.[skill.id]!=='exclude');
   if (requested) return { target: candidates.find(w => w.id === requested), reason: '依分工計畫指定' };
   const pool = candidates.filter(w => w.id !== reserved);
   const unused = pool.filter(w => !assigned.has(w.id));
   const stats = skill ? statsBySkill?.get(skill.id) ?? history(tasks, bindingId, skill.id, primaryWorkerId, resets) : new Map();
   if (skill) statsBySkill?.set(skill.id, stats);
   const ranked = (unused.length ? unused : pool).map(w => {
-    const match = skill && (w.specialty?.includes(skill.title) || skillFor(w.specialty || '')?.id === skill.id);
+    const match = skill && (w.choices?.[skill.id]==='prefer' || w.specialty?.includes(skill.title) || skillFor(w.specialty || '')?.id === skill.id);
     const { first, total } = stats.get(w.bindingId) || { first: 0, total: 0 };
     // Shrink small samples towards neutral. Two extra active jobs offset a specialty.
     const score = (match ? 2 : 0) + (2 * first - total) / (total + 2) - w.active;

@@ -1,7 +1,7 @@
 // Only owner-approved records may cross from the workspace into a pinned native attempt.
 import { randomUUID } from 'node:crypto';
 import { PolicyError } from './policy.mjs';
-import { requireVersion } from './library.mjs';
+import { requireVersion, versionOf } from './library.mjs';
 import { protectAdoption } from './collaboration.mjs';
 
 export const emptyDesk = () => ({
@@ -159,6 +159,59 @@ function impacted(state,id) {
     plans:state.desk.plans.filter(p=>p.steps.some(s=>ids.has(s.ref))).map(p=>p.title),
   };
 }
+// Only count confirmed, owner-authored corrections. Never retain free text in a suggestion.
+const patterns = [
+  ['conclusion','格式','先列結論，再補充依據。',/先(?:給|列|寫|講|說|看|放|提供)?(?:出|我|一句)?結論|結論(?:放前面|先行)/],
+  ['concise','格式','精簡內容，保留重點。',/精簡|簡短一點|不要寫那麼長|縮短篇幅/],
+  ['evidence','核對方式','附上資料來源，標註未驗證事項。',/(?:標明|列出|附上|補上|註明)(?:資料|原始)?來源/],
+  ['currency','核對方式','保留原幣，註明換算依據。',/保留原幣|保留原始幣別/],
+  ['language','語言','使用繁體中文。',/(?:改用|使用|請用|改成)(?:繁體中文|繁中)/],
+];
+
+export function learningView(ctx) {
+  const {state,store,library}=ctx;
+  const workerId=state.primaryWorkerId;
+  const bindingId=store.getActiveBindingForWorker(workerId)?.bindingId;
+  if (!readyOwner(state,store,workerId,bindingId)) return null;
+  const settings=state.desk.learning?.[bindingId];
+  const view={workerId,bindingId,enabled:!!settings?.enabled,suggestions:[],outcomes:[]};
+  if (!view.enabled || !['normal','project'].includes(state.desk.mode)) return view;
+  const groups=new Map();
+  for (const task of state.tasks) {
+    const project=task.project||'';
+    if (!ownerTask(task) || task.redacted || task.requiresPersonalContext || task.roomId || task.team ||
+        task.executorMemberId!=='owner' || (state.desk.mode==='project' && !project)) continue;
+    const a=current(task);
+    if (!a || a.worker!==workerId || a.bindingId!==bindingId || a.status!=='done' || a.grantId ||
+        a.uncertainExternalAction || a.progressShareable===false || library.adopted[task.taskId]?.id!==versionOf(a)) continue;
+    for (const id of task.workspace?.sources||[]) {
+      const rule=state.desk.rules.find(r=>r.id===id && r.learned && r.bindingId===bindingId && (!r.project || r.project===project));
+      if (!rule) continue;
+      let row=view.outcomes.find(r=>r.id===id);
+      if (!row) view.outcomes.push(row={id,value:rule.value,project:rule.project,total:0,first:0});
+      row.total++;
+      if (!task.revisions?.length) row.first++;
+    }
+    const feedback=a.revisionFeedback?.trim();
+    if (!feedback || !task.attempts.some(old=>old.attemptId===a.revisionFromAttemptId && old.bindingId===bindingId && !old.grantId) ||
+        /不要先|別先|不必|不用|不需|取消|不要精簡|不要保留|不要使用|刪除|付款|授權|分享|發送|密碼|金鑰/.test(feedback)) continue;
+    for (const [code,field,value,pattern] of patterns) {
+      const id=JSON.stringify([project,code]);
+      if (!pattern.test(feedback) || settings.muted?.includes(id)) continue;
+      const item=groups.get(id)||{id,field,value,project,count:0};
+      item.count++;
+      groups.set(id,item);
+    }
+  }
+  for (const item of groups.values()) {
+    if (item.count<3 || item.count<=(settings.skipped?.[item.id]||0)) continue;
+    if (state.desk.rules.some(r=>r.bindingId===bindingId && r.field===item.field &&
+        (!r.project || r.project===item.project) && (r.disabled || r.value===item.value))) continue;
+    view.suggestions.push(item);
+  }
+  return view;
+}
+
 export function deskView(ctx) {
   const {state,store,now}=ctx;
   const d=state.desk;
@@ -172,7 +225,7 @@ export function deskView(ctx) {
     const key=JSON.stringify([status,task?.currentAttemptId,task?.pendingQuestion?.requestId,task?.updatedAt]);
     return {...w,status,key,changed:!w.paused && w.until>now && w.seen!==key,expired:w.until<=now};
   });
-  return {...d,rules,references,tracks,plans:d.plans.map(p=>({...p,steps:p.steps.map(s=>({
+  return {...d,learning:learningView(ctx),rules,references,tracks,plans:d.plans.map(p=>({...p,steps:p.steps.map(s=>({
     ...s,issue:s.ref ? references.find(r=>r.id===s.ref)?.issue ?? '來源已移除' : '',
   }))}))};
 }
@@ -185,6 +238,32 @@ export function changeDesk(ctx,body) {
   const find=list=>list.find(r=>r.id===body.id) || refuse('項目已變更。');
   const action=body.action;
   if (action==='mode') d.mode=member(['normal','read','fresh','project'],body.mode);
+  else if (action==='learning') {
+    const view=learningView(ctx);
+    if (!view || view.bindingId!==body.bindingId || view.workerId!==body.workerId) refuse('請重新核對主助理。');
+    const prefs=d.learning ??= {};
+    const settings=prefs[view.bindingId] ??= {enabled:false,muted:[],skipped:{}};
+    if (body.choice==='enable' || body.choice==='disable') {
+      if (body.choice==='enable' && (body.confirm!==true || !['normal','project'].includes(d.mode))) refuse('請先確認記憶模式與學習範圍。');
+      settings.enabled=body.choice==='enable';
+    } else {
+      const item=find(view.suggestions);
+      if (body.choice==='mute') settings.muted.push(item.id);
+      else if (body.choice==='skip') settings.skipped[item.id]=item.count;
+      else {
+        const scope=member(['assistant','project'],body.choice);
+        if (scope==='project' && !item.project) refuse('沒有指定專案。');
+        const target=scope==='project'?item.project:'';
+        if (d.rules.some(r=>r.bindingId===view.bindingId && r.field===item.field && r.project===target && r.scope===scope))
+          refuse('已有同欄位偏好，請先到工作資料確認是否保留。');
+        changeDesk(ctx,{action:'rule',revision:d.revision,workerId:view.workerId,bindingId:view.bindingId,
+          field:item.field,value:item.value,scope,project:target,confirm:body.confirm,days:30});
+        d.rules.at(-1).learned=true;
+        settings.muted.push(item.id);
+        return;
+      }
+    }
+  }
   else if (action==='rule' || action==='reference') {
     const {workerId,bindingId}=body;
     if (!readyOwner(state,store,workerId,bindingId) || body.confirm!==true) refuse('請確認對象與記住範圍。');
