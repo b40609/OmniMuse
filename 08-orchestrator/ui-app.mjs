@@ -609,6 +609,8 @@ export function buildUiClientScript(labelsJson) {
         silent=false;
       }
       state.tasks = tasksRes.tasks || [];
+      if (document.querySelector('.source-links') &&
+          JSON.stringify(state.library?.links)!==JSON.stringify(tasksRes.library?.links)) silent=false;
       state.library = tasksRes.library || state.library;
       state.routines = routinesRes.routines || [];
       state.membersData = membersRes;
@@ -1312,6 +1314,35 @@ export function buildUiClientScript(labelsJson) {
       tabs + '</div><div class="split-columns">' + list + detail + '</div>';
   }
 
+  function renderSourceLinks(task) {
+    const links=state.library?.links;
+    const node=links?.[task.taskId];
+    if (!node) return '';
+    const byId=new Map(ownRootTasks().map(t=>[t.taskId,t]));
+    const open=(id,label)=>'<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="'+
+      esc(id)+'">'+esc(label)+'</button>';
+    let html=node.unavailable?'<p>原引用版本或連線已失效，無法核對來源。</p>':'';
+    const source=node.source;
+    if (source && byId.has(source.taskId)) {
+      html+='<p>引用「'+esc(byId.get(source.taskId).title)+'」第 '+source.number+' 版</p>'+
+        open(source.attemptId,'查看引用版');
+      if (source.latestAttemptId) html+=open(source.latestAttemptId,'查看新版 · 第 '+source.latestNumber+' 版');
+      if (node.needsReview) html+='<p class="status-tag warm">'+
+        (source.latestAttemptId?'原件已有新版':'上游來源已有新版，請從引用版回溯')+'，請核對。仍保留原引用。</p>';
+    }
+    if (node.children.length) {
+      html+='<strong>衍生工作</strong>';
+      for (const child of node.children) {
+        const derived=byId.get(child.taskId);
+        if (!derived) continue;
+        html+='<button type="button" class="flat-row row-col" data-act="open-task" data-task="'+esc(child.taskId)+'">'+
+          '<strong>'+esc(derived.title)+'</strong><span>引用第 '+child.number+' 版 · '+esc(taskStatusLabel(derived))+
+          (links[child.taskId]?.needsReview?' · 來源更新待核對':'')+'</span></button>';
+      }
+    }
+    return html?'<section class="decision-facts source-links" aria-label="來源與衍生工作">'+html+'</section>':'';
+  }
+
   function renderTasks() {
     const phone = isPhone();
     const roots = ownRootTasks().filter(t => {
@@ -1474,6 +1505,7 @@ export function buildUiClientScript(labelsJson) {
             '<span class="muted tabular">' + esc(task.taskId) + '</span>' +
           '</div>' +
           '<h2 class="mt-sm">' + esc(task.title) + '</h2>' +
+          renderSourceLinks(task) +
           (task.sourcePin ? '<p>指定來源 · ' + (task.sourcePin.source==='muse'?'Muse 原生':'OmniKeep') +
             ' · 版本 ' + esc(task.sourcePin.version) + ' · 僅原連線可讀。若來源失效，請停止後重新選擇。</p>' : '') +
           '<div class="lifecycle-track" role="list">' +
@@ -1662,6 +1694,7 @@ export function buildUiClientScript(labelsJson) {
           '<span class="muted">' + esc(workerLabel(sel.attempt.worker)) + ' · ' + fmtTime(sel.attempt.updatedAt) + '</span>' +
         '</div>' +
         '<h2 class="mt-sm">' + esc(sel.task.title) + '</h2>' +
+        renderSourceLinks(sel.task) +
         '<p class="muted">任務討論 · 原對話未連接，可複製全文回原對話。</p>' +
         '<details class="inline-details"><summary>交件與驗收紀錄 · ' + (sel.meta?.adopted ?
           (sel.meta.adopted.length===lines.length?'整份已定案':'部分採用') : '待驗收') + '</summary>' +
@@ -1854,7 +1887,7 @@ export function buildUiClientScript(labelsJson) {
           }).join('') + '<button class="btn-secondary" data-act="save-notifications">儲存這台裝置的通知設定</button></details>' +
           (notices.length ? notices.map(n =>
             '<div class="flat-row row-wrap">' +
-              '<div class="row-main"><strong><span class="status-tag ' + (levelCls[n.level] || 'neutral') + '">' + (levelMeta[n.level] || '通知') + '</span> ' + esc(n.label) + '</strong><small>' + fmtTime(n.time) + '</small></div>' +
+              '<div class="row-main"><strong><span class="status-tag ' + (levelCls[n.level] || 'neutral') + '">' + (n.sourceUpdate?'來源更新':levelMeta[n.level] || '通知') + '</span> ' + esc(n.label) + '</strong><small>' + fmtTime(n.time) + '</small></div>' +
               '<div class="action-cluster">' +
                 (n.version ? '<button type="button" class="btn-secondary" data-act="open-notice-ver" data-ver="' + esc(n.version) + '" data-nid="' + esc(n.id) + '">前往查看</button>'
                   : n.taskId ? '<button type="button" class="btn-secondary" data-act="open-notice-task" data-task="' + esc(n.taskId) + '" data-nid="' + esc(n.id) + '">前往處理</button>' : '') +

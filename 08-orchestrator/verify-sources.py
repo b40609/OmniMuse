@@ -48,6 +48,16 @@ const reader={
         "routineTickMs:0,sourceReaders:{muse:reader,omnikeep:reader},",
     )
     .replace(
+        "    case 'done':",
+        """
+    case 'revised': {
+      const revision=ledger.listTasks().find(task=>task.revisions?.length);
+      ledger.recordAttemptUpdate(revision.taskId,revision.currentAttemptId,{status:'done',summary:'修正為 USD 65'});
+      break;
+    }
+    case 'done':""",
+    )
+    .replace(
         "  switch(req.url.slice(9)) {",
         "  if(req.url==='/fixture/calls') return res.end(JSON.stringify(calls));\n  switch(req.url.slice(9)) {",
     )
@@ -206,16 +216,47 @@ def verify(browser, device, origin):
     expect(box).to_contain_text("第 1 版")
     box.locator('[data-act="open-artifact"]').click()
     expect(page.locator(".paragraph").first).to_contain_text("USD 50")
+    page.click('[data-act="artifact-branch"]')
+    compose.fill("衍生摘要")
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as derived:
+        page.click("#composer-submit-btn")
+    assert derived.value.ok, derived.value.text()
+    child = derived.value.json()["task"]
+    assert child["sourceVersion"]
+    expect(compose).to_have_value("繼續上次的工作")
+    assert page.request.post(origin + "/fixture/revised").ok
+    page.reload(wait_until="networkidle")
+    catalog = page.request.get(origin + "/operator/api/tasks").json()["library"]
+    updates = [n for n in catalog["notices"] if n.get("sourceUpdate")]
+    assert [n["taskId"] for n in updates] == [child["taskId"]]
+    assert independent["taskId"] not in catalog["links"]
+    page.click('.nav-item[data-tab="artifacts"]')
+    page.locator(f'[data-act="select-artifact"][data-attempt="{original}#a2"]').click()
+    links = page.locator(".source-links")
+    expect(links).to_contain_text("來源更新待核對")
+    links.get_by_text("衍生摘要", exact=True).click()
+    expect(links).to_contain_text("仍保留原引用")
+    links.get_by_text("查看新版", exact=False).click()
+    expect(page.locator(".paragraph").first).to_contain_text("USD 65")
+    links.get_by_text("衍生摘要", exact=True).click()
+    links.get_by_text("查看引用版", exact=True).click()
+    expect(page.locator(".paragraph").first).to_contain_text("USD 50")
     assert page.request.post(origin + "/fixture/rebind").ok
+    revoked = page.request.get(origin + "/operator/api/tasks").json()["library"]
+    assert original not in revoked["links"]
+    assert revoked["links"][child["taskId"]]["unavailable"]
+    assert not any(n.get("sourceUpdate") for n in revoked["notices"])
     page.reload(wait_until="networkidle")
     compose.fill("繼續上次的工作")
     expect(box).to_contain_text("沒有符合")
-    assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 3
+    assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 4
     assert not errors, errors
     print(
         "WebKit",
         browser.version,
-        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, resume zero/one/many, no duplicate, blank, previous version, rebind, 0 errors",
+        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, resume zero/one/many, no duplicate, blank, previous version, rebind, 0 errors, source lineage v1/v2",
     )
 
 

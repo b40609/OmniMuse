@@ -21,8 +21,71 @@ export function requireVersion(tasks, id) {
   conflict('原交件已變更或無法存取，請重新整理後核對版本。');
 }
 
+// Recompute from immutable version references. A missing edge must not reveal a title or count.
+function sourceLinks(tasks, versions, bindingFor, add) {
+  const links=Object.create(null);
+  const outputs=new Map(), eligible=new Map(), bindings=new Map();
+  const owned=tasks.filter(t=>own(t) && !t.team && !t.grantId && !t.attempts.some(a=>a.grantId));
+  if (!owned.some(t=>t.sourceVersion)) return links;
+  for (const task of owned) {
+    const current=task.attempts.find(a=>a.attemptId===task.currentAttemptId);
+    if (!current?.bindingId ||
+        current.uncertainExternalAction || current.progressShareable===false) continue;
+    if (!bindings.has(current.worker)) bindings.set(current.worker,bindingFor?.(current.worker));
+    const b=bindings.get(current.worker);
+    if (b?.ownerMemberId!==OWNER_MEMBER_ID || b.status!=='ready' || b.bindingId!==current.bindingId) continue;
+    const publishedAttempts=task.attempts.filter(published);
+    const latest=publishedAttempts.at(-1);
+    const valid=a=>a.bindingId===current.bindingId && a.worker===current.worker &&
+      !a.grantId && !a.uncertainExternalAction && a.progressShareable!==false;
+    if (latest && !valid(latest)) continue;
+    eligible.set(task.taskId,{task,current});
+    for (const a of publishedAttempts.filter(valid))
+      outputs.set(versions[a.attemptId].id,{task,a,latest});
+  }
+  const entry=id=>links[id] ??= {children:[]};
+  for (const task of owned) {
+    if (!task.sourceVersion) continue;
+    const parent=outputs.get(task.sourceVersion);
+    const child=eligible.get(task.taskId);
+    if (!parent || !child || parent.task===task || task.allowSharing!==false ||
+        child.current.bindingId!==parent.a.bindingId || child.current.worker!==parent.a.worker) {
+      entry(task.taskId).unavailable=true;
+      continue;
+    }
+    const {a,latest}=parent;
+    const source={taskId:parent.task.taskId,attemptId:a.attemptId,number:versions[a.attemptId].number};
+    entry(task.taskId).source=source;
+    entry(parent.task.taskId).children.push({taskId:task.taskId,attemptId:a.attemptId,number:source.number});
+    if (a!==latest) {
+      source.latestAttemptId=latest.attemptId;
+      source.latestNumber=versions[latest.attemptId].number;
+    }
+  }
+  // Propagate one digest per path, parent first. No recursion or unbounded ancestry lists.
+  const queue=Object.keys(links).filter(id=>!links[id].source);
+  const updates=new Map();
+  for (const id of queue) {
+    const node=links[id];
+    for (const child of node.children) queue.push(child.taskId);
+    const source=node.source;
+    if (!source) continue;
+    const upstream=updates.get(source.taskId);
+    if (!source.latestAttemptId && !upstream) continue;
+    const latest=versions[source.latestAttemptId]?.id;
+    const change={digest:key(upstream?.digest,latest),time:latest?outputs.get(latest).a.updatedAt:upstream.time};
+    updates.set(id,change);
+    node.needsReview=true;
+    const {task,current}=eligible.get(id);
+    add(2,{taskId:id,sourceUpdate:true},change.digest,'來源已有新版，請核對「'+task.title+'」',
+      change.time,current.bindingId);
+  }
+  return links;
+}
+
 export class OwnerLibrary {
-  constructor(dataDir) {
+  constructor(dataDir,bindingFor) {
+    this.bindingFor=bindingFor;
     this.path = join(dataDir, 'owner-library.json');
   }
 
@@ -92,7 +155,8 @@ export class OwnerLibrary {
     }
     const last = data.last && versions[data.last.attemptId]?.id === data.last.id
       ? data.last : data.last ? { unavailable: true } : null;
-    return { versions, last, stale, deferred, wake,
+    const links=sourceLinks(tasks,versions,this.bindingFor,add);
+    return { versions, links, last, stale, deferred, wake,
       reminders: reminders.filter(r=>!r.completed).sort((a,b)=>a.due-b.due), notices: notices.sort((a,b) => a.level - b.level || Date.parse(b.time) - Date.parse(a.time)) };
   }
 

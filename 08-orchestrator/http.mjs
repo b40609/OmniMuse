@@ -90,7 +90,7 @@ export function createOrchestratorHandler({
   ledger.retainsPersonalAccess = worker => nativeStore.retainsPersonalAccess(worker);
   ledger.bindingForWorker = worker => nativeStore.getActiveBindingForWorker(worker);
   const routines = new RoutineStore(dataDir);
-  const library = new OwnerLibrary(dataDir);
+  const library = new OwnerLibrary(dataDir,ledger.bindingForWorker);
   const context = (state=ledger.load(),now=Date.now()) => ({
     state,store:nativeStore,library:library.load(),now,routines,
   });

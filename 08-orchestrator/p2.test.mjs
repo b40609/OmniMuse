@@ -230,3 +230,45 @@ test('D14.07 核准綁定內容與段落，新版未核准，改選保留舊紀�
   task.attempts[0].summary='已變更';
   assert.deepEqual(view().first.previousApprovals,[]);
 });
+
+test('D14.11 D07.08 原版與多層衍生關係、更新通知去重、換綁及失效隔離',()=>{
+  let bindingId='first';
+  const library=new OwnerLibrary(temp(),()=>({bindingId,ownerMemberId:'owner',status:'ready'}));
+  const original=root();
+  const derive=(parent,id)=>({...root(),taskId:id,title:id,currentAttemptId:id,allowSharing:false,
+    sourceVersion:versionOf(parent.attempts.at(-1)),attempts:[output(id,'PRIVATE_BODY')]});
+  const child=derive(original,'report'), leaf=derive(child,'slides');
+  const tasks=[leaf,child,original,{...derive(original,'friend'),ownerMemberId:'friend'},
+    {...derive(original,'hidden'),redacted:true},{...derive(original,'other'),grantId:'loan'}];
+  const view=()=>library.view(tasks,[]);
+  const alerts=()=>view().notices.filter(n=>n.sourceUpdate);
+  assert.deepEqual(view().links.root.children.map(x=>x.taskId),['report']);
+  assert.equal(view().links.slides.source.taskId,'report');
+  assert.deepEqual(alerts(),[]);
+  original.attempts.push({...output('second','修正金額'),status:'in_progress'});
+  original.currentAttemptId='second';
+  assert.deepEqual(alerts(),[]);
+  original.attempts.at(-1).status='done';
+  const before=structuredClone(tasks);
+  assert.deepEqual(view().links.report.source,{taskId:'root',attemptId:'first',number:1,
+    latestAttemptId:'second',latestNumber:2});
+  assert.equal(view().links.slides.needsReview,true);
+  assert.deepEqual(alerts().map(n=>n.taskId).sort(),['report','slides']);
+  assert.doesNotMatch(JSON.stringify(view().links),/PRIVATE_BODY|friend|hidden|other/);
+  for (const n of alerts()) library.change(tasks,[],{action:'dismiss',notice:n.id});
+  assert.deepEqual(alerts(),[]);
+  assert.deepEqual(tasks,before);
+  tasks.push(derive(original,'current'));
+  assert.equal(view().links.current.needsReview,undefined);
+  original.attempts.push(output('third','再次修正'));
+  original.currentAttemptId='third';
+  assert.equal(alerts().length,3);
+  bindingId='rebound';
+  assert.equal(view().links.root,undefined);
+  assert.equal(view().links.report.unavailable,true);
+  assert.deepEqual(alerts(),[]);
+  bindingId='first';
+  original.attempts[0].summary='被替換';
+  assert.equal(view().links.report.source,undefined);
+  assert.deepEqual(alerts().map(n=>n.taskId),['current']);
+});
