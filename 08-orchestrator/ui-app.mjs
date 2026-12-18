@@ -933,12 +933,12 @@ export function buildUiClientScript(labelsJson) {
     const noShareConflict = draft.privateOnly && (targetInfo.isLent || targetInfo.mode === 'project');
 
     const unreadDels = allDeliveries().filter(d => !d.meta?.read);
-    const activeTasks = ownRootTasks().filter(t => !['done', 'cancelled', 'stopped'].includes(t.status));
+    const activeTasks = ownRootTasks().filter(t => ['queued','dispatched','in_progress','waiting_input'].includes(t.status));
 
     const profile = profileFor(pid);
     const connection = !isReadyBinding(pBind) ? '尚未連接' : pLive ? '在線' : '等待查收';
     const statusLine = paused ? '已暫停派工' : decisions.length ? '有問題等你回覆' :
-      blockers.length ? '有工作受阻 · ' + blockers[0].reason :
+      blockers.length ? blockers.length + ' 件工作需要處理' :
       grantApprovals.length ? '有借用申請等你確認' :
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
       (state.preferences.greeting || '今天想做什麼？');
@@ -950,7 +950,10 @@ export function buildUiClientScript(labelsJson) {
         esc(LABELS.addMuse) + '</button></section>' +
       (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '') +
       (pBind && !profile ? '<p class="muted intro">顯示工作區名稱，還沒取得原生資料。</p>' : '') +
-      '<p class="welcome-line">' + esc(statusLine) + '</p>' +
+      (!paused && (decisions.length || blockers.length || grantApprovals.length || unreadDels.length || activeTasks.length)
+        ? '<button type="button" class="welcome-line work-jump" data-act="jump-work" data-section="'+
+          (decisions.length?'decision':blockers.length || grantApprovals.length?'attention':unreadDels.length?'unread':'current')+
+          '">'+esc(statusLine)+' ›</button>' : '<p class="welcome-line">'+esc(statusLine)+'</p>') +
       (profile?.introduction && !decisions.length ? '<p class="muted intro">' + esc(profile.introduction) + '</p>' : '') +
       (paused ? '<div class="alert-banner danger"><div class="alert-body">' + esc(state.summary.paused.reason || '派工暫停') +
         '</div><button type="button" class="btn-secondary" data-act="resume-all">恢復全域派工</button></div>' : '');
@@ -1015,7 +1018,7 @@ export function buildUiClientScript(labelsJson) {
       '<div class="verb-row">' +
         '<div class="verb-pills" role="group" aria-label="操作動詞">' +
           '<button type="button" class="pill-btn" data-act="set-verb" data-val="dispatch" aria-pressed="' + (state.composer.verb === 'dispatch') + '">交辦</button>' +
-          '<button type="button" class="pill-btn" data-act="set-verb" data-val="ask" aria-pressed="' + (state.composer.verb === 'ask') + '">詢問</button>' +
+          '<button type="button" class="pill-btn" data-act="set-verb" data-val="ask" aria-pressed="' + (state.composer.verb === 'ask') + '">複製提問</button>' +
           '<button type="button" class="pill-btn" data-act="set-verb" data-val="search" aria-pressed="' + (state.composer.verb === 'search') + '">搜尋</button>' +
         '</div>' +
         (state.composer.verb === 'dispatch' && (targetOptions.length > 1 || targetInfo.workerId !== pid)
@@ -1074,12 +1077,11 @@ export function buildUiClientScript(labelsJson) {
             '</div>' +
           '</details>'
         : '') +
-      (state.composer.verb === 'dispatch' ? '<div class="chip-row">' +
-        '<span class="muted">填入草稿</span>' +
+      (state.composer.verb === 'dispatch' ? '<details class="inline-details quick-phrases"><summary>常用指令</summary><div class="chip-row">' +
         '<button type="button" class="insert-chip" data-act="insert-phrase" data-val="保留原幣並標出計費週期差異，">＋保留原幣</button>' +
         '<button type="button" class="insert-chip" data-act="insert-phrase" data-val="列出未載明或證據不足的缺漏條款，">＋標出缺漏</button>' +
         '<button type="button" class="insert-chip" data-act="insert-phrase" data-val="先列結論，明天再看。">＋先列結論</button>' +
-      '</div>' : '') +
+      '</div></details>' : '') +
     '</section>';
 
     // 3. Left Column: Decision Spotlight + 接著做
@@ -1144,6 +1146,7 @@ export function buildUiClientScript(labelsJson) {
     const spotlight = leftCol;
     leftCol = decisions.slice(1).map(q => '<button type="button" class="flat-row" data-act="focus-question" data-task="' +
       esc(q.taskId) + '">' + esc(q.question) + '</button>').join('');
+    if (blockers.length || grantApprovals.length) leftCol += '<div id="attention-section">';
     if (blockers.length) {
       leftCol += '<div class="section-bar"><h2>需要你處理</h2><span class="status-tag danger">'+blockers.length+' 件</span></div><div class="flat-list">' +
         blockers.map(b =>
@@ -1178,6 +1181,7 @@ export function buildUiClientScript(labelsJson) {
         ).join('') + '</div>';
     }
 
+    if (blockers.length || grantApprovals.length) leftCol += '</div>';
     // 接著做 (Resume list: unread / pinned / last read, hide & restore)
     const allDels = allDeliveries();
     const available = allDels.filter(d => !d.meta?.hidden && !d.meta?.completed && !d.meta?.laterUntil);
@@ -1219,7 +1223,7 @@ export function buildUiClientScript(labelsJson) {
 
     // 4. Right Column: Active & recent tasks + 接下來 (routines & tracks)
     const rootList = ownRootTasks().slice(0, 6);
-    let rightCol = '<div class="section-bar mt-0"><h2>進行中與最近工作</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks">全部任務 ›</button></div><div class="flat-list">';
+    let rightCol = '<div class="section-bar mt-0"><h2>進行中與最近工作</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="all-tasks">全部任務 ›</button></div><div class="flat-list">';
     if (!rootList.length) {
       rightCol += '<div class="flat-row"><div class="row-main"><small>尚無任務。在上方寫下需求按「送出交辦」即可開始追蹤。</small></div></div>';
     } else {
@@ -1235,7 +1239,7 @@ export function buildUiClientScript(labelsJson) {
     rightCol += '</div>';
 
     const tracks = state.summary?.desk?.tracks || [];
-    rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks">管理排程 ›</button></div><div class="flat-list">';
+    rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="schedule">管理排程 ›</button></div><div class="flat-list">';
     const reminders = state.library.reminders || [];
     for (const item of reminders) {
       rightCol += '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(item.label) +
@@ -1347,6 +1351,20 @@ export function buildUiClientScript(labelsJson) {
     return html?'<section class="decision-facts source-links" aria-label="來源與衍生工作">'+html+'</section>':'';
   }
 
+  function rememberList() {
+    if (!isPhone()) return;
+    if (state.mobileDetail || state.sheet) {
+      state.detailReturn=null;
+      return;
+    }
+    state.detailReturn={tab:state.tab, y:window.scrollY, filter:state.artifactFilter, search:state.searchOpen};
+  }
+
+  function backLabel(fallback) {
+    if (state.detailReturn?.search) return '返回搜尋結果';
+    return state.detailReturn?.tab==='home'?'返回首頁':fallback;
+  }
+
   function renderTasks() {
     const phone = isPhone();
     const roots = ownRootTasks().filter(t => {
@@ -1362,8 +1380,10 @@ export function buildUiClientScript(labelsJson) {
         (state.summary?.paused?.active
           ? '<button type="button" class="btn-secondary" data-act="resume-all">恢復派工</button>'
           : '<button type="button" class="btn-danger" data-act="pause-all">暫停派工</button>') + '</div>' +
-      '<p class="muted my-sm">一件事只有一筆主任務，子步驟與歷史決定集中在同一時間軸。</p>' +
-      '<div class="verb-pills mb-md">' +
+      '<div class="list-tools"><button class="btn-ghost" data-act="find-in-list" data-kind="tasks">搜尋任務</button>' +
+      '<button class="btn-ghost" data-act="jump-section" data-section="discussion">討論</button>'+
+      '<button class="btn-ghost" data-act="jump-section" data-section="schedule">排程</button></div>'+
+      '<div class="verb-pills mb-md task-filters">' +
         [['all', '全部'], ['attention', '待處理'], ['active', '進行中'], ['done', '已完成']].map(([k, l]) =>
           '<button type="button" class="pill-btn" data-act="task-filter" data-val="' + k + '" aria-pressed="' + (state.taskFilter === k) + '">' + l + '</button>'
         ).join('') +
@@ -1371,14 +1391,14 @@ export function buildUiClientScript(labelsJson) {
       '<div class="flat-list">' +
         (roots.length ? roots.map(t => {
           const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
-          const sel = state.mobileDetail !== 'room' && state.selectedTaskId === t.taskId;
+          const sel = !phone && state.mobileDetail !== 'room' && state.selectedTaskId === t.taskId;
           return '<button type="button" class="flat-row" data-act="select-task" data-task="' + esc(t.taskId) + '" aria-current="' + sel + '">' +
-            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + esc(workerLabel(cur?.worker)) + ' · ' + esc(taskStatusLabel(t)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
-            '<span class="status-tag">' + (phone ? '詳情 ›' : sel ? '檢視中' : '查看') + '</span>' +
+            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+            '<span class="status-tag '+(t.status==='blocked'?'danger':t.status==='waiting_input'?'warm':t.status==='done'?'ok':'neutral')+'">' + esc(taskStatusLabel(t)) + '</span>' +
           '</button>';
         }).join('') : '<div class="flat-row"><div class="row-main"><small>此篩選下尚無任務。</small></div></div>') +
       '</div>' +
-      '<div class="section-bar"><h2>專案共同討論</h2><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="new-room">＋ 發起</button></div>' +
+      '<div id="discussion-section" class="section-bar"><h2>專案共同討論</h2><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="new-room">＋ 發起</button></div>' +
       '<div class="flat-list">' +
         (rooms.length ? rooms.map(r =>
           '<button type="button" class="flat-row" data-act="select-room" data-room="' + esc(r.id) + '" aria-current="' + (state.mobileDetail === 'room' && state.selectedRoomId === r.id) + '">' +
@@ -1387,7 +1407,7 @@ export function buildUiClientScript(labelsJson) {
           '</button>'
         ).join('') : '<div class="flat-row"><div class="row-main"><small>尚未發起專案共同討論。</small></div></div>') +
       '</div>' +
-      '<div class="section-bar"><h2>例行排程</h2><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="new-routine">＋ 新增排程</button></div>' +
+      '<div id="schedule-section" class="section-bar"><h2>例行排程</h2><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="new-routine">＋ 新增排程</button></div>' +
       '<div class="flat-list">' +
         (state.routines.length ? state.routines.map(r =>
           '<div class="flat-row row-wrap">' +
@@ -1434,7 +1454,7 @@ export function buildUiClientScript(labelsJson) {
         const pendingGuest = room.guests.some(id=>!room.reviews.some(r=>r.memberId===id));
         const blocked = room.unavailable || waiting || pendingGuest || !room.responses.length || unresolvedIds.size;
         detailPane = '<div class="artifact-workspace">' +
-          (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + '返回清單</button>' : '') +
+          (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回清單') + '</button>' : '') +
           '<div class="decision-head"><span class="status-tag">專案共同討論 · ' + esc(room.project) + '</span><span class="muted">第 ' + room.round + ' / 2 輪 · 預算上限 ' + room.budget + ' 次</span></div>' +
           '<h2 class="mt-sm">' + esc(room.topic) + '</h2>' +
           '<button class="btn-ghost" data-act="refresh">更新討論進度</button>' +
@@ -1503,12 +1523,11 @@ export function buildUiClientScript(labelsJson) {
         const scd = state.stopConfirmDrafts[task.taskId] || { confirmed: false, uncertain: true, shareable: false };
 
         detailPane = '<div class="artifact-workspace">' +
-          (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + '返回任務清單</button>' : '') +
-          '<div class="decision-head">' +
-            '<span class="status-tag">任務討論 · 原對話未連接（不假裝已回傳原對話）</span>' +
-            '<span class="muted tabular">' + esc(task.taskId) + '</span>' +
-          '</div>' +
+          (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回任務清單') + '</button>' : '') +
           '<h2 class="mt-sm">' + esc(task.title) + '</h2>' +
+          '<div class="decision-head"><span class="status-tag">'+esc(taskStatusLabel(task))+'</span>'+
+            '<span class="muted">任務討論 · 原對話未連接</span></div>' +
+          '<small class="muted tabular">' + esc(task.taskId) + '</small>' +
           renderSourceLinks(task) +
           (task.sourcePin ? '<p>指定來源 · ' + (task.sourcePin.source==='muse'?'Muse 原生':'OmniKeep') +
             ' · 版本 ' + esc(task.sourcePin.version) + ' · 僅原連線可讀。若來源失效，請停止後重新選擇。</p>' : '') +
@@ -1568,24 +1587,26 @@ export function buildUiClientScript(labelsJson) {
     const visible = dels.filter(d => state.artifactFilter === 'all' ||
       (state.artifactFilter === 'pinned' && d.meta?.pinned) || (state.artifactFilter === 'unread' && !d.meta?.read) ||
       (state.artifactFilter === 'adopted' && d.meta?.adopted) || (state.artifactFilter === 'pending' && !d.meta?.adopted));
-    const sel = visible.find(d => d.attempt.attemptId === state.selectedAttemptId) || (!state.selectedAttemptId ? visible[0] : null);
+    // A read receipt can remove the open result from the unread list.
+    const sel = (state.mobileDetail==='artifact' ? dels : visible).find(d => d.attempt.attemptId === state.selectedAttemptId) || (!state.selectedAttemptId ? visible[0] : null);
 
     const listPane = '<div>' +
       '<div class="section-bar mt-0"><h1>成果庫</h1><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button></div>' +
       (ownWorkers().map(w=>sourcePanel(w.id)).join('') ||
         '<p class="muted">此處只列工作區交件。尚未取得原生作品讀取權限，原作品請回 Muse 查看。</p>') +
-      '<p class="muted my-sm">依交件時間排列。只有經你明確採用的段落才能列為正式參考。</p>' +
+      '<div class="list-tools"><button class="btn-ghost" data-act="find-in-list" data-kind="artifacts">搜尋成果</button>' +
+        '<span class="muted">'+visible.length+' 份 · 最新在前</span></div>' +
       '<div class="flat-list">' +
-        '<div class="chip-row">' + [['all','全部'],['unread','未讀'],['pinned','已釘選'],['pending','待採用'],['adopted','已採用']].map(([key,label]) =>
+        '<div class="chip-row result-filters">' + [['all','全部'],['unread','未讀'],['pinned','已釘選'],['pending','待採用'],['adopted','已採用']].map(([key,label]) =>
           '<button class="pill-btn" data-act="artifact-filter" data-val="' + key + '" aria-pressed="' + (state.artifactFilter === key) + '">' + label + '</button>').join('') + '</div>' +
         (visible.length ? visible.map(d => {
-          const active = sel && sel.attempt.attemptId === d.attempt.attemptId;
+          const active = !phone && sel && sel.attempt.attemptId === d.attempt.attemptId;
           return '<button type="button" class="flat-row" data-act="select-artifact" data-attempt="' + esc(d.attempt.attemptId) + '" aria-current="' + active + '">' +
             '<div class="row-main">' +
               '<strong>' + esc(d.task.title) + ' <span class="status-tag ' + (d.meta?.adopted ? 'ok' : !d.meta?.read ? 'warm' : 'neutral') + '">v' + d.versionNum + (d.meta?.adopted ? ' · 已採用' : !d.meta?.read ? ' · 未讀' : '') + '</span></strong>' +
               '<small>' + esc(workerLabel(d.attempt.worker)) + ' · ' + fmtTime(d.attempt.updatedAt) + (d.meta?.pinned ? ' · 已釘選' : '') + '</small>' +
             '</div>' +
-            '<span class="status-tag">' + (phone ? '開啟 ›' : active ? '檢視中' : '查看') + '</span>' +
+            (phone ? '<span class="list-chevron" aria-hidden="true">›</span>' : '<span class="status-tag">'+(active?'檢視中':'查看')+'</span>') +
           '</button>';
         }).join('') : '<div class="flat-row"><div class="row-main"><small>目前條件下沒有文字交件。</small></div></div>') +
       '</div>' +
@@ -1689,7 +1710,7 @@ export function buildUiClientScript(labelsJson) {
       }
 
       detailPane = '<div class="artifact-workspace">' +
-        (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + '返回成果庫</button>' : '') +
+        (phone ? '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回成果庫') + '</button>' : '') +
         '<div class="decision-head">' +
           '<div class="action-cluster">' +
             '<span class="status-tag">v' + sel.versionNum + (sel.isCurrent ? ' · 最新交件' : ' · 先前交件') + '</span>' +
@@ -2500,6 +2521,7 @@ export function buildUiClientScript(labelsJson) {
     if (!el) return;
     const act = el.getAttribute('data-act');
 
+    if (['open-notice-task','open-notice-ver','resume-enter','artifact-modify'].includes(act)) state.detailReturn=null;
     if (act==='resume-cancel') {
       getDraft().resumeChoice='closed';
       document.getElementById('local-suggestion').replaceChildren();
@@ -2662,13 +2684,36 @@ export function buildUiClientScript(labelsJson) {
       const id = el.getAttribute('data-id');
       state.alerts = state.alerts.filter(a => a.id !== id);
       render();
+    } else if (act==='find-in-list') {
+      state.searchOpen=true;
+      state.searchQuery='';
+      state.searchFilters={type:el.dataset.kind,recent7d:false,worker:'all'};
+      render();
+      window.scrollTo(0,0);
+      document.getElementById('global-search-input').focus();
+    } else if (act==='jump-work' || act==='jump-section') {
+      const section=el.dataset.section;
+      if (section==='unread' || section==='current') {
+        state.tab=section==='unread'?'artifacts':'tasks';
+        if (section==='unread') { state.artifactFilter='unread'; state.selectedAttemptId=null; }
+        else state.taskFilter='active';
+        state.mobileDetail=null;
+        render();
+        window.scrollTo(0,0);
+      } else {
+        const anchor=section==='decision'?document.querySelector('.decision-spotlight'):document.getElementById(section+'-section');
+        anchor?.scrollIntoView({block:'start'});
+      }
     } else if (act === 'go-tab') {
+      state.detailReturn=null;
       state.tab = el.getAttribute('data-tab');
+      if (el.dataset.section==='all-tasks') state.taskFilter='all';
       state.searchOpen = false;
       state.sheet = null;
       state.mobileDetail = null;
       render();
       window.scrollTo(0, 0);
+      if (el.dataset.section==='schedule') document.getElementById('schedule-section')?.scrollIntoView();
     } else if (act === 'open-sheet') {
       const next = el.getAttribute('data-sheet');
       if (next==='add-muse') state.addReturnY=window.scrollY;
@@ -2683,8 +2728,16 @@ export function buildUiClientScript(labelsJson) {
       render();
       window.scrollTo(0,returnY||0);
     } else if (act === 'close-detail') {
-      state.mobileDetail = null;
+      const origin=state.detailReturn;
+      state.detailReturn=null;
+      state.mobileDetail=null;
+      if (origin) {
+        state.tab=origin.tab;
+        state.artifactFilter=origin.filter;
+        state.searchOpen=origin.search;
+      }
       render();
+      window.scrollTo(0,origin?.y||0);
     } else if (act === 'toggle-search') {
       state.searchOpen = !state.searchOpen;
       render();
@@ -2880,6 +2933,7 @@ export function buildUiClientScript(labelsJson) {
         showToast(id ? '已撤回，已讀取的副本無法追回' : '已記錄，等待原助理回覆');
       } catch (err) { pushAlert('請核對補充紀錄',err.message,'warn'); }
     } else if (act === 'open-task' || act === 'select-task') {
+      rememberList();
       state.selectedTaskId = el.getAttribute('data-task');
       state.tab = 'tasks';
       state.sheet = null;
@@ -2888,13 +2942,16 @@ export function buildUiClientScript(labelsJson) {
       render();
       if (isPhone()) window.scrollTo(0,0);
     } else if (act === 'select-room') {
+      rememberList();
       state.selectedRoomId = el.getAttribute('data-room');
       state.tab = 'tasks';
       state.sheet = null;
       state.mobileDetail = 'room';
       render();
+      if (isPhone()) window.scrollTo(0,0);
     } else if (act === 'task-filter') {
       state.taskFilter = el.getAttribute('data-val');
+      state.selectedTaskId=null;
       render();
     } else if (act === 'artifact-filter' || act === 'diff-mode') {
       if (act === 'artifact-filter') {
@@ -2934,6 +2991,7 @@ export function buildUiClientScript(labelsJson) {
       }
       render();
     } else if (act === 'open-artifact' || act === 'select-artifact') {
+      rememberList();
       if (act === 'open-artifact') state.artifactFilter = 'all';
       state.focusReading = false;
       const aid = el.getAttribute('data-attempt');
@@ -3683,7 +3741,7 @@ export function buildUiClientScript(labelsJson) {
     } else if (e.key === 'Escape') {
       if (state.searchOpen) { state.searchOpen = false; render(); }
       else if (state.sheet) { state.sheet = null; render(); }
-      else if (state.mobileDetail) { state.mobileDetail = null; render(); }
+      else if (state.mobileDetail) { document.querySelector('[data-act=close-detail]')?.click(); }
     }
   });
 

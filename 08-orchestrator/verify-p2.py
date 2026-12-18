@@ -118,8 +118,11 @@ def walk(browser, device, origin):
     row = phone.locator(".resume-row").first
     for width in (320, 393, 430):
         phone.set_viewport_size({"width": width, "height": 740})
-        phone.wait_for_function("w=>innerWidth===w", arg=width)
-        measured = row.locator(".row-main").evaluate("el=>el.clientWidth")
+        # Resizing replaces the entire client tree. Measure the currently attached row.
+        measured = phone.wait_for_function(
+            """w=>innerWidth===w && document.querySelector('.resume-row .row-main')?.clientWidth""",
+            arg=width,
+        ).json_value()
         assert measured >= width - 48, (width, measured)
         assert not row.locator('[data-act="hide-artifact"]').is_visible()
         phone.locator('[data-sheet="add-muse"]').first.click()
@@ -169,7 +172,18 @@ def walk(browser, device, origin):
     phone.reload(wait_until="networkidle")
     row = phone.locator(".flat-row").filter(has_text="v2")
     assert "未讀" in row.inner_text()
+    phone.click('.nav-item[data-tab="artifacts"]')
+    phone.click('[data-act="artifact-filter"][data-val="unread"]')
+    with phone.expect_response("**/library"):
+        phone.locator('[data-act="select-artifact"]').filter(has_text="v2").click()
+    phone.click('[data-act="artifact-sub"][data-val="diff"]')
+    assert "USD 600" in phone.inner_text("main")
+    action(phone, "close-detail")
+    assert phone.locator('[data-act="artifact-filter"][data-val="unread"]').get_attribute("aria-pressed") == "true"
+    assert phone.locator('[data-act="select-artifact"]').filter(has_text="v2").count() == 0
+    phone.click('.nav-item[data-tab="home"]')
     row.locator('[data-act="open-artifact"]').click()
+    assert "返回首頁" in phone.inner_text("main")
     phone.click('[data-act="artifact-sub"][data-val="diff"]')
     assert "USD 600" in phone.inner_text("main")
     layout(phone)

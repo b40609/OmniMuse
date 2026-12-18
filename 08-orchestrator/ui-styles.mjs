@@ -1010,4 +1010,33 @@ button.flat-row:hover { background: var(--wash); }
   .row-wrap > .row-main { flex-basis: 100%; }
   .section-bar { flex-wrap: wrap; }
 }
+
+.work-jump { display: block; min-height: 44px; padding: 0; border: none; text-align: left; color: var(--ink); background: none; }
+.work-jump:hover { color: var(--sea); }
+.list-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px; }
+.list-tools .btn-ghost:first-child { padding-left: 0; }
+.list-chevron { font-size: 22px; color: var(--ink-2); }
+.flat-row > .status-tag { flex: none; white-space: nowrap; }
+.result-filters { margin: 8px 0; }
+#discussion-section, #schedule-section, #attention-section { scroll-margin-top: 12px; }
+@media (max-width: 699px) {
+  .work-jump { margin-top: 6px; font-size: 17px; }
+  .composer-box .picker-wrap { display: grid; grid-template-columns: auto minmax(0,1fr); }
+  .composer-box .picker-details[open] { grid-column: 1/-1; }
+  .composer-box .picker-wrap:has(details[open]) > span { display: none; }
+  .composer-box .picker-summary { display: flex; justify-content: space-between; width: 100%; align-items: center; }
+  .composer-box .picker-menu { min-width: 0; width: 100%; }
+  .composer-box .picker-opt { overflow-wrap: anywhere; }
+  .composer-box .verb-pills .pill-btn { padding-inline: 4px; white-space: nowrap; }
+  .composer-foot > button { flex: none; }
+  .quick-phrases { margin-top: 0; }
+  .task-filters, .result-filters { display: grid; width: 100%; gap: 2px; }
+  .task-filters { grid-template-columns: repeat(4, minmax(0,1fr)); }
+  .result-filters { grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .task-filters .pill-btn, .result-filters .pill-btn { padding-inline: 1px; font-size: 13px; }
+  .flat-row[data-act="select-task"], .flat-row[data-act="select-artifact"] { padding: 16px 2px; gap: 8px; }
+  .flat-row[data-act^="select-"] .row-main strong { font-size: 16px; line-height: 1.45; }
+  .flat-row[data-act^="select-"] small { margin-top: 6px; }
+  .artifact-workspace > [data-act="close-detail"] { margin-left: -8px; }
+}
 `;
