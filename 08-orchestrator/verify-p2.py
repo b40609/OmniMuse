@@ -71,17 +71,23 @@ def walk(browser, device, origin):
     def action(page, name):
         page.locator(f'[data-act="{name}"]').first.click()
 
+    def ensure_composer(page):
+        if not page.locator("#main-composer-input").count():
+            page.click('[data-act="open-composer"]')
+
     def post(page):
+        ensure_composer(page)
         with page.expect_response(
             lambda r: r.request.method == "POST" and r.url.endswith("/api/tasks")
         ) as req:
             page.click("#composer-submit-btn")
         assert req.value.ok, req.value.text()
-        page.wait_for_selector("#main-composer-input:placeholder-shown")
+        page.wait_for_selector(".drawer-scrim", state="detached")
         return req.value.json()
 
     fixture("ready")
     phone.goto(url, wait_until="networkidle")
+    ensure_composer(phone)
     phone.fill("#main-composer-input", "臺灣雲端報價，保留原幣")
 
     # Drop the response after the host has committed. No real connection is interrupted.
@@ -101,6 +107,7 @@ def walk(browser, device, origin):
     assert len(data()["tasks"]) == 1
     assert "臺灣雲端報價" not in phone.evaluate("JSON.stringify(sessionStorage)")
     phone.reload(wait_until="networkidle")
+    ensure_composer(phone)
     phone.fill("#main-composer-input", "臺灣雲端報價，保留原幣")
     receipt = post(phone)
     assert len(data()["tasks"]) == 1 and receipt["deduplicated"]
@@ -216,6 +223,7 @@ def walk(browser, device, origin):
             has_text="v1"
         ).first.click()
         action(phone, mode)
+        ensure_composer(phone)
         assert not phone.input_value("#main-composer-input")
         phone.fill("#main-composer-input", "新工作" + str(index))
         child = post(phone)["task"]

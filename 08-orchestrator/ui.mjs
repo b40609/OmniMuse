@@ -41,7 +41,7 @@ export const ORCHESTRATOR_UI_HEADERS = Object.freeze({
 });
 
 export const ORCHESTRATOR_UI_HTML = `<!doctype html>
-<html lang="zh-Hant" data-theme="dark">
+<html lang="zh-Hant" data-theme="glass">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">

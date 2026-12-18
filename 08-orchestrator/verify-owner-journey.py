@@ -112,6 +112,8 @@ def check_workspace(page, call, writes):
         node.wait_for_element_state("hidden")
         assert status()["revision"] == before + 1
 
+    if not page.locator("#main-composer-input").count():
+        page.click('[data-act="open-composer"]')
     original = page.input_value("#main-composer-input")
     count = len(writes)
     page.fill("#main-composer-input", "以後用繁體中文")
@@ -128,7 +130,11 @@ def check_workspace(page, call, writes):
     click("use-suggestion")
     assert page.input_value("#global-search-input") == "報價"
     click("close-search")
+    if not page.locator("#main-composer-input").count():
+        page.click('[data-act="open-composer"]')
     page.fill("#main-composer-input", original)
+    if page.locator('[data-act="close-composer"]').count():
+        page.click('[data-act="close-composer"]')
     page.click('header [data-sheet="notif"]')
     page.locator("summary").filter(has_text="此裝置的提醒").click()
     page.fill("#quiet-from", "22:00")
@@ -175,6 +181,7 @@ def check_workspace(page, call, writes):
     assert page.locator(".decision-facts s").inner_text() == "採用按月"
     click("close-sheet")
     page.click('.nav-item[data-tab="home"]')
+    page.click('[data-act="open-composer"]')
     page.click("#composer-preview-details summary")
     page.fill("#composer-project", "測試案")
     page.check("#composer-decisions")
@@ -185,6 +192,7 @@ def check_workspace(page, call, writes):
     page.uncheck("#composer-decisions")
     assert "請重新預覽" in page.locator("#workspace-preview").inner_text()
     page.fill("#composer-project", "")
+    page.click('[data-act="close-composer"]')
     page.click('header [data-sheet="desk"]')
     page.fill(".plan-note", "已確認月數")
     changed("desk-step")
@@ -353,7 +361,7 @@ def measure():
             profile_state.get_by_text("已取得名稱，頭像可顯示").wait_for()
             original = int(page.inner_text(".profile-check summary span"))
             page.click('[data-act="finish-onboarding"]')
-            page.wait_for_selector("#main-composer-input")
+            page.wait_for_selector(".welcome")
             for fields, expected in [
                 ({"name": "", "avatar": avatar}, "未取得原生名稱"),
                 ({}, "未取得原生頭像"),
@@ -370,7 +378,7 @@ def measure():
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 print("profile", expected, panel.locator("summary").inner_text())
             page.click('.nav-item[data-tab="home"]')
-            page.wait_for_selector("#main-composer-input")
+            page.wait_for_selector(".welcome")
             out = {}
 
             def record(key, kind, **values):
@@ -393,14 +401,18 @@ def measure():
             metrics = []
             for width in (320, 393, 728, 1280):
                 page.set_viewport_size({"width": width, "height": 659})
-                for theme in ("dark", "light"):
-                    if page.locator("html").get_attribute("data-theme") != theme:
-                        page.click('[data-act="toggle-theme"]')
+                for theme in ("glass", "light", "dark"):
+                    while page.locator("html").get_attribute("data-theme") != theme:
+                        page.locator('[data-act="toggle-theme"]').evaluate("e=>e.click()")
                     page.wait_for_timeout(100)
-                    metrics.append(
-                        page.evaluate("""() => {
-                      const s=document.querySelector('#composer-submit-btn'), b=s.getBoundingClientRect();
+                    a_ok = page.evaluate("""() => {
                       const a=document.querySelector('[data-sheet="add-muse"]');
+                      if(!a)return false;const r=a.getBoundingClientRect();
+                      return r.top>=0 && r.bottom<=innerHeight && a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                    }""")
+                    page.click('[data-act="open-composer"]')
+                    m_obj = page.evaluate("""() => {
+                      const s=document.querySelector('#composer-submit-btn'), b=s.getBoundingClientRect();
                       const fields=[...document.querySelectorAll('input,textarea')].filter(e=>e.offsetWidth);
                       const hit=e=>{if(!e)return false;const r=e.getBoundingClientRect();
                         return r.top>=0 && r.bottom<=innerHeight && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
@@ -409,10 +421,12 @@ def measure():
                       const movable=scroll.scrollHeight<=innerHeight || scroll.scrollTop>0;
                       scroll.scrollTop=0;
                       return {width:innerWidth,theme:document.documentElement.dataset.theme,y:Math.round(b.top),
-                        send:hit(s),add:hit(a),overflow:scroll.scrollWidth-innerWidth,scroll:movable,
+                        send:hit(s),overflow:scroll.scrollWidth-innerWidth,scroll:movable,
                         font:Math.min(...fields.map(e=>parseFloat(getComputedStyle(e).fontSize)))}
                     }""")
-                    )
+                    m_obj["add"] = a_ok
+                    metrics.append(m_obj)
+                    page.click('[data-act="close-composer"]')
             if os.environ.get("MEASURE_DETAIL"):
                 print(metrics, file=sys.stderr)
             record(
@@ -436,6 +450,7 @@ def measure():
             page.click('.nav-item[data-tab="muse"]')
             record("add", "journey", home=home, manage=add.count(), opens=opened)
             page.click('.nav-item[data-tab="home"]')
+            page.click('[data-act="open-composer"]')
             page.fill("#main-composer-input", "比較兩份報價")
             page.click('[data-act="set-verb"][data-val="ask"]')
             assert page.input_value("#main-composer-input") == ""
@@ -444,12 +459,16 @@ def measure():
             assert page.evaluate("window.fixtureCopy") == "原幣是哪一種？"
             assert not posted
             page.click('[data-act="set-verb"][data-val="dispatch"]')
+            page.click('[data-act="close-composer"]')
             page.click('.nav-item[data-tab="tasks"]')
             page.click('[data-act="pause-all"]')
             page.wait_for_selector('[data-act="resume-all"]')
             page.click('.nav-item[data-tab="home"]')
+            page.click('[data-act="open-composer"]')
             assert page.locator("#composer-submit-btn").is_disabled()
+            page.click('[data-act="close-composer"]')
             page.click('[data-act="resume-all"]')
+            page.click('[data-act="open-composer"]')
             page.wait_for_selector("#composer-submit-btn:enabled")
             call("sleep")
             page.locator('[data-act="refresh"]').first.evaluate("e=>e.click()")
@@ -531,6 +550,8 @@ def measure():
                 assert "保留桌面草稿" in desk.locator(".stale-reply").inner_text()
                 assert not desk.locator('[data-act="answer-q"]').count()
                 assert sum(path.endswith("/answer") for path, _ in writes) == 1
+                page.click('[data-act="open-composer"]')
+                desk.click('[data-act="open-composer"]')
                 page.fill("#main-composer-input", "手機草稿")
                 for tab in (page, desk):
                     tab.locator("#composer-preview-details summary").first.click()
@@ -552,6 +573,7 @@ def measure():
                     "桌面獨立草稿"
                 )
                 assert len(posted) == 1
+                page.click('[data-act="close-composer"]')
                 desk.close()
                 call("done")
                 page.reload()
@@ -664,14 +686,17 @@ def measure():
                 assert not page.locator("#room-preview").count()
                 page.click('[data-act="close-sheet"]')
                 page.click('.nav-item[data-tab="home"]')
+                page.click('[data-act="open-composer"]')
                 page.fill("#main-composer-input", "完全獨立的私人草稿")
+                page.click('[data-act="close-composer"]')
                 page.click('[data-act="toggle-search"]')
                 page.fill("#global-search-input", "報價")
                 page.locator('.search-panel [data-act="artifact-copy"]').first.click()
                 assert page.input_value("#main-composer-input") == ""
-                assert "不帶入內容" in page.locator("main").inner_text()
+                assert "不帶入內容" in page.locator(".drawer-panel").inner_text()
                 page.click('[data-act="clear-context-banner"]')
                 assert page.input_value("#main-composer-input") == "完全獨立的私人草稿"
+                page.click('[data-act="close-composer"]')
                 assert len(posted) == 1
                 call("public-result")
                 page.reload()
@@ -706,6 +731,7 @@ def measure():
                 assert "報價助理" in page.inner_text("main")
                 assert not page.locator("main img").count()
                 page.click('.nav-item[data-tab="home"]')
+                page.click('[data-act="open-composer"]')
                 page.fill("#main-composer-input", "僅交給小禾的私人草稿")
                 call("rebind")
                 page.locator('[data-act="refresh"]').first.evaluate("e=>e.click()")
@@ -722,7 +748,7 @@ def measure():
                     assert (
                         "僅交給小禾的私人草稿"
                         in page.locator(
-                            "main details.inline-details"
+                            ".drawer-panel details.inline-details"
                         ).first.text_content()
                     )
                 assert len(posted) == 1
@@ -743,7 +769,7 @@ if __name__ == "__main__":
     assert data["tabs"]["observed"]["tabs"] == ["首頁", "任務", "成果", "我的 Muse"]
     assert data["add"]["observed"] == {"home": 1, "manage": 1, "opens": True}
     assert data["layout"]["observed"] == {
-        "checks": 8,
+        "checks": 12,
         "fits": True,
         "submit": True,
         "add": True,

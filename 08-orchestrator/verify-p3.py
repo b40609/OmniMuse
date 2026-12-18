@@ -119,6 +119,7 @@ def walk(browser, device, origin):
         owner.locator("header [data-act=refresh]").evaluate("b=>b.click()")
         old.wait_for_element_state("hidden")
 
+    owner.click('[data-act="open-composer"]')
     owner.fill("#main-composer-input", "原助理委託")
     choose("fixture-second")
     assert not owner.input_value("#main-composer-input")
@@ -144,6 +145,7 @@ def walk(browser, device, origin):
     assert owner.is_checked("#composer-private-only")
     assert len(owner.request.get(api + "tasks").json()["tasks"]) == 1
     choose("omi")
+    owner.click('[data-act="close-composer"]')
     owner.locator(".flat-row").filter(has_text="核對報價").locator(
         '[data-act="open-artifact"]'
     ).first.click()
@@ -222,12 +224,14 @@ def walk(browser, device, origin):
     assert "指定排程" in impact[0] and "不移轉" in impact[0]
     owner.wait_for_selector('[data-act="set-primary"][data-worker="omi"]')
     owner.click('.nav-item[data-tab="home"]')
+    owner.click('[data-act="open-composer"]')
     assert owner.input_value("#main-composer-input") == "原助理委託"
     choose("fixture-second")
     assert owner.input_value("#main-composer-input") == "僅給第二位助理"
     assert owner.is_checked("#composer-private-only")
     owner.reload(wait_until="networkidle")
     assert "松子" in owner.inner_text(".welcome")
+    owner.click('[data-act="open-composer"]')
     assert not owner.input_value("#main-composer-input")
     guest.click('.mob-nav [data-tab="access"]')
     for slug, label in [("mine1", "原指定"), ("mine2", "另一位")]:

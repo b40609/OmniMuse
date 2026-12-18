@@ -326,9 +326,16 @@ export function buildUiClientScript(labelsJson) {
     toast: '',
     toastTimer: null,
     theme: (function() {
-      try { return localStorage.getItem(THEME_KEY) || 'dark'; } catch { return 'dark'; }
+      try {
+        const saved = localStorage.getItem(THEME_KEY);
+        return ['glass', 'light', 'dark'].includes(saved) ? saved : 'glass';
+      } catch { return 'glass'; }
     })(),
     tab: 'home', // home | tasks | artifacts | muse
+    composerOpen: false,
+    brainDrawer: null, // null | { kind: 'soul'|'memory'|'agents'|'backups'|'learn', filePath, backupId, fileContent, updatePreview, learnTitle, learnDetail, learnSourceTaskId, learnSourceTitle }
+    brainData: null,
+    brainSyncing: false,
     noticeFilter: 'all',
     sheet: null, // null | notif | desk | add-muse | pair-wizard | new-room | new-routine
     mobileDetail: null, // null | task | artifact | room
@@ -404,7 +411,8 @@ export function buildUiClientScript(labelsJson) {
     document.documentElement.dataset.columns = state.preferences.columns || 'balanced';
     document.documentElement.dataset.accent = state.preferences.accent || 'gold';
     document.documentElement.dataset.surface = state.preferences.surface || 'plain';
-    document.documentElement.setAttribute('data-theme', state.theme === 'light' ? 'light' : 'dark');
+    const theme = ['glass', 'light', 'dark'].includes(state.theme) ? state.theme : 'glass';
+    document.documentElement.setAttribute('data-theme', theme);
   }
 
   function showToast(msg) {
@@ -988,12 +996,18 @@ export function buildUiClientScript(labelsJson) {
       grantApprovals.length ? '有借用申請等你確認' :
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
       (state.preferences.greeting || '今天想做什麼？');
-    const heroHtml = '<section class="welcome">' +
+    const brainSummary = state.summary?.brain || null;
+    const backupCount = brainSummary?.backups?.length || 0;
+    const heroHtml = '<section class="welcome glass-card">' +
       portrait(pid, true) +
-      '<div class="welcome-copy"><div class="muted">主助理 · ' + connection + '</div>' +
+      '<div class="welcome-copy"><div class="muted">主助理 · ' + connection +
+        (backupCount ? ' · 已留存 ' + backupCount + ' 份大腦備份' : '') + '</div>' +
         '<h1>' + esc(pName) + '</h1></div>' +
-      '<button type="button" class="btn-secondary welcome-add" data-act="open-sheet" data-sheet="add-muse">' +
-        esc(LABELS.addMuse) + '</button></section>' +
+      '<div class="action-cluster">' +
+        '<button type="button" class="btn-primary" data-act="open-composer">＋ 交辦</button>' +
+        '<button type="button" class="btn-secondary welcome-add" data-act="open-sheet" data-sheet="add-muse">' +
+          esc(LABELS.addMuse) + '</button>' +
+      '</div></section>' +
       (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '') +
       (pBind && !profile ? '<p class="muted intro">顯示工作區名稱，還沒取得原生資料。</p>' : '') +
       (!paused && (decisions.length || blockers.length || grantApprovals.length || unreadDels.length || activeTasks.length)
@@ -1334,7 +1348,23 @@ export function buildUiClientScript(labelsJson) {
           esc(d.task.title) + ' · v' + d.versionNum + '</button>').join('') : '') +
         (upcoming.length ? '<h3>' + (evening?'今天與明天':'今天與逾期提醒') + '</h3>' + upcoming.map(r=>
           '<p>' + fmtTime(r.at) + '　' + esc(r.title) + '</p>').join('') : '') + '</details>' : '';
-    return heroHtml + spotlight + composerHtml + digest + '<div class="home-columns"><div>' + leftCol + '</div><div>' + rightCol + '</div></div>';
+    state.activeComposerHtml = composerHtml;
+    return heroHtml + spotlight + digest + '<div class="home-columns"><div>' + leftCol + '</div><div>' + rightCol + '</div></div>';
+  }
+
+  function renderComposerDrawer() {
+    if (!state.composerOpen) return '';
+    if (!state.activeComposerHtml || state.tab !== 'home') {
+      // Ensure composer HTML is freshly built even when opened from non-home tabs
+      renderHome();
+    }
+    return '<div class="drawer-scrim" data-act="close-composer-scrim" role="dialog" aria-modal="true" aria-label="交辦任務">' +
+      '<div class="drawer-panel">' +
+        '<div class="section-bar mt-0"><h2>臨時交辦或帶入工作</h2><button type="button" class="btn-ghost" data-act="close-composer" aria-label="關閉交辦抽屜">✕</button></div>' +
+        '<p class="muted">平常隨口交代留在 Muse App；這裡適合要附專案條件、比對成果或指定助理的工作。</p>' +
+        (state.activeComposerHtml || '') +
+      '</div>' +
+    '</div>';
   }
 
   // ==================== VIEW: TASKS (TAB 2) ====================
@@ -1786,6 +1816,7 @@ export function buildUiClientScript(labelsJson) {
             '" data-version="' + esc(sel.meta.id) + '" data-current="' + esc(sel.task.currentAttemptId) +
             '" data-approval="' + esc(sel.meta.adoptionKey) + '">採用勾選段落</button>' : '') +
           (sel.meta?.id ? '<button type="button" class="btn-secondary" data-act="pin-artifact" data-ver="' + esc(sel.meta.id) + '" data-next="' + (!sel.meta.pinned ? '1' : '0') + '">' + (sel.meta.pinned ? '取消釘選' : '釘選') + '</button>' : '') +
+          '<button type="button" class="btn-secondary" data-act="learn-from-artifact" data-attempt="' + esc(sel.attempt.attemptId) + '">讓 Muse 學這招</button>' +
           '<button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(sel.attempt.summary) + '">複製全文</button>' +
           '<button type="button" class="btn-ghost" data-act="open-task" data-task="' + esc(sel.task.taskId) + '">回到任務討論</button>' +
         '</div>' +
@@ -1911,6 +1942,71 @@ export function buildUiClientScript(labelsJson) {
     const lents = lentWorkers();
     const helpers = state.summary?.teamHelperIds || [];
 
+    const brain = state.brainData || state.summary?.brain || null;
+    const analysis = brain?.analysis || null;
+    const backups = brain?.backups || [];
+    const practices = brain?.practices || [];
+    const gadgetCfg = state.summary?.gadgetIdentity?.[pid];
+    const mem = analysis?.memory || { pct: 0, status: 'ok', entryCount: 0, duplicateCount: 0 };
+    const brainSection = '<div class="section-bar"><h2>大腦與學習</h2><div class="action-cluster">' +
+      (pReady && gadgetCfg?.configured && !pBind?.profileDisabled
+        ? '<button type="button" class="btn-secondary" data-act="brain-sync"' + (state.brainSyncing ? ' disabled' : '') + '>' + (state.brainSyncing ? '同步中…' : '同步大腦') + '</button>'
+        : '') +
+      (analysis ? '<button type="button" class="btn-secondary" data-act="brain-backup">立即備份</button>' : '') +
+      '<button type="button" class="btn-ghost" data-act="open-brain-drawer" data-kind="backups">備份紀錄（' + backups.length + ' / 30）</button>' +
+    '</div></div>' +
+    '<div class="glass-card mb-md">' +
+      '<div class="inline-row">' +
+        '<div class="flex-grow-sm"><strong>' + esc(pName) + ' · ' + (analysis ? '已自動留存 ' + backups.length + ' 份備份' : '尚未同步大腦檔案') + '</strong>' +
+        '<p class="muted mt-xs">' + (analysis
+          ? '上次同步 ' + fmtTime(analysis.syncedAt) + ' · 目前有 ' + analysis.skillCount + ' 項啟用技能，隨時可檢視或產生更新指令'
+          : (gadgetCfg?.configured ? '點上方「同步大腦」直接讀取你 Muse 的個性、記憶、原則與技能清單（唯讀不寫改）。' : '展開下方「原生同步來源」匯入官方配對檔後，即可同步檢視大腦設定與自動留存 30 份備份。')) + '</p></div>' +
+        (analysis ? '<span class="pill status-tag ok">已同步 10 檔</span>' : '<span class="pill status-tag neutral">待同步</span>') +
+      '</div>' +
+    '</div>' +
+    '<div class="brain-grid">' +
+      '<button type="button" class="brain-card" data-act="open-brain-drawer" data-kind="soul">' +
+        '<div class="bc-top"><span class="bc-title">說話個性</span><span class="bc-file">SOUL.md</span></div>' +
+        '<div><span class="status-tag ' + (analysis?.appliedPacks?.length ? 'ok' : 'neutral') + '">' +
+          (analysis?.appliedPacks?.length ? '已套用 ' + analysis.appliedPacks.length + ' 項強化' : '保留原有人格') + '</span></div>' +
+        '<div class="bc-body">先講結論、查證優先。可勾選強化項目並預覽對照，保留原本性格不覆寫。</div>' +
+        '<div class="bc-foot"><span class="muted">先備份再調整</span><span>調整強化 →</span></div>' +
+      '</button>' +
+      '<button type="button" class="brain-card" data-act="open-brain-drawer" data-kind="memory">' +
+        '<div class="bc-top"><span class="bc-title">長期記憶</span><span class="bc-file">MEMORY.md</span></div>' +
+        '<div><span class="status-tag ' + (mem.status === 'critical' ? 'danger' : mem.status === 'warn' ? 'warm' : 'ok') + '">' +
+          (mem.status === 'ok' ? '空間充足' : '快滿了 · 建議合併') + '</span></div>' +
+        '<div class="bc-body">' + (analysis
+          ? '已記住 ' + mem.entryCount + ' 條偏好' + (mem.duplicateCount ? '，發現 ' + mem.duplicateCount + ' 條相似重複' : '') + '。只合併精簡、絕不刪除記憶。'
+          : '同步後會自動檢查記憶空間與重複條目，防止越用越鈍。') +
+          '<progress class="meter-progress" max="100" value="' + Math.max(0, Math.min(100, Number(mem.pct) || 0)) + '" aria-label="記憶使用空間"></progress></div>' +
+        '<div class="bc-foot"><span class="muted">空間 ' + mem.pct + '%</span><span>整理記憶 →</span></div>' +
+      '</button>' +
+      '<button type="button" class="brain-card" data-act="open-brain-drawer" data-kind="agents">' +
+        '<div class="bc-top"><span class="bc-title">做事原則與技能</span><span class="bc-file">AGENTS.md</span></div>' +
+        '<div><span class="status-tag ' + (analysis?.skillDuplicates?.length ? 'warm' : 'ok') + '">' +
+          (analysis?.skillDuplicates?.length ? '發現 ' + analysis.skillDuplicates.length + ' 組重複技能' : (analysis ? analysis.skillCount + ' 項技能運作中' : '規則與技能中心')) + '</span></div>' +
+        '<div class="bc-body">檢視做事原則、已裝自訂技能與其餘大腦檔案（含身分、工具、巡檢與主動偏好）。</div>' +
+        '<div class="bc-foot"><span class="muted">全 10 檔唯讀檢視</span><span>查看內容 →</span></div>' +
+      '</button>' +
+    '</div>' +
+    '<div class="glass-card mb-md">' +
+      '<div class="section-bar mt-0"><h3>已學會的做法</h3><button type="button" class="btn-ghost" data-act="open-brain-drawer" data-kind="learn">＋ 記下新做法</button></div>' +
+      '<p class="muted mb-sm">把好用的做法先存起來，不佔用常駐記憶；確認穩定後可一鍵升級成按需叫用的專屬技能。</p>' +
+      '<div class="flat-list">' +
+        (practices.length ? practices.map(pr =>
+          '<div class="flat-row row-wrap">' +
+            '<div class="row-main"><strong>' + esc(pr.title) + (pr.promotedAt ? ' <span class="status-tag ok">已產生技能包</span>' : '') + '</strong>' +
+            '<small>' + esc(pr.detail.slice(0, 120)) + (pr.sourceTitle ? ' · 來自「' + esc(pr.sourceTitle) + '」' : '') + '</small></div>' +
+            '<div class="action-cluster">' +
+              '<button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="promote-skill" data-practice="' + esc(pr.id) + '">' + (pr.promotedAt ? '再看技能指令' : '升級成技能') + '</button>' +
+              '<button type="button" class="btn-ghost" data-act="brain-remove-practice" data-practice="' + esc(pr.id) + '">移除</button>' +
+            '</div>' +
+          '</div>'
+        ).join('') : '<div class="flat-row"><div class="row-main"><small>尚無儲存的做法。在「成果」閱讀喜歡的做法後按「讓 Muse 學這招」，或點右上角新增。</small></div></div>') +
+      '</div>' +
+    '</div>';
+
     return '<div class="section-bar mt-0">' +
       '<h1>我的 Muse</h1>' +
       '<div class="action-cluster">' +
@@ -1946,9 +2042,10 @@ export function buildUiClientScript(labelsJson) {
         '<div class="cap-cell"><small class="muted">配對與背景回應</small><div><strong>' + (pReady ? '已驗證可用' : '待配對') + '</strong></div></div>' +
         '<div class="cap-cell"><small class="muted">原對話自動送達</small><div><strong class="txt-amber">待驗證</strong>（預設用任務討論）</div></div>' +
         '<div class="cap-cell"><small class="muted">自動分工' + esc(LABELS.roster) + '</small><div><strong>' + helpers.length + ' 位可自動分派</strong></div></div>' +
-        '<div class="cap-cell"><small class="muted">原生額度與記憶回寫</small><div><strong>未知／未開放</strong>（不猜值）</div></div>' +
+        '<div class="cap-cell"><small class="muted">原生額度與記憶回寫</small><div><strong>可讀取 10 檔大腦</strong>（寫入由 Muse 本人確認）</div></div>' +
       '</div></details>' +
     '</div>' +
+    brainSection +
     '<h2>其他自有與借用助手</h2>' +
     '<div class="flat-list">' +
       (others.length ? others.map(w => {
@@ -2215,6 +2312,8 @@ export function buildUiClientScript(labelsJson) {
         '<p class="muted mb-md">偏好優先順序：本次 ＞ 專案 ＞ 助理 ＞ 個人 ＞ 開源中性預設。僅控制 OmniMuse 工作區，不動原生記憶。</p>' +
 
         '<details class="inline-details"><summary>外觀與每日摘要 · 僅此裝置</summary>' +
+        '<div class="action-cluster">主題質感' + [['glass','清透玻璃'],['light','晨光紙感'],['dark','深邃夜幕']].map(([k,l])=>
+          '<button type="button" class="pill-btn" data-act="set-theme" data-val="' + k + '" aria-pressed="' + (state.theme === k) + '">' + l + '</button>').join('') + '</div>' +
         [['accent','主題色',[['gold','香檳金'],['mint','薄荷綠'],['iris','鳶尾紫']]],
          ['surface','背景',[['plain','純色'],['dotted','點陣']]],
          ['art','首頁插畫',[['none','無'],['hills','遠山']]]].map(([field,title,values]) =>
@@ -2336,6 +2435,109 @@ export function buildUiClientScript(labelsJson) {
     return null;
   }
 
+  function renderBrainDrawer() {
+    const bd = state.brainDrawer;
+    if (!bd) return '';
+    const brain = state.brainData || state.summary?.brain || {};
+    const analysis = brain.analysis || {};
+    const backups = brain.backups || [];
+    const packs = brain.enhancementPacks || [];
+    const mem = analysis.memory || { pct: 0, entryCount: 0, duplicateCount: 0, duplicateSamples: [] };
+
+    let title = 'Omi 的大腦';
+    let sub = '保留原本人格與記憶 · 套用更新前自動先留存備份';
+    let body = '';
+
+    if (bd.updatePreview) {
+      const up = bd.updatePreview;
+      title = up.title;
+      sub = '已自動備份第 ' + (up.backupCount || backups.length) + ' 份 · 交給 Muse 更新後按同步驗證';
+      body = '<div class="diff-card">' +
+        '<div class="diff-keep"><strong>原本保留：</strong><br>' + esc(up.keepPreview) + '</div>' +
+        '<div class="diff-add-box"><strong>＋ 這次新增（' + esc(up.targetPath) + '）：</strong><br>' + esc(up.addPreview) + '</div>' +
+      '</div>' +
+      '<label class="field-label">貼給 Muse App 的更新指令<textarea class="composer-textarea" readonly rows="5">' + esc(up.instruction) + '</textarea></label>' +
+      '<div class="action-cluster">' +
+        '<button type="button" class="btn-primary" data-act="copy-text" data-val="' + esc(up.instruction) + '">複製給 Muse 的指令</button>' +
+        '<button type="button" class="btn-secondary" data-act="brain-sync">我已請 Muse 更新，同步確認</button>' +
+      '</div>';
+    } else if (bd.kind === 'soul') {
+      title = '說話個性（SOUL.md）';
+      sub = '可勾選強化項目 · 保留原本個性不覆寫';
+      body = (bd.fileContent ? '<details class="inline-details"><summary>查看目前 SOUL.md 全文</summary><div class="diff-card"><pre class="reading">' + esc(bd.fileContent) + '</pre></div></details>' : '') +
+        '<div class="flat-list">' +
+        packs.filter(p => p.targetPath === 'SOUL.md').map(p => {
+          const applied = (analysis.appliedPacks || []).includes(p.id);
+          return '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(p.title) + (applied ? ' <span class="status-tag ok">已套用</span>' : '') + '</strong>' +
+            '<small>' + esc(p.desc) + '</small></div>' +
+            '<button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="enhancement" data-pack="' + esc(p.id) + '">' + (applied ? '再看指令' : '看前後對照') + '</button></div>';
+        }).join('') +
+        '</div>';
+    } else if (bd.kind === 'memory') {
+      title = '長期記憶整理（MEMORY.md）';
+      sub = '空間 ' + mem.pct + '% · 只做合併精簡，絕不刪除任何一條記憶';
+      body = '<div class="diff-card">' +
+        '<div class="diff-keep"><strong>目前狀態：</strong>已記住 ' + mem.entryCount + ' 條偏好（偵測到 ' + mem.duplicateCount + ' 條相似重複）</div>' +
+        (mem.duplicateSamples?.length
+          ? '<div class="diff-add-box">' + mem.duplicateSamples.map(([a, b]) => '相似：' + esc(a.slice(0, 40)) + ' ⇄ ' + esc(b.slice(0, 40))).join('<br>') + '</div>'
+          : '<div class="diff-add-box">維持定期合併可避免常駐記憶膨脹。</div>') +
+      '</div>' +
+      (bd.fileContent ? '<details class="inline-details"><summary>查看目前 MEMORY.md 原文</summary><div class="diff-card"><pre class="reading">' + esc(bd.fileContent) + '</pre></div></details>' : '') +
+      '<div class="action-cluster"><button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="memory-merge">產生合併整理指令</button></div>';
+    } else if (bd.kind === 'agents') {
+      title = '做事原則與 10 檔大腦（AGENTS.md）';
+      sub = '唯讀同步自官方 Muse 裝置 · 隨時可看任一檔案';
+      const skills = analysis.skills || [];
+      const dups = analysis.skillDuplicates || [];
+      const files = analysis.fileSummaries || [];
+      body = (dups.length ? '<div class="alert-banner"><div class="alert-body"><strong>偵測到同類重複技能</strong><p>' +
+          dups.map(d => esc(d.topic) + '：' + d.names.map(esc).join('、')).join('；') + '</p></div></div>' : '') +
+        packs.filter(p => p.targetPath === 'AGENTS.md').map(p =>
+          '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(p.title) + '</strong><small>' + esc(p.desc) + '</small></div>' +
+          '<button type="button" class="btn-secondary" data-act="brain-prepare-update" data-kind="enhancement" data-pack="' + esc(p.id) + '">看對照</button></div>'
+        ).join('') +
+        (skills.length ? '<h3>已裝技能（' + skills.length + '）</h3><div class="flat-list">' + skills.map(s =>
+          '<div class="flat-row"><div class="row-main"><strong>' + esc(s.name) + '</strong><small>' + esc(s.description || (s.enabled ? '已啟用' : '已停用')) + '</small></div><span class="status-tag ' + (s.enabled ? 'ok' : 'neutral') + '">' + (s.enabled ? '啟用' : '停用') + '</span></div>'
+        ).join('') + '</div>' : '') +
+        '<h3>大腦與設定檔（點選查看原文）</h3><div class="flat-list">' +
+        (files.length ? files.map(f =>
+          '<button type="button" class="flat-row" data-act="brain-read-file" data-path="' + esc(f.path) + '">' +
+            '<div class="row-main"><strong>' + esc(f.label) + ' <span class="bc-file">' + esc(f.path) + '</span></strong><small>' + esc(f.summary) + '</small></div>' +
+            '<span class="status-tag ' + (f.exists ? 'ok' : 'neutral') + '">' + (f.exists ? f.bytes + ' B' : '未建立') + '</span>' +
+          '</button>'
+        ).join('') : '<div class="flat-row"><small class="muted">尚未同步檔案，請先在「我的 Muse」點同步大腦。</small></div>') +
+        '</div>' +
+        (bd.fileContent ? '<div class="diff-card"><strong>' + esc(bd.filePath) + '</strong><pre class="reading mt-sm">' + esc(bd.fileContent) + '</pre></div>' : '');
+    } else if (bd.kind === 'backups') {
+      title = '大腦自動備份紀錄（最多保留 30 份）';
+      sub = '每次偵測到檔案變動或更新前自動留存，純本機保存';
+      body = '<div class="flat-list">' +
+        (backups.length ? backups.map(b =>
+          '<div class="flat-row row-wrap"><div class="row-main"><strong>' + fmtTime(b.createdAt) + ' · ' + esc(b.reason) + '</strong>' +
+            '<small>共 ' + b.fileCount + ' 檔 · ' + b.totalBytes + ' bytes · 雜湊 ' + esc(b.bundleHash || '—') + '</small></div>' +
+            '<button type="button" class="btn-secondary" data-act="brain-read-file" data-path="SOUL.md" data-backup="' + esc(b.backupId) + '">看此版 SOUL</button></div>'
+        ).join('') : '<div class="flat-row"><small class="muted">尚未建立備份。同步大腦後會自動留存第一份快照。</small></div>') +
+        '</div>' +
+        (bd.fileContent ? '<div class="diff-card"><strong>備份快照內容 · ' + esc(bd.filePath) + '</strong><pre class="reading mt-sm">' + esc(bd.fileContent) + '</pre></div>' : '');
+    } else if (bd.kind === 'learn') {
+      title = '讓 Muse 學習這個做法';
+      sub = '先收進「已學會的做法」筆記，不佔常駐記憶；確認好用再升級為專屬技能';
+      body = '<div class="field-grid">' +
+        '<label class="field-label">做法名稱<input type="text" id="brain-learn-title" class="text-input" maxlength="100" value="' + esc(bd.learnTitle || '') + '" placeholder="例如：競品深度拆解流程"></label>' +
+        '<label class="field-label">步驟與規則重點<textarea id="brain-learn-detail" class="composer-textarea" rows="4" maxlength="2000" placeholder="說明下次遇到同類任務時要怎麼做…">' + esc(bd.learnDetail || '') + '</textarea></label>' +
+      '</div>' +
+      '<div class="action-cluster"><button type="button" class="btn-primary" data-act="brain-save-practice">記成做法</button></div>';
+    }
+
+    return '<div class="drawer-scrim" data-act="close-brain-scrim" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="drawer-panel">' +
+        '<div class="section-bar mt-0"><div><h2>' + esc(title) + '</h2><p class="muted">' + esc(sub) + '</p></div>' +
+        '<button type="button" class="btn-ghost" data-act="close-brain-drawer" aria-label="關閉抽屜">✕</button></div>' +
+        body +
+      '</div>' +
+    '</div>';
+  }
+
   // ==================== MAIN SHELL RENDER ====================
   function renderToastOnly() {
     const slot = document.getElementById('toast-slot');
@@ -2427,7 +2629,10 @@ export function buildUiClientScript(labelsJson) {
       renderSearchPanel() +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       '<main class="stage-body">' + alertsHtml + stageContent + '</main>' +
-    '</div>';
+    '</div>' +
+    renderComposerDrawer() +
+    renderBrainDrawer() +
+    '<div class="ambient-backdrop" aria-hidden="true"><div class="ambient-ribbon"></div></div>';
     checkProfileImages(root);
     showLocalSuggestion();
   }
@@ -2529,6 +2734,7 @@ export function buildUiClientScript(labelsJson) {
     const info = resolveComposerTarget();
     const draft = getDraft();
     if (state.composer.verb === 'search') {
+      state.composerOpen = false;
       state.searchOpen = true;
       state.searchQuery = draft.text.trim();
       state.searchFilters = {type:'all',recent7d:false,worker:'all'};
@@ -2645,6 +2851,7 @@ export function buildUiClientScript(labelsJson) {
       if (draft === getDraft()) state.derivedDraft = null;
       state.composer.lastNote = res.deduplicated ? '已找到同一請求回執，未重複建立任務。' : '已建立追蹤任務，可到「任務」查看即時進度。';
       state.selectedTaskId = res.task?.taskId || state.selectedTaskId;
+      state.composerOpen = false;
       showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
       await refreshAll();
     } catch (err) {
@@ -2710,6 +2917,7 @@ export function buildUiClientScript(labelsJson) {
       state.sheet=null;
       state.searchOpen=false;
       state.tab='home';
+      state.composerOpen=true;
       state.composer.verb='dispatch';
       state.composer.target='to:'+pin.workerId;
       state.composer.deskPreview=null;
@@ -2731,9 +2939,153 @@ export function buildUiClientScript(labelsJson) {
     }
     if (['source-list','source-read','source-clear'].includes(act)) return viewSource(el);
     if (act === 'toggle-theme') {
-      state.theme = state.theme === 'light' ? 'dark' : 'light';
+      const order = ['glass', 'light', 'dark'];
+      const idx = order.indexOf(state.theme);
+      state.theme = order[(idx + 1) % order.length];
       try { localStorage.setItem(THEME_KEY, state.theme); } catch {}
       render();
+      showToast('已切換為「' + ({ glass: '清透玻璃', light: '晨光紙感', dark: '深邃夜幕' }[state.theme]) + '」');
+    } else if (act === 'set-theme') {
+      const next = el.dataset.val;
+      if (['glass', 'light', 'dark'].includes(next)) {
+        state.theme = next;
+        try { localStorage.setItem(THEME_KEY, state.theme); } catch {}
+        render();
+        const details = document.getElementById('home-greeting')?.closest('details');
+        if (details) details.open = true;
+      }
+    } else if (act === 'open-composer') {
+      state.composerOpen = true;
+      render();
+      document.getElementById('main-composer-input')?.focus();
+    } else if (act === 'close-composer') {
+      state.composerOpen = false;
+      render();
+    } else if (act === 'close-composer-scrim') {
+      if (e.target === el) { state.composerOpen = false; render(); }
+    } else if (act === 'open-brain-drawer') {
+      const kind = el.dataset.kind || 'soul';
+      state.brainDrawer = { kind, filePath: null, backupId: null, fileContent: null, updatePreview: null, learnTitle: '', learnDetail: '' };
+      render();
+      const autoPath = kind === 'soul' ? 'SOUL.md' : kind === 'memory' ? 'MEMORY.md' : kind === 'agents' ? 'AGENTS.md' : null;
+      if (autoPath && (state.brainData?.analysis || state.summary?.brain?.analysis)) {
+        api('/native/brain?workerId=' + encodeURIComponent(primaryId()) + '&path=' + encodeURIComponent(autoPath)).then(res => {
+          if (state.brainDrawer && state.brainDrawer.kind === kind && !state.brainDrawer.updatePreview) {
+            state.brainDrawer.filePath = res.file.path;
+            state.brainDrawer.fileContent = res.file.content;
+            render();
+          }
+        }).catch(() => {});
+      }
+    } else if (act === 'close-brain-drawer') {
+      state.brainDrawer = null;
+      render();
+    } else if (act === 'close-brain-scrim') {
+      if (e.target === el) { state.brainDrawer = null; render(); }
+    } else if (act === 'brain-sync') {
+      if (state.brainSyncing) return;
+      state.brainSyncing = true;
+      render();
+      try {
+        const res = await api('/native/brain-sync', { method: 'POST', body: { workerId: primaryId(), bindingId: activeBinding(primaryId())?.bindingId } });
+        state.brainData = res.summary;
+        if (state.brainDrawer?.updatePreview) state.brainDrawer.updatePreview = null;
+        showToast('已同步 ' + res.okCount + ' 份大腦設定檔' + (res.backupCreated ? '並自動留存新備份' : ''));
+        await refreshAll();
+      } catch (err) {
+        pushAlert('大腦同步未完成', err.message, 'warn');
+      } finally {
+        state.brainSyncing = false;
+        render();
+      }
+    } else if (act === 'brain-backup') {
+      try {
+        const res = await api('/native/brain-backup', { method: 'POST', body: { workerId: primaryId(), bindingId: activeBinding(primaryId())?.bindingId, reason: '手動快照' } });
+        state.brainData = res.summary;
+        showToast('已建立第 ' + res.backupCount + ' 份備份快照');
+        await refreshAll();
+      } catch (err) { pushAlert('建立備份失敗', err.message, 'warn'); }
+    } else if (act === 'brain-read-file') {
+      const path = el.dataset.path;
+      const backupId = el.dataset.backup || '';
+      try {
+        const q = 'workerId=' + encodeURIComponent(primaryId()) + '&path=' + encodeURIComponent(path) + (backupId ? '&backupId=' + encodeURIComponent(backupId) : '');
+        const res = await api('/native/brain?' + q);
+        if (state.brainDrawer) {
+          state.brainDrawer.filePath = res.file.path;
+          state.brainDrawer.backupId = res.file.backupId;
+          state.brainDrawer.fileContent = res.file.exists ? (res.file.content || '（檔案目前為空）') : '（此檔案尚未建立）';
+          render();
+        }
+      } catch (err) { pushAlert('無法讀取檔案', err.message, 'warn'); }
+    } else if (act === 'brain-prepare-update') {
+      try {
+        const res = await api('/native/brain-learn', {
+          method: 'POST',
+          body: {
+            workerId: primaryId(),
+            bindingId: activeBinding(primaryId())?.bindingId,
+            action: 'prepare-update',
+            kind: el.dataset.kind,
+            packId: el.dataset.pack || null,
+            practiceId: el.dataset.practice || null
+          }
+        });
+        state.brainData = res.summary;
+        state.brainDrawer = {
+          kind: state.brainDrawer?.kind || 'soul',
+          updatePreview: res.prepared,
+          filePath: null, fileContent: null
+        };
+        render();
+      } catch (err) { pushAlert('無法產生更新對照', err.message, 'warn'); }
+    } else if (act === 'learn-from-artifact') {
+      const aid = el.dataset.attempt;
+      const del = allDeliveries().find(d => d.attempt.attemptId === aid);
+      if (!del) return;
+      const lines = del.attempt.summary.split(/\\r?\\n/);
+      const picked = [...(state.selectedSegments[aid] || [])].sort((a, b) => a - b).map(i => lines[i]).filter(Boolean);
+      const detail = (picked.length ? picked.join('\\n') : del.attempt.summary).slice(0, 1800);
+      state.brainDrawer = {
+        kind: 'learn',
+        learnTitle: del.task.title.slice(0, 80),
+        learnDetail: detail,
+        learnSourceTaskId: del.task.taskId,
+        learnSourceTitle: del.task.title,
+        updatePreview: null
+      };
+      render();
+    } else if (act === 'brain-save-practice') {
+      const title = (document.getElementById('brain-learn-title')?.value || '').trim();
+      const detail = (document.getElementById('brain-learn-detail')?.value || '').trim();
+      if (!title || !detail) return pushAlert('請填寫做法名稱與內容', '', 'warn');
+      try {
+        const res = await api('/native/brain-learn', {
+          method: 'POST',
+          body: {
+            workerId: primaryId(),
+            bindingId: activeBinding(primaryId())?.bindingId,
+            action: 'add',
+            title, detail,
+            sourceTaskId: state.brainDrawer?.learnSourceTaskId || null,
+            sourceTitle: state.brainDrawer?.learnSourceTitle || null
+          }
+        });
+        state.brainData = res.summary;
+        state.brainDrawer = null;
+        showToast('已收進「已學會的做法」，可在「我的 Muse」隨時升級為技能');
+        await refreshAll();
+      } catch (err) { pushAlert('儲存做法失敗', err.message, 'warn'); }
+    } else if (act === 'brain-remove-practice') {
+      try {
+        const res = await api('/native/brain-learn', {
+          method: 'POST',
+          body: { workerId: primaryId(), bindingId: activeBinding(primaryId())?.bindingId, action: 'remove', practiceId: el.dataset.practice }
+        });
+        state.brainData = res.summary;
+        showToast('已移除這筆做法');
+        await refreshAll();
+      } catch (err) { pushAlert('移除失敗', err.message, 'warn'); }
     } else if (['save-draft','list-drafts','load-draft','remove-draft'].includes(act)) {
       const target=resolveComposerTarget(), draft=getDraft();
       if (!draftShelf(target,draft) || state.composer.verb!=='dispatch') return;
@@ -2787,6 +3139,7 @@ export function buildUiClientScript(labelsJson) {
       if (!suggestion) return;
       const {kind,value,field}=suggestion;
       if (kind==='find' || kind==='edit') {
+        state.composerOpen=false;
         state.searchOpen=true;
         state.searchQuery=value;
         state.searchFilters={type:kind==='edit'?'artifacts':'all',recent7d:false,worker:'all'};
@@ -2795,6 +3148,7 @@ export function buildUiClientScript(labelsJson) {
       } else if (kind==='reminder') {
         if (!state.reminderDraft.label && value.length<=160) state.reminderDraft.label=value;
         else if (state.reminderDraft.label!==value) return pushAlert('未覆蓋提醒草稿','請核對原有內容與 160 字上限。','warn');
+        state.composerOpen=false;
         render();
         const due=document.getElementById('rem-due');
         due.closest('details').open=true;
@@ -2807,6 +3161,7 @@ export function buildUiClientScript(labelsJson) {
           return pushAlert('請先指定一位已接入的自有助理','','warn');
         Object.assign(rt,{prompt:value,cycle:/每週|每星期/.test(value)?'weekly':/平日/.test(value)?'weekdays':'daily',
           target:target.workerId,targetBinding:target.bindingId});
+        state.composerOpen=false;
         state.sheet='new-routine';
         render();
       } else if (kind==='rule') {
@@ -2817,6 +3172,7 @@ export function buildUiClientScript(labelsJson) {
           return pushAlert('請先指定一位已接入的自有助理','','warn');
         Object.assign(state.deskForm,{ruleWorker:target.workerId,ruleBinding:target.bindingId,ruleValue:value,
           ruleField:field,ruleProject:draft.project,ruleScope:draft.project || /專案/.test(value)?'project':'assistant'});
+        state.composerOpen=false;
         state.sheet='desk';
         render();
         document.getElementById('desk-rule-val').focus();
@@ -2873,6 +3229,8 @@ export function buildUiClientScript(labelsJson) {
       if (el.dataset.section==='all-tasks') state.taskFilter='all';
       state.searchOpen = false;
       state.sheet = null;
+      state.composerOpen = false;
+      state.brainDrawer = null;
       state.mobileDetail = null;
       render();
       window.scrollTo(0, 0);
@@ -2883,6 +3241,8 @@ export function buildUiClientScript(labelsJson) {
       if (next==='add-muse' || next==='notif') state.addReturnY=window.scrollY;
       if (next==='new-room') selectRoomDraft();
       state.sheet = state.sheet === next ? null : next;
+      state.composerOpen = false;
+      state.brainDrawer = null;
       state.roomDraft.confirmShare = false;
       render();
       window.scrollTo(0, 0);
@@ -2904,6 +3264,7 @@ export function buildUiClientScript(labelsJson) {
       window.scrollTo(0,origin?.y||0);
     } else if (act === 'toggle-search') {
       state.searchOpen = !state.searchOpen;
+      if (state.searchOpen) { state.composerOpen = false; state.brainDrawer = null; }
       render();
       if (state.searchOpen) {
         const inp = document.getElementById('global-search-input');
@@ -2950,6 +3311,7 @@ export function buildUiClientScript(labelsJson) {
       state.onboardingDismissed = true;
       state.activePair = null;
       state.tab = 'home';
+      state.composerOpen = true;
       getDraft().text = '幫我比較兩份方案報價，保留原幣並標出缺漏條款，明天再看。';
       state.composer.lastNote = '已帶入範例草稿（尚未送出），確認後按送出交辦。';
       render();
@@ -3103,6 +3465,7 @@ export function buildUiClientScript(labelsJson) {
       state.selectedTaskId = el.getAttribute('data-task');
       state.tab = 'tasks';
       state.sheet = null;
+      state.composerOpen = false;
       state.searchOpen = false;
       state.mobileDetail = 'task';
       render();
@@ -3190,6 +3553,7 @@ export function buildUiClientScript(labelsJson) {
       state.artifactSubView = 'read';
       state.tab = 'artifacts';
       state.sheet = null;
+      state.composerOpen = false;
       state.searchOpen = false;
       state.mobileDetail = 'artifact';
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
@@ -3347,6 +3711,7 @@ export function buildUiClientScript(labelsJson) {
           del.attempt.progressShareable === false)) return pushAlert('此版本不可直接引用','可改為另開空白工作。','warn');
       state.tab = 'home';
       state.sheet = null;
+      state.composerOpen = true;
       state.searchOpen = false;
       state.composer.verb = 'dispatch';
       state.composer.target = 'to:' + del.attempt.worker;
@@ -3448,6 +3813,7 @@ export function buildUiClientScript(labelsJson) {
       state.composer.verb = 'dispatch';
       state.tab = 'home';
       state.sheet = null;
+      state.composerOpen = true;
       state.composer.lastNote = '已指定交給 ' + workerLabel(wid) + '，填寫需求後按「送出交辦」才會送出。';
       render();
       document.getElementById('main-composer-input')?.focus();
@@ -3814,6 +4180,7 @@ export function buildUiClientScript(labelsJson) {
       df.ruleValue='';
       state.sheet=null;
       state.tab='home';
+      state.composerOpen=true;
       state.composer.verb='dispatch';
       state.composer.deskPreview=null;
       render();
@@ -3957,6 +4324,10 @@ export function buildUiClientScript(labelsJson) {
       const preview = document.getElementById('workspace-preview');
       if (preview) preview.textContent = '範圍已變更，請重新預覽。';
       state.composer.deskPreview = null;
+    } else if (t.id === 'brain-learn-title' && state.brainDrawer) {
+      state.brainDrawer.learnTitle = t.value;
+    } else if (t.id === 'brain-learn-detail' && state.brainDrawer) {
+      state.brainDrawer.learnDetail = t.value;
     } else if (t.id === 'composer-reference') {
       getDraft().reference = t.value;
     } else if (t.id === 'global-search-input') {
@@ -4009,7 +4380,9 @@ export function buildUiClientScript(labelsJson) {
       const inp = document.getElementById('global-search-input');
       if (inp) inp.focus();
     } else if (e.key === 'Escape') {
-      if (state.searchOpen) { state.searchOpen = false; render(); }
+      if (state.brainDrawer) { state.brainDrawer = null; render(); }
+      else if (state.composerOpen) { state.composerOpen = false; render(); }
+      else if (state.searchOpen) { state.searchOpen = false; render(); }
       else if (state.sheet) { state.sheet = null; render(); }
       else if (state.focusReading && state.tab==='artifacts') { document.querySelector('[data-act=reading-focus]')?.click(); }
       else if (state.mobileDetail) { document.querySelector('[data-act=close-detail]')?.click(); }

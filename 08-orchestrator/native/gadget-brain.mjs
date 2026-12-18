@@ -1,0 +1,734 @@
+// Official Meta Muse VM brain-file reader & 30-snapshot backup store.
+// Reads the 10 official VM workspace/config files via Noise_XX_25519_AESGCM_SHA256
+// (SERVICE_DAEMON GET /fs/raw/<path>) using the host's 0600 Gadget credentials.
+//
+// Security invariants:
+// - Strictly read-only on the VM; never writes raw files over unpermitted /fs/write.
+// - Strict allowlist of 10 official paths; no path traversal or arbitrary file reads.
+// - Scoped strictly by bindingId; rebinding isolates snapshots and learned practices.
+// - Never exposes Gadget tokens or raw auth headers to callers.
+
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  DEFAULT_MUSE_API_BASE,
+  buildNoiseUrl,
+  fetchMuseVms,
+  refreshMuseDeviceToken,
+} from './gadget-identity.mjs';
+import {
+  NoiseProtocolError,
+  ServiceType,
+  openBinaryWebSocket,
+  openGadgetNoiseSession,
+} from './gadget-noise.mjs';
+
+export const MAX_BRAIN_FILE_BYTES = 256 * 1024;
+export const MAX_BRAIN_BACKUPS = 30;
+export const MEMORY_COMFORT_BYTES = 25_000;
+const FETCH_TIMEOUT_MS = 15_000;
+
+export const BRAIN_FILES = Object.freeze([
+  { path: 'SOUL.md', label: '說話個性', group: 'core', summary: '語氣、誠實原則與不可逾越的底線' },
+  { path: 'MEMORY.md', label: '長期記憶', group: 'core', summary: '記住你的偏好、習慣與重要事實' },
+  { path: 'AGENTS.md', label: '做事原則', group: 'core', summary: '查證步驟、派工規則與安全邊界' },
+  { path: 'IDENTITY.md', label: '身分名片', group: 'profile', summary: '名字、形象與自我定位' },
+  { path: 'USER.md', label: '關於你', group: 'profile', summary: '你的背景、偏好稱呼與使用習慣' },
+  { path: 'TOOLS.md', label: '常用工具', group: 'ops', summary: '允許使用的本機工具與環境備註' },
+  { path: 'HEARTBEAT.md', label: '定期巡檢', group: 'ops', summary: '定時喚醒時要主動檢查的事項' },
+  { path: 'PROACTIVE_PREFERENCES.md', label: '主動提醒', group: 'ops', summary: '何時主動通知與安靜時段偏好' },
+  { path: 'config/skills.yaml', label: '已裝技能', group: 'config', summary: '額外加裝的自訂與社群技能清單' },
+  { path: 'config/home.yaml', label: '工作區設定', group: 'config', summary: '預設工作目錄與執行環境參數' },
+]);
+
+const ALLOWED_BRAIN_PATHS = new Set(BRAIN_FILES.map(f => f.path));
+
+export const ENHANCEMENT_PACKS = Object.freeze([
+  {
+    id: 'verify-first',
+    targetPath: 'SOUL.md',
+    title: '強化：查證優先、未測老實標註',
+    desc: '不猜測或硬湊答案；沒實測過就清楚標「待驗證」，長結果自動拆段方便你挑著採用。',
+    keepHint: '完整保留你原本養好的語氣與個性，只疊加查證原則。',
+    addLines: [
+      '沒把握的事先查證來源與實機狀態，未實測過明確標註「待驗證」。',
+      '長報告拆成可獨立閱讀與逐段採用的重點段落，先給結論再補依據。',
+    ],
+  },
+  {
+    id: 'concise-conclusion',
+    targetPath: 'SOUL.md',
+    title: '強化：結論先行、去除客套廢話',
+    desc: '第一段直接給結論與需要你拍板的選項，省去冗長開場白。',
+    keepHint: '保留既有角色性格與語言習慣，僅精簡回答結構。',
+    addLines: [
+      '回覆一律結論與需拍板事項優先，省略重複鋪陳與客套開場。',
+    ],
+  },
+  {
+    id: 't3-delegate',
+    targetPath: 'AGENTS.md',
+    title: '強化：寫程式與測試交由本機電腦處理',
+    desc: '遇上改程式、跑測試或跨檔修補時，轉交本機工作站處理並附可重查證據。',
+    keepHint: '保留你原有的工具與安全原則，補充程式類工作分工邊界。',
+    addLines: [
+      '程式實作與測試驗證優先轉交本機 T3 Code，完成後回報實際測試結果。',
+    ],
+  },
+]);
+
+function atomicWriteJson(filePath, value) {
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmp, filePath);
+}
+
+function sha256Text(text) {
+  return createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+}
+
+function computeBundleHash(filesMap) {
+  const h = createHash('sha256');
+  for (const spec of BRAIN_FILES) {
+    const f = filesMap[spec.path];
+    h.update(spec.path);
+    h.update(':');
+    h.update(f?.exists ? (f.sha256 || '') : 'MISSING');
+    h.update('\n');
+  }
+  return h.digest('hex');
+}
+
+export function parseSkillsYaml(yamlText) {
+  if (typeof yamlText !== 'string' || !yamlText.trim()) return { skills: [], duplicates: [] };
+  const skills = [];
+  const lines = yamlText.split(/\r?\n/);
+  let current = null;
+  let inSkillsList = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (/^skills\s*:/.test(trimmed)) {
+      inSkillsList = true;
+      continue;
+    }
+    const listStart = /^-\s*(?:name\s*:\s*)?["']?([a-zA-Z0-9._:/-]+)["']?/.exec(trimmed);
+    if (listStart && (inSkillsList || !trimmed.includes(':') || /^-\s*name\s*:/.test(trimmed))) {
+      if (current) skills.push(current);
+      current = { name: listStart[1], enabled: true, description: '', source: '' };
+      continue;
+    }
+    const mapEntry = /^([a-zA-Z0-9._-]+)\s*:\s*$/.exec(rawLine);
+    if (mapEntry && !inSkillsList && !rawLine.startsWith(' ') && !['skills', 'version', 'settings'].includes(mapEntry[1])) {
+      if (current) skills.push(current);
+      current = { name: mapEntry[1], enabled: true, description: '', source: '' };
+      continue;
+    }
+    if (current) {
+      const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(trimmed);
+      if (kv) {
+        const key = kv[1];
+        const val = kv[2].replace(/^["']|["']$/g, '').trim();
+        if (key === 'name' && val) current.name = val;
+        else if (key === 'enabled') current.enabled = val !== 'false';
+        else if (key === 'description') current.description = val;
+        else if (key === 'source' || key === 'path') current.source = val;
+      }
+    }
+  }
+  if (current) skills.push(current);
+
+  const byStem = new Map();
+  const duplicates = [];
+  for (const s of skills) {
+    if (!s.enabled) continue;
+    const stem = s.name.toLowerCase().replace(/^@[^/]+\//, '').replace(/[-_](v\d+|skill|tool|helper)$/i, '');
+    const tokens = stem.split(/[-_:/.]+/).filter(t => t.length >= 3);
+    for (const tok of tokens) {
+      if (!byStem.has(tok)) byStem.set(tok, []);
+      byStem.get(tok).push(s.name);
+    }
+  }
+  const seenPairs = new Set();
+  for (const [topic, names] of byStem.entries()) {
+    const uniq = [...new Set(names)];
+    if (uniq.length > 1) {
+      const key = uniq.slice().sort().join('|');
+      if (!seenPairs.has(key)) {
+        seenPairs.add(key);
+        duplicates.push({ topic, names: uniq });
+      }
+    }
+  }
+  return { skills, duplicates };
+}
+
+export function analyzeMemoryFile(text) {
+  const raw = typeof text === 'string' ? text : '';
+  const bytes = Buffer.byteLength(raw, 'utf8');
+  const pct = Math.min(100, Math.round((bytes / MEMORY_COMFORT_BYTES) * 100));
+  const status = pct >= 90 ? 'critical' : pct >= 78 ? 'warn' : 'ok';
+
+  const entries = raw
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => /^[-*•]\s+/.test(l) || /^\d+\.\s+/.test(l));
+
+  // Detect near-duplicate lines via normalized prefixes/tokens
+  const seen = new Map();
+  const duplicateSamples = [];
+  for (const line of entries) {
+    const norm = line
+      .replace(/^[-*•\d.]+\s*/, '')
+      .normalize('NFKC')
+      .replace(/[：:，,。.!！?？\s`*_]/g, '')
+      .toLowerCase();
+    if (norm.length < 6) continue;
+    const sig = norm.slice(0, 14);
+    if (seen.has(sig)) {
+      duplicateSamples.push([seen.get(sig), line]);
+    } else {
+      seen.set(sig, line);
+    }
+  }
+
+  return {
+    bytes,
+    comfortBytes: MEMORY_COMFORT_BYTES,
+    pct,
+    status,
+    entryCount: entries.length,
+    duplicateCount: duplicateSamples.length,
+    duplicateSamples: duplicateSamples.slice(0, 5),
+  };
+}
+
+export function analyzeBrainRecord(record) {
+  if (!record?.latest) return null;
+  const files = record.latest.files || {};
+  const mem = analyzeMemoryFile(files['MEMORY.md']?.content || '');
+  const soulText = files['SOUL.md']?.content || '';
+  const agentsText = files['AGENTS.md']?.content || '';
+  const { skills, duplicates } = parseSkillsYaml(files['config/skills.yaml']?.content || '');
+  const appliedPackIds = Object.keys(record.enhancements || {});
+  const autoMatchedPacks = ENHANCEMENT_PACKS.filter(p => {
+    const target = files[p.targetPath]?.content || '';
+    return p.addLines.some(ln => target.includes(ln.slice(0, 12)));
+  }).map(p => p.id);
+
+  return {
+    syncedAt: record.latest.syncedAt,
+    vmId: record.latest.vmId || null,
+    backupCount: (record.backups || []).length,
+    maxBackups: MAX_BRAIN_BACKUPS,
+    memory: mem,
+    soulBytes: files['SOUL.md']?.bytes || 0,
+    soulExists: Boolean(files['SOUL.md']?.exists),
+    agentsBytes: files['AGENTS.md']?.bytes || 0,
+    agentsExists: Boolean(files['AGENTS.md']?.exists),
+    skillCount: skills.filter(s => s.enabled).length,
+    skills,
+    skillDuplicates: duplicates,
+    appliedPacks: [...new Set([...appliedPackIds, ...autoMatchedPacks])],
+    fileSummaries: BRAIN_FILES.map(spec => {
+      const f = files[spec.path];
+      return {
+        path: spec.path,
+        label: spec.label,
+        group: spec.group,
+        summary: spec.summary,
+        exists: Boolean(f?.exists),
+        bytes: f?.bytes || 0,
+        sha256: f?.sha256 ? f.sha256.slice(0, 12) : null,
+      };
+    }),
+  };
+}
+
+export class BrainSnapshotStore {
+  constructor(filePath) {
+    this.filePath = filePath;
+  }
+
+  _loadRaw() {
+    if (!this.filePath || !existsSync(this.filePath)) return { version: 1, bindings: {} };
+    try {
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8'));
+      if (!raw || typeof raw !== 'object' || typeof raw.bindings !== 'object') {
+        return { version: 1, bindings: {} };
+      }
+      return raw;
+    } catch {
+      return { version: 1, bindings: {} };
+    }
+  }
+
+  _saveRaw(doc) {
+    if (!this.filePath) throw new Error('no-brain-store-path');
+    atomicWriteJson(this.filePath, doc);
+  }
+
+  getBindingRecord(bindingId) {
+    if (!bindingId) return null;
+    const doc = this._loadRaw();
+    return doc.bindings?.[bindingId] || null;
+  }
+
+  saveSync(bindingId, { vmId, files, syncedAt = new Date().toISOString(), forceBackup = false, backupReason = 'auto-sync' }) {
+    const doc = this._loadRaw();
+    const prev = doc.bindings[bindingId] || { latest: null, backups: [], enhancements: {}, practices: [] };
+    const bundleHash = computeBundleHash(files);
+    const latest = { syncedAt, vmId: vmId || null, bundleHash, files };
+    const backups = Array.isArray(prev.backups) ? prev.backups.slice() : [];
+    const lastHash = backups[0]?.bundleHash || null;
+
+    let backupCreated = false;
+    if (forceBackup || !backups.length || bundleHash !== lastHash) {
+      let fileCount = 0;
+      let totalBytes = 0;
+      for (const spec of BRAIN_FILES) {
+        const f = files[spec.path];
+        if (f?.exists) {
+          fileCount++;
+          totalBytes += f.bytes || 0;
+        }
+      }
+      backups.unshift({
+        backupId: 'bk-' + randomUUID().slice(0, 8),
+        createdAt: syncedAt,
+        reason: backupReason,
+        vmId: vmId || null,
+        bundleHash,
+        fileCount,
+        totalBytes,
+        files,
+      });
+      if (backups.length > MAX_BRAIN_BACKUPS) backups.length = MAX_BRAIN_BACKUPS;
+      backupCreated = true;
+    }
+
+    doc.bindings[bindingId] = { ...prev, latest, backups };
+    this._saveRaw(doc);
+    return { record: doc.bindings[bindingId], backupCreated };
+  }
+
+  createManualBackup(bindingId, reason = 'manual-snapshot') {
+    const doc = this._loadRaw();
+    const rec = doc.bindings[bindingId];
+    if (!rec?.latest) return null;
+    const files = rec.latest.files;
+    let fileCount = 0;
+    let totalBytes = 0;
+    for (const spec of BRAIN_FILES) {
+      const f = files[spec.path];
+      if (f?.exists) {
+        fileCount++;
+        totalBytes += f.bytes || 0;
+      }
+    }
+    const entry = {
+      backupId: 'bk-' + randomUUID().slice(0, 8),
+      createdAt: new Date().toISOString(),
+      reason,
+      vmId: rec.latest.vmId || null,
+      bundleHash: rec.latest.bundleHash,
+      fileCount,
+      totalBytes,
+      files,
+    };
+    const backups = [entry, ...(rec.backups || [])].slice(0, MAX_BRAIN_BACKUPS);
+    doc.bindings[bindingId] = { ...rec, backups };
+    this._saveRaw(doc);
+    return { backup: entry, backupCount: backups.length };
+  }
+
+  addPractice(bindingId, { title, detail, sourceTaskId = null, sourceTitle = null }) {
+    const doc = this._loadRaw();
+    const rec = doc.bindings[bindingId] || { latest: null, backups: [], enhancements: {}, practices: [] };
+    const cleanTitle = String(title || '').trim().slice(0, 100);
+    const cleanDetail = String(detail || '').trim().slice(0, 2000);
+    if (!cleanTitle || !cleanDetail) throw new Error('invalid-practice');
+    const practice = {
+      id: 'pr-' + randomUUID().slice(0, 8),
+      title: cleanTitle,
+      detail: cleanDetail,
+      sourceTaskId,
+      sourceTitle: sourceTitle ? String(sourceTitle).slice(0, 140) : null,
+      createdAt: new Date().toISOString(),
+      usedCount: 1,
+      promotedAt: null,
+      skillSlug: null,
+    };
+    const practices = [practice, ...(rec.practices || [])].slice(0, 50);
+    doc.bindings[bindingId] = { ...rec, practices };
+    this._saveRaw(doc);
+    return practice;
+  }
+
+  promotePractice(bindingId, practiceId) {
+    const doc = this._loadRaw();
+    const rec = doc.bindings[bindingId];
+    if (!rec?.practices) return null;
+    const item = rec.practices.find(p => p.id === practiceId);
+    if (!item) return null;
+    const slug = item.skillSlug || ('learned-' + item.id.slice(3, 9));
+    item.promotedAt = new Date().toISOString();
+    item.skillSlug = slug;
+    this._saveRaw(doc);
+    return item;
+  }
+
+  markEnhancementPrepared(bindingId, packId) {
+    const doc = this._loadRaw();
+    const rec = doc.bindings[bindingId] || { latest: null, backups: [], enhancements: {}, practices: [] };
+    rec.enhancements = { ...(rec.enhancements || {}), [packId]: { preparedAt: new Date().toISOString() } };
+    doc.bindings[bindingId] = rec;
+    this._saveRaw(doc);
+    return rec.enhancements;
+  }
+
+  removePractice(bindingId, practiceId) {
+    const doc = this._loadRaw();
+    const rec = doc.bindings[bindingId];
+    if (!rec?.practices) return false;
+    const next = rec.practices.filter(p => p.id !== practiceId);
+    if (next.length === rec.practices.length) return false;
+    rec.practices = next;
+    this._saveRaw(doc);
+    return true;
+  }
+
+  listBackups(bindingId) {
+    const rec = this.getBindingRecord(bindingId);
+    return (rec?.backups || []).map(b => ({
+      backupId: b.backupId,
+      createdAt: b.createdAt,
+      reason: b.reason,
+      fileCount: b.fileCount,
+      totalBytes: b.totalBytes,
+      bundleHash: b.bundleHash?.slice(0, 12) || null,
+    }));
+  }
+
+  readFile(bindingId, path, backupId = null) {
+    if (!ALLOWED_BRAIN_PATHS.has(path)) return null;
+    const rec = this.getBindingRecord(bindingId);
+    if (!rec) return null;
+    const src = backupId
+      ? (rec.backups || []).find(b => b.backupId === backupId)
+      : rec.latest;
+    const file = src?.files?.[path];
+    if (!file) return null;
+    return {
+      path,
+      exists: Boolean(file.exists),
+      bytes: file.bytes || 0,
+      sha256: file.sha256 || null,
+      content: file.content || '',
+      syncedAt: src.syncedAt || src.createdAt || null,
+      backupId: backupId || null,
+    };
+  }
+
+  summaryFor(bindingId) {
+    const rec = this.getBindingRecord(bindingId);
+    if (!rec) {
+      return {
+        analysis: null,
+        practices: [],
+        backups: [],
+        enhancementPacks: ENHANCEMENT_PACKS,
+      };
+    }
+    return {
+      analysis: analyzeBrainRecord(rec),
+      practices: rec.practices || [],
+      backups: this.listBackups(bindingId),
+      enhancementPacks: ENHANCEMENT_PACKS,
+    };
+  }
+}
+
+export async function syncBrainFromGadget({
+  nativeStore,
+  credentialStore,
+  brainStore,
+  workerId,
+  bindingId,
+  forceBackup = false,
+  fetchImpl = globalThis.fetch,
+  openWs = openBinaryWebSocket,
+  allowLoopback = false,
+  timeoutMs = FETCH_TIMEOUT_MS,
+}) {
+  const binding = nativeStore.getActiveBindingForWorker(workerId);
+  if (!binding || binding.bindingId !== bindingId || binding.status !== 'ready' || binding.ownerMemberId !== 'owner') {
+    return { ok: false, code: 'binding-not-ready' };
+  }
+  if (binding.profileDisabled) {
+    return { ok: false, code: 'profile-sync-disabled' };
+  }
+  const cred = credentialStore?.getWorker(workerId);
+  if (!cred?.access_token) {
+    return { ok: false, code: 'gadget-credentials-missing' };
+  }
+
+  const apiBase = cred.api_url_v2 || DEFAULT_MUSE_API_BASE;
+  let vmRes = await fetchMuseVms({
+    accessToken: cred.access_token,
+    apiBase,
+    wantVmId: cred.preferred_vm_id || '',
+    fetchImpl,
+    allowLoopback,
+    timeoutMs,
+  });
+
+  if (!vmRes.ok && vmRes.authFailed && cred.refresh_token && cred.device_id) {
+    const refreshed = await refreshMuseDeviceToken({
+      refreshToken: cred.refresh_token,
+      deviceId: cred.device_id,
+      apiBase,
+      sdkToken: cred.sdk_token,
+      fetchImpl,
+      allowLoopback,
+      timeoutMs,
+    });
+    if (refreshed.ok) {
+      credentialStore.updateCacheMeta(workerId, {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+      });
+      vmRes = await fetchMuseVms({
+        accessToken: refreshed.access_token,
+        apiBase,
+        wantVmId: cred.preferred_vm_id || '',
+        fetchImpl,
+        allowLoopback,
+        timeoutMs,
+      });
+    }
+  }
+
+  if (!vmRes.ok) {
+    return {
+      ok: false,
+      code: vmRes.authFailed ? 'gadget-auth-rejected' : 'gadget-vm-unavailable',
+      httpStatus: vmRes.status || null,
+    };
+  }
+
+  const vm = vmRes.vm;
+  const noiseUrl = buildNoiseUrl(vm, cred.noise_host, allowLoopback);
+  const ws = await openWs(noiseUrl, { Authorization: `Bearer ${vm.vmAuthToken}` }, { timeoutMs });
+
+  const files = {};
+  let forbiddenCount = 0;
+  let okCount = 0;
+
+  try {
+    const session = await openGadgetNoiseSession(ws, { timeoutMs });
+    for (const spec of BRAIN_FILES) {
+      const resp = await session.request({
+        method: 'GET',
+        path: `/fs/raw/${spec.path}`,
+        service: ServiceType.SERVICE_DAEMON,
+        maxBytes: MAX_BRAIN_FILE_BYTES + 1024,
+      }).catch(() => null);
+
+      if (!resp) {
+        files[spec.path] = { exists: false, bytes: 0, sha256: null, content: '' };
+        continue;
+      }
+      if (resp.status === 401 || resp.status === 403) {
+        forbiddenCount++;
+        files[spec.path] = { exists: false, bytes: 0, sha256: null, content: '' };
+        continue;
+      }
+      if (resp.status === 200 || resp.status === 206) {
+        okCount++;
+        const buf = Buffer.isBuffer(resp.body) ? resp.body : Buffer.from(resp.body || '');
+        const clipped = buf.length > MAX_BRAIN_FILE_BYTES ? buf.subarray(0, MAX_BRAIN_FILE_BYTES) : buf;
+        const content = clipped.toString('utf8');
+        files[spec.path] = {
+          exists: true,
+          bytes: buf.length,
+          sha256: sha256Text(content),
+          content,
+        };
+      } else {
+        files[spec.path] = { exists: false, bytes: 0, sha256: null, content: '' };
+      }
+    }
+  } catch (err) {
+    if (err instanceof NoiseProtocolError) {
+      return { ok: false, code: 'gadget-noise-failed', detail: err.message };
+    }
+    throw err;
+  } finally {
+    ws.close();
+  }
+
+  if (okCount === 0 && forbiddenCount === BRAIN_FILES.length) {
+    return { ok: false, code: 'brain-scope-missing' };
+  }
+
+  const saved = brainStore.saveSync(bindingId, {
+    vmId: vm.vmId,
+    files,
+    forceBackup,
+    backupReason: forceBackup ? 'manual-sync' : 'auto-sync',
+  });
+
+  return {
+    ok: true,
+    vmId: vm.vmId,
+    okCount,
+    backupCreated: saved.backupCreated,
+    summary: brainStore.summaryFor(bindingId),
+  };
+}
+
+export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId = null, practiceId = null }) {
+  const rec = brainStore.getBindingRecord(bindingId);
+  let backup = null;
+  if (rec?.latest) {
+    backup = brainStore.createManualBackup(bindingId, `before-${kind}`);
+  }
+
+  if (kind === 'enhancement' && packId) {
+    const pack = ENHANCEMENT_PACKS.find(p => p.id === packId);
+    if (!pack) throw new Error('unknown-enhancement-pack');
+    brainStore.markEnhancementPrepared(bindingId, packId);
+    const existing = rec?.latest?.files?.[pack.targetPath]?.content || '';
+    const keepPreview = existing
+      ? existing.split(/\r?\n/).filter(l => l.trim()).slice(0, 4).join('\n')
+      : '保留你原本的所有人格與習慣設定（完整不覆寫）。';
+    const addPreview = pack.addLines.map(l => `・${l}`).join('\n');
+    const instruction = [
+      `請在不覆寫原有內容的前提下，將以下「${pack.title}」條目附加到你的 ~/${pack.targetPath} 末端：`,
+      '',
+      ...pack.addLines.map(l => `- ${l}`),
+      '',
+      '完成後請只回覆「已更新」，我會在 OmniMuse 點選「同步大腦」確認生效。',
+    ].join('\n');
+    return {
+      kind,
+      title: pack.title,
+      targetPath: pack.targetPath,
+      keepPreview,
+      addPreview,
+      instruction,
+      backupId: backup?.backup?.backupId || null,
+      backupCount: backup?.backupCount ?? (rec?.backups?.length || 0),
+    };
+  }
+
+  if (kind === 'memory-merge') {
+    const mem = analyzeMemoryFile(rec?.latest?.files?.['MEMORY.md']?.content || '');
+    const samplePairs = mem.duplicateSamples.map(([a, b]) => `・保留「${a.slice(0, 36)}」並合併「${b.slice(0, 36)}」`).join('\n');
+    const instruction = [
+      '請幫我整理你的 ~/MEMORY.md（目前佔用 ' + mem.pct + '% 空間）：',
+      '1. 只合併語意重複的條目，絕不刪除任何一條有效偏好或事實。',
+      '2. 將偏步驟類的規則移入 memory/方法.md，讓常駐記憶維持精簡。',
+      '完成後請簡短列出合併前後的條數變化。',
+    ].join('\n');
+    return {
+      kind,
+      title: '合併重複長期記憶（不刪資料）',
+      targetPath: 'MEMORY.md',
+      keepPreview: `目前共有 ${mem.entryCount} 條常駐偏好（空間 ${mem.pct}%）。原件已先備份。`,
+      addPreview: samplePairs || '將重複的格式與習慣條目精簡合併，預估可騰出 15%–25% 常駐記憶空間。',
+      instruction,
+      backupId: backup?.backup?.backupId || null,
+      backupCount: backup?.backupCount ?? (rec?.backups?.length || 0),
+    };
+  }
+
+  if (kind === 'promote-skill' && practiceId) {
+    const item = brainStore.promotePractice(bindingId, practiceId);
+    if (!item) throw new Error('practice-not-found');
+    const skillMd = [
+      `---`,
+      `name: ${item.skillSlug}`,
+      `description: ${item.title}`,
+      `---`,
+      ``,
+      `# ${item.title}`,
+      ``,
+      item.detail,
+    ].join('\n');
+    const instruction = [
+      `請把我們確認好用的做法升級為按需載入的自訂技能（寫入 ~/workspace/custom-skills/${item.skillSlug}/SKILL.md，並確認已啟用）：`,
+      '',
+      '```markdown',
+      skillMd,
+      '```',
+      '',
+      '完成後請回覆「技能已安裝」，之後我在對話提到這個流程時請自動套用。',
+    ].join('\n');
+    return {
+      kind,
+      title: `升級「${item.title}」為專屬技能`,
+      targetPath: `workspace/custom-skills/${item.skillSlug}/SKILL.md`,
+      keepPreview: `做法來源：${item.sourceTitle || '成果閱讀室'}（不佔用常駐 MEMORY.md 空間）。`,
+      addPreview: skillMd,
+      instruction,
+      backupId: backup?.backup?.backupId || null,
+      backupCount: backup?.backupCount ?? (rec?.backups?.length || 0),
+    };
+  }
+
+  throw new Error('unsupported-update-kind');
+}
+
+export function createGadgetBrainSync({
+  dataDir,
+  nativeStore,
+  credentialStore,
+  storeFile = join(dataDir, 'brain-snapshots.json'),
+  fetchImpl = globalThis.fetch,
+  openWs = openBinaryWebSocket,
+  allowLoopback = false,
+} = {}) {
+  const brainStore = new BrainSnapshotStore(storeFile);
+  return {
+    brainStore,
+    summaryFor(bindingId) {
+      return brainStore.summaryFor(bindingId);
+    },
+    listBackups(bindingId) {
+      return brainStore.listBackups(bindingId);
+    },
+    readFile(bindingId, path, backupId = null) {
+      return brainStore.readFile(bindingId, path, backupId);
+    },
+    createBackup(bindingId, reason) {
+      return brainStore.createManualBackup(bindingId, reason);
+    },
+    addPractice(bindingId, input) {
+      return brainStore.addPractice(bindingId, input);
+    },
+    removePractice(bindingId, practiceId) {
+      return brainStore.removePractice(bindingId, practiceId);
+    },
+    prepareUpdate(bindingId, opts) {
+      return buildMuseUpdateInstruction({ bindingId, brainStore, ...opts });
+    },
+    syncWorker(workerId, bindingId, opts = {}) {
+      return syncBrainFromGadget({
+        nativeStore,
+        credentialStore,
+        brainStore,
+        workerId,
+        bindingId,
+        forceBackup: Boolean(opts.forceBackup),
+        fetchImpl,
+        openWs,
+        allowLoopback,
+      });
+    },
+  };
+}

@@ -111,7 +111,9 @@ def verify(browser, device, origin):
         panel.locator(".source-project").fill("")
     assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
     page.click('.nav-item[data-tab="home"]')
+    page.click('[data-act="open-composer"]')
     page.fill("#main-composer-input", "原先私人草稿")
+    page.click('[data-act="close-composer"]')
     page.click('.nav-item[data-tab="artifacts"]')
     panel.locator("summary").click()
     panel.locator('[data-kind="unfinished"]').click()
@@ -121,6 +123,7 @@ def verify(browser, device, origin):
     assert "原文" not in page.input_value("#main-composer-input")
     page.click('[data-act="clear-context-banner"]')
     assert page.input_value("#main-composer-input") == "原先私人草稿"
+    page.click('[data-act="close-composer"]')
     page.click('.nav-item[data-tab="artifacts"]')
     panel.locator("summary").click()
     panel.locator('[data-kind="bookmark"]').click()
@@ -136,9 +139,11 @@ def verify(browser, device, origin):
     ) as req:
         page.click("#composer-submit-btn")
     assert req.value.ok, req.value.text()
+    page.wait_for_selector(".drawer-scrim", state="detached")
     created = req.value.json()["task"]
     assert created["sourcePin"]["source"] == "omnikeep" and not created["allowSharing"]
     assert "原文" not in req.value.text()
+    page.click('[data-act="open-composer"]')
     compose = page.locator("#main-composer-input")
     expect(compose).to_have_value("原先私人草稿")
     box = page.locator("#local-suggestion")
@@ -156,6 +161,8 @@ def verify(browser, device, origin):
     ) as second:
         page.click("#composer-submit-btn")
     assert second.value.ok
+    page.wait_for_selector(".drawer-scrim", state="detached")
+    page.click('[data-act="open-composer"]')
     expect(compose).to_have_value("")
     for width in (320, 390, 768, 1280):
         page.set_viewport_size({"width": width, "height": 844})
@@ -170,9 +177,13 @@ def verify(browser, device, origin):
         expect(box).to_contain_text("指定來源")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         box.locator('[data-act="resume-enter"]').click()
+        if page.locator('[data-act="close-composer"]').count():
+            page.click('[data-act="close-composer"]')
         expect(page.locator(".artifact-workspace")).to_contain_text(created["taskId"])
         page.click('.nav-item[data-tab="home"]')
+        page.click('[data-act="open-composer"]')
         expect(compose).to_have_value("繼續上次的工作")
+    page.click('[data-act="close-composer"]')
     assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 2
     assert page.request.post(origin + "/fixture/done").ok
     page.reload(wait_until="networkidle")
@@ -188,6 +199,7 @@ def verify(browser, device, origin):
     ) as blank:
         page.click("#composer-submit-btn")
     assert blank.value.ok
+    page.wait_for_selector(".drawer-scrim", state="detached")
     payload = blank.value.request.post_data_json
     assert payload["prompt"] == "獨立撰寫一份新計畫"
     assert not payload["allowSharing"] and not payload["includeMemory"]
@@ -198,7 +210,9 @@ def verify(browser, device, origin):
     independent = blank.value.json()["task"]
     assert independent["prompt"] == payload["prompt"]
     assert not independent.get("parentTaskId")
+    page.click('[data-act="open-composer"]')
     expect(compose).to_have_value("")
+    page.click('[data-act="close-composer"]')
     page.click('.nav-item[data-tab="artifacts"]')
     page.locator('[data-act="select-artifact"]').first.click()
     original = page.locator(".rev-input").get_attribute("data-attempt").split("#")[0]
@@ -206,6 +220,7 @@ def verify(browser, device, origin):
     page.click('[data-act="submit-revise"]')
     expect(page.locator('[data-act="submit-revise"]')).to_be_disabled()
     page.click('.nav-item[data-tab="home"]')
+    page.click('[data-act="open-composer"]')
     compose.fill("繼續上次的工作")
     expect(box.locator('[data-act="resume-pick"]')).to_have_count(3)
     box.locator('[data-act="resume-pick"]').filter(has_text="新計畫").click()
@@ -223,9 +238,12 @@ def verify(browser, device, origin):
     ) as derived:
         page.click("#composer-submit-btn")
     assert derived.value.ok, derived.value.text()
+    page.wait_for_selector(".drawer-scrim", state="detached")
     child = derived.value.json()["task"]
     assert child["sourceVersion"]
+    page.click('[data-act="open-composer"]')
     expect(compose).to_have_value("繼續上次的工作")
+    page.click('[data-act="close-composer"]')
     assert page.request.post(origin + "/fixture/revised").ok
     page.reload(wait_until="networkidle")
     catalog = page.request.get(origin + "/operator/api/tasks").json()["library"]
@@ -249,6 +267,7 @@ def verify(browser, device, origin):
     assert revoked["links"][child["taskId"]]["unavailable"]
     assert not any(n.get("sourceUpdate") for n in revoked["notices"])
     page.reload(wait_until="networkidle")
+    page.click('[data-act="open-composer"]')
     compose.fill("繼續上次的工作")
     expect(box).to_contain_text("沒有符合")
     assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 4

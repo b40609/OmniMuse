@@ -22,6 +22,9 @@ import { createNativeMuseProtocol } from './native/protocol.mjs';
 const gadgetIdentityMod = existsSync(new URL('./native/gadget-identity.mjs', import.meta.url))
   ? await import('./native/gadget-identity.mjs')
   : null;
+const gadgetBrainMod = existsSync(new URL('./native/gadget-brain.mjs', import.meta.url))
+  ? await import('./native/gadget-brain.mjs')
+  : null;
 const sourceReadersMod = existsSync(new URL('./native/source-readers.mjs', import.meta.url))
   ? await import('./native/source-readers.mjs')
   : null;
@@ -73,7 +76,7 @@ function errorStatus(err) {
   if (err.code === 'payload-too-large') return 413;
   if (err.code === 'rate-limited') return 429;
   if (['task-not-found', 'attempt-not-found', 'routine-not-found', 'member-not-found', 'invite-not-found', 'grant-not-found', 'inspection-not-found', 'unknown-worker', 'unknown-target'].includes(err.code)) return 404;
-  if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner'].includes(err.code)) return 403;
+  if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner', 'brain-scope-missing'].includes(err.code)) return 403;
   if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists', 'identity-changed', 'profile-sync-disabled'].includes(err.code)) return 409;
   if (['gadget-auth-rejected', 'gadget-vm-unavailable', 'gadget-noise-failed'].includes(err.code)) return 502;
   return 400;
@@ -106,6 +109,23 @@ export function createOrchestratorHandler({
         configureWorker() { throw new Error('gadget-module-unavailable'); },
         removeWorker: () => false,
         async syncWorker() { return { ok: false, code: 'gadget-module-unavailable' }; },
+      };
+  const gadgetBrain = gadgetBrainMod
+    ? gadgetBrainMod.createGadgetBrainSync({
+        dataDir,
+        nativeStore,
+        credentialStore: gadgetIdentity.credentialStore,
+        ...(gadgetSyncOptions || {}),
+      })
+    : {
+        summaryFor: () => null,
+        listBackups: () => [],
+        readFile: () => null,
+        createBackup: () => null,
+        addPractice: () => { throw new Error('gadget-brain-unavailable'); },
+        removePractice: () => false,
+        prepareUpdate: () => { throw new Error('gadget-brain-unavailable'); },
+        async syncWorker() { return { ok: false, code: 'gadget-brain-unavailable' }; },
       };
   nativeStore.primaryWorker = () => ledger.load().primaryWorkerId;
   ledger.retainsPersonalAccess = worker => nativeStore.retainsPersonalAccess(worker);
@@ -385,6 +405,7 @@ export function createOrchestratorHandler({
             waitingForPoll(b, state.tasks, nowMs),
         }));
         const primary = nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
+        summary.brain = primary ? gadgetBrain.summaryFor(primary.bindingId) : null;
         if (isReady(primary,OWNER_MEMBER_ID)) {
           summary.reviewedSkills = reviewedSkills(state,primary,summary.nativeBindings
             .filter(b=>!b.isPrimary && isReady(b,OWNER_MEMBER_ID)).map(b=>b.bindingId));
@@ -820,6 +841,126 @@ export function createOrchestratorHandler({
           scopeMissing: result.scopeMissing,
         });
         return true;
+      }
+
+      if (req.method === 'GET' && sub === '/native/brain') {
+        const state = ledger.load();
+        const workerId = parsedUrl.searchParams.get('workerId') || state.primaryWorkerId;
+        const b = nativeStore.getActiveBindingForWorker(workerId);
+        if (!b || b.ownerMemberId !== OWNER_MEMBER_ID) {
+          throw new PolicyError('unknown-worker', '找不到可用的自有 Muse 連線');
+        }
+        const filePath = parsedUrl.searchParams.get('path');
+        const backupId = parsedUrl.searchParams.get('backupId') || null;
+        if (filePath) {
+          const file = gadgetBrain.readFile(b.bindingId, filePath, backupId);
+          if (!file) throw new PolicyError('task-not-found', '尚未同步此檔案或路徑不在白名單內');
+          sendJson(res, 200, { ok: true, workerId: b.workerId, bindingId: b.bindingId, file });
+          return true;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          workerId: b.workerId,
+          bindingId: b.bindingId,
+          configured: Boolean(gadgetIdentity.credentialStore.summaryFor?.(b.workerId)?.configured),
+          summary: gadgetBrain.summaryFor(b.bindingId),
+        });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/brain-sync') {
+        const body = await readJsonBody(req);
+        const state = ledger.load();
+        const workerId = typeof body.workerId === 'string' && body.workerId.trim() ? body.workerId.trim() : state.primaryWorkerId;
+        const b = nativeStore.getActiveBindingForWorker(workerId);
+        if (!isReady(b, OWNER_MEMBER_ID) || (body.bindingId && b.bindingId !== body.bindingId)) {
+          throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
+        }
+        const result = await gadgetBrain.syncWorker(b.workerId, b.bindingId, { forceBackup: body.forceBackup === true });
+        if (!result.ok) {
+          const messages = {
+            'profile-sync-disabled': '此連線已停用原生資料同步，請先允許同步再重試',
+            'gadget-credentials-missing': '尚未設定官方 Muse 裝置配對憑證，請先在連線與權限匯入官方配對檔',
+            'gadget-auth-rejected': '官方 Muse 裝置憑證已過期或遭拒，請重新配對',
+            'gadget-vm-unavailable': '目前你的 Muse 處於休眠或離線，先在 Muse App 喚醒一下即可讀取',
+            'gadget-noise-failed': '無法建立官方 Muse 加密連線',
+            'brain-scope-missing': '目前配對憑證權限不足，無法讀取大腦設定檔',
+          };
+          throw new PolicyError(result.code || 'sync-failed', messages[result.code] || '大腦同步失敗', {
+            code: result.code,
+            httpStatus: result.httpStatus ?? null,
+          });
+        }
+        ledger.appendEvent('native-brain-synced', {
+          workerId: b.workerId,
+          bindingId: b.bindingId,
+          okCount: result.okCount,
+          backupCreated: result.backupCreated,
+        });
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/brain-backup') {
+        const body = await readJsonBody(req);
+        const state = ledger.load();
+        const workerId = typeof body.workerId === 'string' && body.workerId.trim() ? body.workerId.trim() : state.primaryWorkerId;
+        const b = nativeStore.getActiveBindingForWorker(workerId);
+        if (!b || b.ownerMemberId !== OWNER_MEMBER_ID || (body.bindingId && b.bindingId !== body.bindingId)) {
+          throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
+        }
+        const created = gadgetBrain.createBackup(b.bindingId, typeof body.reason === 'string' ? body.reason.slice(0, 60) : 'manual-snapshot');
+        if (!created) throw new PolicyError('revision-refused', '尚未同步過大腦設定檔，請先點「同步大腦」');
+        ledger.appendEvent('native-brain-backup', { workerId: b.workerId, bindingId: b.bindingId, backupId: created.backup.backupId });
+        sendJson(res, 200, { ok: true, ...created, summary: gadgetBrain.summaryFor(b.bindingId) });
+        return true;
+      }
+
+      if (req.method === 'POST' && sub === '/native/brain-learn') {
+        const body = await readJsonBody(req);
+        const state = ledger.load();
+        const workerId = typeof body.workerId === 'string' && body.workerId.trim() ? body.workerId.trim() : state.primaryWorkerId;
+        const b = nativeStore.getActiveBindingForWorker(workerId);
+        if (!b || b.ownerMemberId !== OWNER_MEMBER_ID || (body.bindingId && b.bindingId !== body.bindingId)) {
+          throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
+        }
+        if (body.action === 'add') {
+          let practice;
+          try {
+            practice = gadgetBrain.addPractice(b.bindingId, {
+              title: body.title,
+              detail: body.detail,
+              sourceTaskId: body.sourceTaskId || null,
+              sourceTitle: body.sourceTitle || null,
+            });
+          } catch {
+            throw new PolicyError('invalid-practice', '請填寫做法標題與內容');
+          }
+          ledger.appendEvent('brain-practice-added', { workerId: b.workerId, practiceId: practice.id });
+          sendJson(res, 200, { ok: true, practice, summary: gadgetBrain.summaryFor(b.bindingId) });
+          return true;
+        }
+        if (body.action === 'remove') {
+          const removed = gadgetBrain.removePractice(b.bindingId, body.practiceId);
+          sendJson(res, 200, { ok: true, removed, summary: gadgetBrain.summaryFor(b.bindingId) });
+          return true;
+        }
+        if (body.action === 'prepare-update') {
+          let prepared;
+          try {
+            prepared = gadgetBrain.prepareUpdate(b.bindingId, {
+              kind: body.kind,
+              packId: body.packId || null,
+              practiceId: body.practiceId || null,
+            });
+          } catch (err) {
+            throw new PolicyError('invalid-brain-update', err?.message || '無法產生更新指令');
+          }
+          ledger.appendEvent('brain-update-prepared', { workerId: b.workerId, kind: body.kind, targetPath: prepared.targetPath });
+          sendJson(res, 200, { ok: true, prepared, summary: gadgetBrain.summaryFor(b.bindingId) });
+          return true;
+        }
+        throw new PolicyError('invalid-action', '不支援的大腦學習操作');
       }
 
       if (req.method === 'POST' && sub === '/native/alias') {
@@ -1452,6 +1593,7 @@ export function createOrchestratorHandler({
   handleOrchestrator.native = native;
   handleOrchestrator.nativeStore = nativeStore;
   handleOrchestrator.gadgetIdentity = gadgetIdentity;
+  handleOrchestrator.gadgetBrain = gadgetBrain;
   handleOrchestrator.member = member;
   handleOrchestrator.memberStore = memberStore;
   handleOrchestrator.ledger = ledger;

@@ -80,10 +80,10 @@ def walk(browser, device, origin):
     def check(name):
         for width in (320, 393, 728, 1280):
             page.set_viewport_size({"width": width, "height": 852})
-            for theme in ("dark", "light"):
-                if page.locator("html").get_attribute("data-theme") != theme:
-                    page.click('[data-act="toggle-theme"]')
-                page.wait_for_timeout(200)
+            for theme in ("glass", "light", "dark"):
+                while page.locator("html").get_attribute("data-theme") != theme:
+                    page.locator('[data-act="toggle-theme"]').evaluate("el => el.click()")
+                page.wait_for_timeout(160)
                 m = metrics(page)
                 assert (
                     m["overflow"] <= 0
@@ -92,33 +92,42 @@ def walk(browser, device, origin):
                 ), (name, width, theme, m)
                 style = page.evaluate("""() => {
                     scrollTo(0,0);
-                    for (const button of document.querySelectorAll('.topbar button, .app-nav button')) {
+                    const coveredSel = document.querySelector('.drawer-scrim')
+                      ? '.drawer-panel button'
+                      : '.topbar button, .app-nav button';
+                    const panel = document.querySelector('.drawer-panel');
+                    const panelRect = panel ? panel.getBoundingClientRect() : null;
+                    for (const button of document.querySelectorAll(coveredSel)) {
+                        if (button.closest('details:not([open])')) continue;
                         const r = button.getBoundingClientRect();
                         if (!r.width || !r.height) continue;
-                        const hit = document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                        const cx = r.left + r.width/2, cy = r.top + r.height/2;
+                        if (cy <= 0 || cy >= innerHeight || cx <= 0 || cx >= innerWidth) continue;
+                        if (panelRect && (cy <= panelRect.top || cy >= panelRect.bottom)) continue;
+                        const hit = document.elementFromPoint(cx, cy);
                         if (!button.contains(hit)) throw new Error("covered control: "+button.dataset.act);
                     }
                     const root = getComputedStyle(document.documentElement);
                     const body = getComputedStyle(document.body);
-                    const el = document.querySelector('.composer-box, .artifact-workspace, .onboarding-stage');
+                    const el = document.querySelector('.welcome, .composer-box, .artifact-workspace, .onboarding-stage');
                     const maxY = document.documentElement.scrollHeight - innerHeight;
                     scrollTo(0, 200);
                     const scroll = maxY <= 0 || scrollY > 0;
                     scrollTo(0,0);
-                    return [body.backgroundColor,body.caretColor,root.getPropertyValue('--r-lg').trim(),
-                      root.getPropertyValue('--glass-shadow'),body.fontFamily,body.fontSize,
+                    return [body.backgroundColor,root.getPropertyValue('--r-lg').trim(),
+                      body.fontFamily,body.fontSize,
                       getComputedStyle(document.querySelector('.btn-primary,.btn-secondary:not(.welcome-add)')).paddingLeft,
                       scroll,el!==null];
                 }""")
-                assert style[0] == (
-                    "rgb(5, 6, 8)" if theme == "dark" else "rgb(255, 255, 250)"
-                ), style
-                assert (
-                    style[1:3] == ["rgb(212, 178, 114)", "8px"]
-                    and ("0.11" if theme == "dark" else "0.12") in style[3]
-                ), style
-                assert "IBM Plex Sans" in style[4] and style[5:] == [
-                    "14.5px",
+                expected_bg = {
+                    "glass": "rgb(11, 17, 28)",
+                    "light": "rgb(246, 243, 236)",
+                    "dark": "rgb(16, 19, 26)",
+                }[theme]
+                assert style[0] == expected_bg, (theme, style)
+                assert style[1] == "10px", style
+                assert "IBM Plex Sans" in style[2] and style[3:] == [
+                    "13.34px",
                     "16px",
                     True,
                     True,
@@ -149,7 +158,9 @@ def walk(browser, device, origin):
         "我的 Muse",
     ]
     assert "主助理" in page.inner_text(".welcome")
+    page.click('[data-act="close-composer"]')
     check("home")
+    page.click('[data-act="open-composer"]')
     prompt = page.input_value("#main-composer-input")
     assert prompt
     page.click("#composer-preview-details > summary")
@@ -168,7 +179,7 @@ def walk(browser, device, origin):
     assert page.input_value("#main-composer-input") == prompt
     page.click('[data-act="reconfirm-target"]')
     page.click("#composer-submit-btn")
-    page.wait_for_selector("#main-composer-input:placeholder-shown")
+    page.wait_for_selector(".drawer-scrim", state="detached")
     tasks = page.request.get(origin + "/operator/api/tasks").json()["tasks"]
     assert (
         len(tasks) == 1
@@ -233,6 +244,7 @@ def walk(browser, device, origin):
     page.get_by_text("回到任務討論", exact=True).click()
     assert "你的決定：按年" in page.inner_text(".timeline-list")
     page.click('.nav-item[data-tab="home"]')
+    page.click('[data-act="open-composer"]')
     page.fill("#main-composer-input", "限原本的帳號")
     fixture("rebind")
     refresh()
@@ -240,7 +252,7 @@ def walk(browser, device, origin):
         "#main-composer-input"
     )
     page.get_by_text("查看換綁前的舊草稿", exact=False).click()
-    assert "限原本的帳號" in page.inner_text("main")
+    assert "限原本的帳號" in page.inner_text(".drawer-panel")
     assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 1
     assert not errors, errors
     print(

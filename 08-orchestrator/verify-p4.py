@@ -80,13 +80,15 @@ def walk(browser, device, origin, new):
         button.wait_for_element_state("hidden")
 
     def submit(text):
+        if not first.locator("#main-composer-input").count():
+            first.click('[data-act="open-composer"]')
         first.fill("#main-composer-input", text)
         with first.expect_response(
             lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
         ) as req:
             first.click("#composer-submit-btn")
         assert req.value.ok, req.value.text()
-        first.wait_for_selector("#main-composer-input:placeholder-shown")
+        first.wait_for_selector(".drawer-scrim", state="detached")
 
     api = origin + "/operator/api/"
     assert first.request.post(origin + "/fixture/ready").ok
@@ -122,6 +124,8 @@ def walk(browser, device, origin, new):
     layout(first)
     click(first, "close-sheet")
     first.click(".nav-item[data-tab=home]")
+    if not first.locator("#main-composer-input").count():
+        first.click('[data-act="open-composer"]')
     first.click("#composer-preview-details > summary")
     first.fill("#composer-project", "甲案")
     click(first, "preview-desk")
