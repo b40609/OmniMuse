@@ -176,6 +176,7 @@ export function buildUiClientScript(labelsJson) {
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>',
     tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/></svg>',
     artifacts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8.5L19.5 8.5v11a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M14 3.5V9h5.5M8.5 13h7M8.5 16.5h5"/></svg>',
+    brain: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 4.5a3 3 0 0 0-3 3c0 .4.1.8.2 1.1A3.2 3.2 0 0 0 4.5 11.7c0 1.2.6 2.2 1.6 2.8-.1.3-.1.6-.1 1a3 3 0 0 0 3 3h2.5V4.5H9.5z"/><path d="M14.5 4.5a3 3 0 0 1 3 3c0 .4-.1.8-.2 1.1a3.2 3.2 0 0 1 2.2 3.1c0 1.2-.6 2.2-1.6 2.8.1.3.1.6.1 1a3 3 0 0 1-3 3H12V4.5h2.5z"/></svg>',
     muse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3.5 19.5c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><circle cx="17.5" cy="9.5" r="2.5"/><path d="M15.5 14.8c2.4.3 4.5 1.9 4.5 4.7"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>',
     bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9"/><path d="M10 19a2 2 0 0 0 4 0"/></svg>',
@@ -1474,9 +1475,11 @@ export function buildUiClientScript(labelsJson) {
     if (!state.composerOpen) return '';
     return '<div class="drawer-scrim" data-act="close-composer-scrim" role="dialog" aria-modal="true" aria-label="交辦任務">' +
       '<div class="drawer-panel">' +
-        '<div class="section-bar mt-0"><h2>臨時交辦或帶入工作</h2><button type="button" class="btn-ghost" data-act="close-composer" aria-label="關閉交辦抽屜">✕</button></div>' +
-        '<p class="muted">平常隨口交代留在 Muse App；這裡適合要附專案條件、比對成果或指定助理的工作。</p>' +
-        renderComposer() +
+        '<div class="sheet-grabber" aria-hidden="true"></div>' +
+        '<div class="drawer-header"><div class="drawer-header-text"><h2>臨時交辦或帶入工作</h2>' +
+        '<p class="muted">平常隨口交代留在 Muse App；這裡適合要附專案條件、比對成果或指定助理的工作。</p></div>' +
+        '<button type="button" class="sheet-close-btn" data-act="close-composer" aria-label="關閉交辦抽屜">✕</button></div>' +
+        '<div class="drawer-body">' + renderComposer() + '</div>' +
       '</div>' +
     '</div>';
   }
@@ -2099,6 +2102,7 @@ export function buildUiClientScript(labelsJson) {
       learning.suggestions.map(item=>'<div class="decision-facts"><strong>'+esc(item.value)+'</strong><p>'+
         esc(item.project||'未指定專案')+' · '+item.count+' 件不同工作改過後採用</p><div class="action-cluster">'+
         (state.summary.desk.mode==='normal'?choice('assistant','記住給這位助理',item.id):'')+
+        (state.summary.desk.mode==='normal'?'<button type="button" class="btn-secondary" data-act="learn-from-suggestion" data-title="'+esc((item.project?item.project+' · ':'')+item.value.slice(0,40))+'" data-detail="'+esc(item.value)+'">收進已學會的方法</button>':'')+
         (item.project?choice('project','僅此專案',item.id):'')+choice('skip','這次就好',item.id)+
         choice('mute','不要再建議',item.id)+'</div></div>').join('')+
       learning.outcomes.map(row=>'<p>'+esc(row.project||'這位助理')+' · '+esc(row.value)+'　帶入偏好的已採用工作中，'+
@@ -2170,11 +2174,13 @@ export function buildUiClientScript(labelsJson) {
       '<div class="flat-list">' +
         (practices.length ? practices.map(pr =>
           '<div class="flat-row row-wrap">' +
-            '<div class="row-main"><strong>' + esc(pr.title) + (pr.promotedAt ? ' <span class="status-tag ok">已產生技能包</span>' : '') + '</strong>' +
-            '<small>' + esc(pr.detail.slice(0, 120)) + (pr.sourceTitle ? ' · 來自「' + esc(pr.sourceTitle) + '」' : '') + '</small></div>' +
+            '<div class="row-main"><strong>' + esc(pr.title) +
+              (pr.installed ? ' <span class="status-tag ok">已安裝生效</span>'
+                : pr.promotedAt ? ' <span class="status-tag warm">已產生指令 · 待確認</span>' : '') + '</strong>' +
+            '<small>' + (pr.usedCount ? '已使用 ' + pr.usedCount + ' 次 · ' : '') + esc(pr.detail.slice(0, 120)) + (pr.sourceTitle ? ' · 來自「' + esc(pr.sourceTitle) + '」' : '') + '</small></div>' +
             '<div class="action-cluster">' +
               '<button class="btn-secondary" data-act="practice-draft" data-binding="'+esc(pBind.bindingId)+'" data-practice="'+esc(pr.id)+'">用這個方法交辦</button>'+
-              '<button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="promote-skill" data-practice="' + esc(pr.id) + '">' + (pr.promotedAt ? '再看技能指令' : '升級成技能') + '</button>' +
+              '<button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="promote-skill" data-practice="' + esc(pr.id) + '">' + (pr.installed ? '查看技能指令' : pr.promotedAt ? '再看技能指令' : '升級成技能') + '</button>' +
               '<button type="button" class="btn-ghost" data-act="brain-remove-practice" data-practice="' + esc(pr.id) + '">移除</button>' +
             '</div>' +
           '</div>'
@@ -2710,7 +2716,8 @@ export function buildUiClientScript(labelsJson) {
       const dups = analysis.skillDuplicates || [];
       const files = analysis.fileSummaries || [];
       body = (dups.length ? '<div class="alert-banner"><div class="alert-body"><strong>偵測到同類重複技能</strong><p>' +
-          dups.map(d => esc(d.topic) + '：' + d.names.map(esc).join('、')).join('；') + '</p></div></div>' : '') +
+          dups.map(d => esc(d.topic) + '：' + d.names.map(esc).join('、')).join('；') + '</p>' +
+          '<div class="action-cluster mt-sm"><button type="button" class="btn-secondary" data-act="brain-prepare-update" data-kind="skill-dedupe">產生重複技能整理指令</button></div></div></div>' : '') +
         packs.filter(p => p.targetPath === 'AGENTS.md').map(p =>
           '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(p.title) + '</strong><small>' + esc(p.desc) + '</small></div>' +
           '<button type="button" class="btn-secondary" data-act="brain-prepare-update" data-kind="enhancement" data-pack="' + esc(p.id) + '">看對照</button></div>'
@@ -2722,7 +2729,7 @@ export function buildUiClientScript(labelsJson) {
         (files.length ? files.map(f =>
           '<button type="button" class="flat-row" data-act="brain-read-file" data-path="' + esc(f.path) + '">' +
             '<div class="row-main"><strong>' + esc(f.label) + ' <span class="bc-file">' + esc(f.path) + '</span></strong><small>' + esc(f.summary) + '</small></div>' +
-            '<span class="status-tag ' + (f.exists ? 'ok' : 'neutral') + '">' + (f.exists ? f.bytes + ' B' : '未建立') + '</span>' +
+            '<span class="status-tag ' + (f.exists ? 'ok' : 'neutral') + '">' + (f.exists ? '已同步' : '未建立') + '</span>' +
           '</button>'
         ).join('') : '<div class="flat-row"><small class="muted">尚未同步檔案，請先在「大腦與學習」點同步大腦。</small></div>') +
         '</div>' +
@@ -2733,14 +2740,18 @@ export function buildUiClientScript(labelsJson) {
       body = '<div class="flat-list">' +
         (backups.length ? backups.map(b =>
           '<div class="flat-row row-wrap"><div class="row-main"><strong>' + fmtTime(b.createdAt) + ' · ' + esc(b.reason) + '</strong>' +
-            '<small>共 ' + b.fileCount + ' 檔 · ' + b.totalBytes + ' bytes · 雜湊 ' + esc(b.bundleHash || '—') + '</small></div>' +
+            '<small>共 ' + b.fileCount + ' 檔 · 本機快照</small></div>' +
             '<details class="inline-details"><summary>選擇檔案比對</summary><div class="action-cluster">'+
               (analysis.fileSummaries||[]).map(f=>'<button class="btn-secondary" data-act="brain-read-file" data-path="'+
                 esc(f.path)+'" data-backup="'+esc(b.backupId)+'">'+esc(f.label)+'</button>').join('')+'</div></details></div>'
         ).join('') : '<div class="flat-row"><small class="muted">尚未建立備份。同步大腦後會自動留存第一份快照。</small></div>') +
         '</div>' +
         (bd.fileContent ? '<div class="diff-card backup-comparison"><strong>備份 · ' + esc(bd.filePath) + '</strong><pre class="reading mt-sm">' + esc(bd.fileContent) +
-          '</pre><strong>目前同步版本 · '+(bd.currentContent===bd.fileContent?'內容相同':'內容有變更')+'</strong><pre class="reading">'+esc(bd.currentContent)+'</pre></div>' : '');
+          '</pre><strong>目前同步版本 · '+(bd.currentContent===bd.fileContent?'內容相同':'內容有變更')+'</strong><pre class="reading">'+esc(bd.currentContent)+'</pre>' +
+          (bd.backupId && bd.fileHash && bd.currentContent !== bd.fileContent
+            ? '<div class="action-cluster mt-sm"><button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="restore-file" data-path="' + esc(bd.filePath) + '" data-backup="' + esc(bd.backupId) + '">從這份備份還原此檔案</button></div>'
+            : '') +
+          '</div>' : '');
     } else if (bd.kind === 'learn') {
       title = '讓 Muse 學習這個方法';
       sub = '先收進「已學會的方法」筆記，不佔常駐記憶；確認好用再升級為專屬技能';
@@ -2753,9 +2764,10 @@ export function buildUiClientScript(labelsJson) {
 
     return '<div class="drawer-scrim" data-act="close-brain-scrim" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
       '<div class="drawer-panel">' +
-        '<div class="section-bar mt-0"><div><h2>' + esc(title) + '</h2><p class="muted">' + esc(sub) + '</p></div>' +
-        '<button type="button" class="btn-ghost" data-act="close-brain-drawer" aria-label="關閉抽屜">✕</button></div>' +
-        body +
+        '<div class="sheet-grabber" aria-hidden="true"></div>' +
+        '<div class="drawer-header"><div class="drawer-header-text"><h2>' + esc(title) + '</h2><p class="muted">' + esc(sub) + '</p></div>' +
+        '<button type="button" class="sheet-close-btn" data-act="close-brain-drawer" aria-label="關閉抽屜">✕</button></div>' +
+        '<div class="drawer-body">' + body + '</div>' +
       '</div>' +
     '</div>';
   }
@@ -2799,13 +2811,13 @@ export function buildUiClientScript(labelsJson) {
     const anyOfflineOwn = ownWorkers().some(w => { const b = activeBinding(w.id); return isReadyBinding(b) && !isLiveBinding(b); });
 
     const pages = [
-      ['home','今日待決',attnCount], ['artifacts','成果室',unreadCount],
-      ['brain','大腦與學習',0], ['muse',LABELS.myMuse,anyOfflineOwn ? '!' : '']
+      ['home','今日待決',attnCount,ICONS.home], ['artifacts','成果室',unreadCount,ICONS.artifacts],
+      ['brain','大腦與學習',0,ICONS.brain], ['muse',LABELS.myMuse,anyOfflineOwn ? '!' : '',ICONS.muse]
     ];
     const active = state.tab === 'tasks' ? 'home' : state.tab;
-    const navigation = pages.map(([id,label,count]) =>
+    const navigation = pages.map(([id,label,count,ico]) =>
       '<button class="nav-btn' + (active===id ? ' active" aria-current="page' : '') +
-      '" data-act="go-tab" data-tab="' + id + '"><span>' + label + '</span>' +
+      '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
       (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
     const sidebar = '<aside class="sidebar"><div><div class="brand">' + BRAND_MARK +
       'OmniMuse</div><nav class="nav-list" aria-label="主要導覽">' + navigation + '</nav></div>' +
@@ -2819,7 +2831,7 @@ export function buildUiClientScript(labelsJson) {
       '<button class="icon-btn" data-act="open-sheet" data-sheet="desk" aria-label="工作資料與設定">' + ICONS.sliders + '</button>' +
       '<button class="icon-btn desk-only" data-act="refresh" aria-label="重新整理">' + ICONS.refresh + '</button>' +
       '<button class="icon-btn" data-act="toggle-theme" aria-label="切換主題">' + ICONS.theme +
-      '<span class="desk-only">' + ({glass:'清透玻璃',light:'晨光紙感',dark:'深邃夜幕'}[state.theme]) + '</span></button>' +
+      '<span class="desk-only">' + ({glass:'靜謐玻璃',light:'晨光紙感',dark:'深邃夜幕'}[state.theme]) + '</span></button>' +
       '<button class="btn-primary" data-act="open-composer" aria-label="交辦">＋<span class="desk-only"> 交辦</span></button></div></header>';
 
     const alertsHtml = state.alerts.map(a =>
@@ -2840,6 +2852,8 @@ export function buildUiClientScript(labelsJson) {
     const previousDetail = root.querySelector('.detail-drawer');
     const scroll = previousDetail?.dataset.key === detailKey ? previousDetail.scrollTop : 0;
     state.renderedDeskRevision = state.summary?.desk?.revision;
+    const modalHtml = state.brainDrawer ? renderBrainDrawer() : (state.composerOpen ? renderComposerDrawer() : '');
+    document.body.classList.toggle('modal-open', Boolean(modalHtml));
     root.innerHTML = '<div class="app-shell" data-theme="' + state.theme + '">' +
       '<div class="ambient-bg" aria-hidden="true"><div class="ribbon-arc"></div><div class="ribbon-glow"></div></div>' +
       '<div class="glass-window-frame"><div class="layout">' + sidebar +
@@ -2847,7 +2861,7 @@ export function buildUiClientScript(labelsJson) {
       '<main>' + alertsHtml + stageContent + '</main></div></div></div>' +
       '<nav class="mobile-nav" aria-label="手機導覽">' + navigation + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
-      renderComposerDrawer() + renderBrainDrawer();
+      modalHtml;
     const detail = root.querySelector('.detail-drawer');
     if (detail) {
       detail.dataset.key = detailKey;
@@ -3023,6 +3037,9 @@ export function buildUiClientScript(labelsJson) {
         body.sourceVersion = draft.sourceVersion;
         body.allowSharing = false;
       }
+      if (draft.practiceId && info.mode === 'direct' && info.workerId === primaryId()) {
+        body.practiceId = draft.practiceId;
+      }
       const pKey = previewKeyFor(draft);
       if (state.composer.deskPreview && state.composer.deskPreviewKey === pKey) {
         const preview = state.composer.deskPreview;
@@ -3068,6 +3085,7 @@ export function buildUiClientScript(labelsJson) {
       draft.sourcePin = null;
       draft.sourceTitle = '';
       draft.sourceVersion = null;
+      draft.practiceId = null;
       draft.contextBanner = '';
       if (draft === getDraft()) state.derivedDraft = null;
       state.composer.lastNote = res.deduplicated ? '已找到同一請求回執，未重複建立任務。' : '已建立追蹤任務，可到「任務」查看即時進度。';
@@ -3196,6 +3214,7 @@ export function buildUiClientScript(labelsJson) {
         if (details) details.open = true;
       }
     } else if (act === 'open-composer') {
+      state.brainDrawer = null;
       state.composerOpen = true;
       render();
       document.getElementById('main-composer-input')?.focus();
@@ -3206,6 +3225,7 @@ export function buildUiClientScript(labelsJson) {
       if (e.target === el) { state.composerOpen = false; render(); }
     } else if (act === 'open-brain-drawer') {
       const kind = el.dataset.kind || 'soul';
+      state.composerOpen = false;
       state.brainDrawer = { kind, mode:state.summary.desk?.mode, filePath: null, backupId: null, fileContent: null, updatePreview: null, learnTitle: '', learnDetail: '' };
       render();
       const autoPath = kind==='identity' ? 'IDENTITY.md' : kind === 'soul' ? 'SOUL.md' : kind === 'memory' ? 'MEMORY.md' : kind === 'agents' ? 'AGENTS.md' : null;
@@ -3238,6 +3258,7 @@ export function buildUiClientScript(labelsJson) {
       const binding = activeBinding(primaryId());
       if (!up?.backupId || up.verified || up.sent || up.sending || up.bindingId !== binding?.bindingId || !isLiveBinding(binding)) return;
       if (up.kind==='forget-line' && !confirm('確認交由原助理移除這一行記憶？本機備份仍會保留。')) return;
+      if (up.kind==='restore-file' && !confirm('確認交由原助理將 ' + up.targetPath + ' 還原為所選備份？目前版本會先留存備份。')) return;
       up.sending = true;
       render();
       try {
@@ -3264,7 +3285,8 @@ export function buildUiClientScript(labelsJson) {
         if (up) {
           const analysis = res.summary?.analysis;
           let matched = up.packId ? analysis?.appliedPacks.includes(up.packId)
-            : up.skillSlug ? analysis?.skills.some(s => s.enabled && s.name === up.skillSlug) : false;
+            : up.skillSlug ? analysis?.skills.some(s => s.enabled && s.name === up.skillSlug)
+            : up.kind === 'skill-dedupe' ? (analysis?.skillDuplicates?.length === 0) : false;
           if (up.afterHash) {
             const path='/native/brain?workerId='+encodeURIComponent(primaryId())+'&bindingId='+encodeURIComponent(up.bindingId)+'&path='+encodeURIComponent(up.targetPath);
             const current=await api(path);
@@ -3278,8 +3300,10 @@ export function buildUiClientScript(labelsJson) {
               throw new Error('未能讀回相同連線的記憶檔案');
             up.memoryComparison = {before:before.file.content, after:after.file.content};
           }
-          up.message = matched ? '已讀回確認' + (up.afterHash?'原檔逐字符合變更。':up.packId ? '強化內容。' : '技能已啟用。')
-            : up.kind === 'memory-merge' ? '請核對記憶整理前後的內容。' : '尚未讀到完整更新，請稍後再同步。';
+          up.message = matched ? '已讀回確認' + (up.afterHash?'原檔逐字符合變更。':up.packId ? '強化內容。' : up.kind === 'skill-dedupe' ? '重複技能已整理完畢。' : '技能已啟用。')
+            : up.kind === 'memory-merge' ? '請核對記憶整理前後的內容。'
+            : up.kind === 'skill-dedupe' ? '目前仍有 ' + (analysis?.skillDuplicates?.length || 0) + ' 組重複技能，請稍後再同步。'
+            : '尚未讀到完整更新，請稍後再同步。';
         }
         showToast('已同步 ' + res.okCount + ' 份大腦設定檔' + (res.backupCreated ? '並自動留存新備份' : ''));
         await refreshAll();
@@ -3296,13 +3320,15 @@ export function buildUiClientScript(labelsJson) {
         return pushAlert('請核對原連線與記憶模式','','warn');
       state.tab='home';
       state.sheet=null;
+      state.brainDrawer=null;
       state.composerOpen=true;
       state.composer.verb='dispatch';
       state.composer.target='to:'+primaryId();
       state.composer.deskPreview=null;
       state.derivedDraft={target:state.composer.target,binding:el.dataset.binding,key:'practice:'+pr.id};
       const d=getDraft();
-      if (!d.text) Object.assign(d,{text:pr.detail,privateOnly:true,contextBanner:'套用方法 · '+pr.title});
+      if (!d.text) Object.assign(d,{text:pr.detail,privateOnly:true,practiceId:pr.id,contextBanner:'套用方法 · '+pr.title});
+      else d.practiceId=pr.id;
       render();
       document.getElementById('main-composer-input')?.focus();
     } else if (act === 'brain-backup') {
@@ -3323,6 +3349,7 @@ export function buildUiClientScript(labelsJson) {
         const res=backupId ? await api(q+'&backupId='+encodeURIComponent(backupId)) : latest;
         if (state.brainDrawer===drawer && drawer.request===request) {
           drawer.currentContent=latest.file.exists ? latest.file.content || '（檔案目前為空）' : '（此檔案尚未建立）';
+          drawer.fileHash = latest.file.exists && !latest.file.incomplete ? latest.file.sha256 : null;
           state.brainDrawer.filePath = res.file.path;
           state.brainDrawer.backupId = res.file.backupId;
           state.brainDrawer.fileContent = res.file.exists ? (res.file.content || '（檔案目前為空）') : '（此檔案尚未建立）';
@@ -3340,6 +3367,8 @@ export function buildUiClientScript(labelsJson) {
             bindingId: activeBinding(primaryId())?.bindingId,
             action: 'prepare-update',
             kind: el.dataset.kind, line:Number(el.dataset.line)||undefined,
+            path: el.dataset.path || null,
+            backupId: el.dataset.backup || null,
             expectedHash:state.brainDrawer?.fileHash, value:document.getElementById('identity-name')?.value,
             packId: el.dataset.pack || null,
             practiceId: el.dataset.practice || null
@@ -3354,6 +3383,18 @@ export function buildUiClientScript(labelsJson) {
         };
         render();
       } catch (err) { pushAlert('無法產生更新對照', err.message, 'warn'); }
+    } else if (act === 'learn-from-suggestion') {
+      state.composerOpen = false;
+      state.brainDrawer = {
+        mode: state.summary.desk?.mode,
+        kind: 'learn',
+        learnTitle: (el.dataset.title || '').slice(0, 80),
+        learnDetail: (el.dataset.detail || '').slice(0, 1800),
+        learnSourceTaskId: null,
+        learnSourceTitle: '重複修訂自動建議',
+        updatePreview: null
+      };
+      render();
     } else if (act === 'learn-from-artifact') {
       const aid = el.dataset.attempt;
       const del = allDeliveries().find(d => d.attempt.attemptId === aid);
@@ -3361,6 +3402,7 @@ export function buildUiClientScript(labelsJson) {
       const lines = del.attempt.summary.split(/\\r?\\n/);
       const picked = [...(state.selectedSegments[aid] || [])].sort((a, b) => a - b).map(i => lines[i]).filter(Boolean);
       const detail = (picked.length ? picked.join('\\n') : del.attempt.summary).slice(0, 1800);
+      state.composerOpen = false;
       state.brainDrawer = {
         mode:state.summary.desk?.mode, kind: 'learn',
         learnTitle: del.task.title.slice(0, 80),

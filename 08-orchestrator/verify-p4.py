@@ -19,9 +19,16 @@ HARNESS = base["HARNESS"].replace(
       const store = new BrainSnapshotStore(process.env.OMNIMUSE_TEST_DIR+'/brain-snapshots.json');
       const demoFile=content=>({exists:true,content,bytes:Buffer.byteLength(content),sha256:hashFile('sha256').update(content).digest('hex')});
       store.saveSync(binding.bindingId,{vmId:'fixture',files:{
-        'SOUL.md':{exists:true,content:'用繁體中文回答',bytes:21,sha256:'fixture'},
+        'SOUL.md':demoFile('舊版個性：只給重點'),
         'IDENTITY.md':demoFile('Name: Demo'),
-        'MEMORY.md':demoFile('保留資料\\n待移除偏好')
+        'MEMORY.md':demoFile('保留資料\\n待移除偏好'),
+        'config/skills.yaml':demoFile('skills:\\n  - name: quote-check-v1\\n    enabled: true\\n  - name: quote-check-v2\\n    enabled: true\\n')
+      }});
+      store.saveSync(binding.bindingId,{vmId:'fixture',files:{
+        'SOUL.md':demoFile('用繁體中文回答'),
+        'IDENTITY.md':demoFile('Name: Demo'),
+        'MEMORY.md':demoFile('保留資料\\n待移除偏好'),
+        'config/skills.yaml':demoFile('skills:\\n  - name: quote-check-v1\\n    enabled: true\\n  - name: quote-check-v2\\n    enabled: true\\n')
       }});
     }
     console.log(origin);""",
@@ -242,11 +249,47 @@ def walk(browser, device, origin, new):
     first.click('[data-kind="promote-skill"]')
     first.wait_for_selector('.diff-add-box:has-text("SKILL.md")')
     click(first, "close-brain-drawer")
+    assert "已產生指令 · 待確認" in first.inner_text("main")
+    assert "已安裝生效" not in first.inner_text("main")
+    click(first, "practice-draft")
+    first.wait_for_selector("#composer-submit-btn")
+    with first.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as practice_task:
+        first.click("#composer-submit-btn")
+    assert practice_task.value.ok, practice_task.value.text()
+    first.wait_for_selector(".drawer-scrim", state="detached")
+    first.click('.nav-btn:visible[data-tab="brain"]')
+    first.wait_for_selector("text=已使用 1 次")
+    first.click('[data-kind="agents"]')
+    first.wait_for_selector('[data-kind="skill-dedupe"]')
+    first.click('[data-kind="skill-dedupe"]')
+    first.wait_for_selector('.diff-keep:has-text("quote-check-v1")')
+    click(first, "close-brain-drawer")
+    first.click('[data-kind="backups"]')
+    backup_details = first.locator('.drawer-panel details')
+    backup_details.last.locator('summary').click()
+    backup_details.last.locator('[data-act="brain-read-file"][data-path="SOUL.md"]').click()
+    first.wait_for_selector('[data-kind="restore-file"]')
+    first.click('[data-kind="restore-file"]')
+    first.wait_for_selector('.diff-keep:has-text("用繁體中文回答")')
+    first.wait_for_selector('.diff-add-box:has-text("舊版個性：只給重點")')
+    first.once("dialog", lambda d: d.accept())
+    with first.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as restore_req:
+        click(first, "brain-send")
+    assert restore_req.value.ok, restore_req.value.text()
+    restore_body = restore_req.value.request.post_data_json
+    assert restore_body["brainChange"]["path"] == "SOUL.md"
+    click(first, "close-brain-drawer")
     first.click('[data-kind="soul"]')
     first.click('[data-pack="verify-first"]')
     first.wait_for_selector('.diff-keep:has-text("用繁體中文回答")')
     assert "已套用" not in first.inner_text("main")
-    with first.expect_response("**/api/tasks") as update:
+    with first.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as update:
         click(first, "brain-send")
     assert update.value.ok, update.value.text()
     body = update.value.request.post_data_json

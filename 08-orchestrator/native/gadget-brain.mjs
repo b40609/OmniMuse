@@ -43,7 +43,7 @@ export const BRAIN_FILES = Object.freeze([
   { path: 'config/home.yaml', label: '工作區設定', group: 'config', summary: '預設工作目錄與執行環境參數' },
 ]);
 
-const ALLOWED_BRAIN_PATHS = new Set(BRAIN_FILES.map(f => f.path));
+export const ALLOWED_BRAIN_PATHS = new Set(BRAIN_FILES.map(f => f.path));
 
 export const ENHANCEMENT_PACKS = Object.freeze([
   {
@@ -359,7 +359,8 @@ export class BrainSnapshotStore {
       sourceTaskId,
       sourceTitle: sourceTitle ? String(sourceTitle).slice(0, 140) : null,
       createdAt: new Date().toISOString(),
-      usedCount: 1,
+      usedCount: 0,
+      lastUsedAt: null,
       promotedAt: null,
       skillSlug: null,
     };
@@ -367,6 +368,19 @@ export class BrainSnapshotStore {
     doc.bindings[bindingId] = { ...rec, practices };
     this._saveRaw(doc);
     return practice;
+  }
+
+  recordPracticeUse(bindingId, practiceId) {
+    if (!bindingId || !practiceId) return null;
+    const doc = this._loadRaw();
+    const rec = doc.bindings[bindingId];
+    if (!rec?.practices) return null;
+    const item = rec.practices.find(p => p.id === practiceId);
+    if (!item) return null;
+    item.usedCount = (Number.isSafeInteger(item.usedCount) && item.usedCount >= 0 ? item.usedCount : 0) + 1;
+    item.lastUsedAt = new Date().toISOString();
+    this._saveRaw(doc);
+    return item;
   }
 
   promotePractice(bindingId, practiceId) {
@@ -421,8 +435,8 @@ export class BrainSnapshotStore {
     const src = backupId
       ? (rec.backups || []).find(b => b.backupId === backupId)
       : rec.latest;
-    const file = src?.files?.[path];
-    if (!file) return null;
+    if (!src) return null;
+    const file = src.files?.[path] || { exists: false, bytes: 0, sha256: null, incomplete: false, content: '' };
     return {
       path,
       exists: Boolean(file.exists),
@@ -445,9 +459,16 @@ export class BrainSnapshotStore {
         enhancementPacks: ENHANCEMENT_PACKS,
       };
     }
+    const analysis = analyzeBrainRecord(rec);
+    const enabledSkills = new Set((analysis?.skills || []).filter(s => s.enabled).map(s => s.name));
+    const practices = (rec.practices || []).map(pr => ({
+      ...pr,
+      usedCount: Number.isSafeInteger(pr.usedCount) && pr.usedCount >= 0 ? pr.usedCount : 0,
+      installed: Boolean(pr.skillSlug && enabledSkills.has(pr.skillSlug)),
+    }));
     return {
-      analysis: analyzeBrainRecord(rec),
-      practices: rec.practices || [],
+      analysis,
+      practices,
       backups: this.listBackups(bindingId),
       enhancementPacks: ENHANCEMENT_PACKS,
     };
@@ -613,8 +634,46 @@ export async function syncBrainFromGadget({
 }
 
 export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId = null, practiceId = null,
-  expectedHash, line, value }) {
+  path = null, backupId = null, expectedHash, line, value }) {
   const rec = brainStore.getBindingRecord(bindingId);
+  if (kind === 'restore-file') {
+    if (!ALLOWED_BRAIN_PATHS.has(path) || !backupId || !expectedHash) {
+      throw new Error('請選擇有效的備份與檔案後再還原。');
+    }
+    const current = rec?.latest?.files?.[path];
+    if (!current?.exists || current.incomplete || expectedHash !== sha256Text(current.content)) {
+      throw new Error('目前檔案未完整同步或已變更，請先同步大腦再還原。');
+    }
+    const backupFile = brainStore.readFile(bindingId, path, backupId);
+    if (!backupFile?.exists || backupFile.incomplete) {
+      throw new Error('找不到完整的備份檔案，無法產生還原指令。');
+    }
+    if (backupFile.content === current.content) {
+      throw new Error('此備份與目前版本內容相同，無需還原。');
+    }
+    const safetyBackup = brainStore.createManualBackup(bindingId, 'before-restore-file');
+    const afterHash = sha256Text(backupFile.content);
+    const instruction = [
+      `請將 ~/${path} 還原為先前備份的版本。先比對目前檔案的 SHA-256，若不符或無法核對就停止並回報。`,
+      `目前檔案 SHA-256 ${expectedHash}`,
+      '確認相符後，將檔案完整替換為以下 JSON 字串還原後的內容，不改動其他檔案或權限：',
+      JSON.stringify(backupFile.content),
+      '完成後請只回覆「已還原」，我會在 OmniMuse 點選「同步大腦」核對生效。',
+    ].join('\n');
+    return {
+      kind,
+      targetPath: path,
+      sourceBackupId: backupId,
+      expectedHash,
+      afterHash,
+      backupId: safetyBackup.backup.backupId,
+      backupCount: safetyBackup.backupCount,
+      title: `從備份還原 ${path}`,
+      keepPreview: current.content.slice(0, 600) || '（目前檔案為空）',
+      addPreview: backupFile.content.slice(0, 600) || '（備份檔案為空）',
+      instruction,
+    };
+  }
   if (kind==='identity-name' || kind==='forget-line') {
     const rename=kind==='identity-name';
     const targetPath=rename?'IDENTITY.md':'MEMORY.md';
@@ -705,6 +764,29 @@ export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId
     };
   }
 
+  if (kind === 'skill-dedupe') {
+    const { duplicates } = parseSkillsYaml(rec?.latest?.files?.['config/skills.yaml']?.content || '');
+    if (!duplicates.length) throw new Error('目前未偵測到同類重複技能。');
+    const groupsText = duplicates.map(d => `・主題「${d.topic}」：${d.names.join('、')}`).join('\n');
+    const instruction = [
+      '請幫我檢查 ~/config/skills.yaml 中功能重疊的技能組：',
+      groupsText,
+      '1. 每組只保留最常用且完整的一個啟用，其餘設為 enabled: false（只停用，絕不刪除檔案）。',
+      '2. 若不確定哪一個較常用，請先列出差異向我確認，不要擅自刪除。',
+      '完成後請簡短列出保留與停用的技能名稱，我會在 OmniMuse 同步確認。',
+    ].join('\n');
+    return {
+      kind,
+      title: '整理重複技能（只停用、不刪檔）',
+      targetPath: 'config/skills.yaml',
+      keepPreview: `偵測到 ${duplicates.length} 組功能重疊的啟用技能：\n${groupsText}`,
+      addPreview: '每組保留一個常用技能、其餘改為停用（隨時可重新啟用，不刪除原檔）。',
+      instruction,
+      backupId: backup?.backup?.backupId || null,
+      backupCount: backup?.backupCount ?? (rec?.backups?.length || 0),
+    };
+  }
+
   if (kind === 'promote-skill' && practiceId) {
     const item = brainStore.promotePractice(bindingId, practiceId);
     if (!item) throw new Error('practice-not-found');
@@ -769,6 +851,9 @@ export function createGadgetBrainSync({
     },
     addPractice(bindingId, input) {
       return brainStore.addPractice(bindingId, input);
+    },
+    recordPracticeUse(bindingId, practiceId) {
+      return brainStore.recordPracticeUse(bindingId, practiceId);
     },
     removePractice(bindingId, practiceId) {
       return brainStore.removePractice(bindingId, practiceId);

@@ -1109,6 +1109,8 @@ export function createOrchestratorHandler({
           try {
             prepared = gadgetBrain.prepareUpdate(b.bindingId, {
               kind: body.kind, line:body.line, expectedHash:body.expectedHash, value:body.value,
+              path: typeof body.path === 'string' ? body.path : null,
+              backupId: typeof body.backupId === 'string' ? body.backupId : null,
               packId: body.packId || null,
               practiceId: body.practiceId || null,
             });
@@ -1426,7 +1428,7 @@ export function createOrchestratorHandler({
               body.requestedTarget!==b.workerId || body.expectedBindingId!==b.bindingId ||
               body.allowSharing!==false || body.includeMemory!==false || body.workspace || body.teamMode ||
               body.sourcePin || body.sourceVersion || body.requireContact!==true || !backupId || !expectedHash ||
-              !['IDENTITY.md','MEMORY.md'].includes(path) ||
+              !(gadgetBrainMod?.ALLOWED_BRAIN_PATHS?.has(path)) ||
               gadgetBrain.readFile(b.bindingId,path,backupId)?.sha256!==expectedHash ||
               gadgetBrain.readFile(b.bindingId,path)?.sha256!==expectedHash)
             throw new PolicyError('revision-refused','原版、備份或連線已變更。請重新同步並核對。');
@@ -1505,6 +1507,13 @@ export function createOrchestratorHandler({
           allowedWorkerIds,
           grantsByWorker,
         });
+        if (!submitted.deduplicated && typeof body.practiceId === 'string' && body.practiceId.trim() &&
+            state.desk.mode === 'normal' && submitted.attempt?.worker === state.primaryWorkerId) {
+          const pb = nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
+          if (isReady(pb, OWNER_MEMBER_ID) && !pb.profileDisabled && pb.bindingId === body.expectedBindingId) {
+            gadgetBrain?.recordPracticeUse?.(pb.bindingId, body.practiceId.trim());
+          }
+        }
         let doorbell = null;
         if (body.live === true && !submitted.deduplicated) {
           const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);

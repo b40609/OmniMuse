@@ -161,3 +161,11 @@
 {"status":"connected","name":true,"avatar":true,"identityScope":true,"completeFiles":10,"files":10,"expected":10,"history":true}
 pairingTimestampUnchanged=True
 ~~~
+
+## 2026-12-19 補充驗收（大腦還原閉環與 iOS 前端重設計）
+
+- 補齊 [native/gadget-brain.mjs](native/gadget-brain.mjs#L622) 備份安全還原（`restore-file`，SHA-256 核對＋自動前備份＋讀回比對 `afterHash`）、重複技能整理（`skill-dedupe`，只停用不刪檔）、已學會方法使用次數追蹤（`recordPracticeUse`）、技能安裝讀回核對（`installed`）與重複修訂建議一鍵收進方法。
+- 修正 [native/gadget-brain.mjs](native/gadget-brain.mjs#L435) 讀取白名單中尚未建檔的大腦檔案時回傳 `exists: false` 而非 HTTP 404。
+- 依 Apple HIG iOS Materials、Vaul Bottom Sheet 與 Cupertino 分組卡片規範重寫 [ui-styles.mjs](ui-styles.mjs#L1) 與 [ui-app.mjs](ui-app.mjs#L1474)：抽屜改為 100% 實心材質並移除巢狀 `backdrop-filter` 根治透底重影；建立 L0–L5 嚴格層級、單一彈窗互斥與背景捲動鎖定；手機版升級為 iOS Bottom Sheet（拖曳膠囊條＋置頂標題與關閉鈕＋獨立捲動）與圖示化 iOS 底部 Tab Bar。
+- 再次執行 [verify-gadget-readonly.mjs](verify-gadget-readonly.mjs#L27) 真機唯讀連線通過（`connected`、10/10 檔、歷史清單正常、`pairingTimestampUnchanged=True`），正式服務與資料目錄維持不動。
+- 隔離測試 `node --test` **150 項通過、0 失敗、0 跳過**；WebKit 27.2 六支驗收（`verify-p1`、`verify-p2`、`verify-p3`、`verify-p4`、`verify-sources`、`verify-owner-journey`）全數以 0 結束；15 張桌機（1280px）與手機（390px）三主題及彈窗截圖已目視檢查無重疊與破版。

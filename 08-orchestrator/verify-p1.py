@@ -121,13 +121,13 @@ def walk(browser, device, origin):
                 }""")
                 expected_bg = {
                     "glass": "rgb(11, 17, 28)",
-                    "light": "rgb(246, 243, 236)",
-                    "dark": "rgb(16, 19, 26)",
+                    "light": "rgb(242, 242, 247)",
+                    "dark": "rgb(0, 0, 0)",
                 }[theme]
                 assert style[0] == expected_bg, (theme, style)
-                assert style[1] == ("10px" if theme == "glass" else "20px"), style
+                assert style[1] == "16px", style
                 assert "IBM Plex Sans" in style[2] and style[3:] == [
-                    "13.34px" if theme == "glass" else "14.5px",
+                    "14.5px",
                     "16px",
                     True,
                     True,

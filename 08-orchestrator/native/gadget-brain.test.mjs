@@ -178,3 +178,76 @@ test('D06.05 the bound owner identity must match the actual VM before reading an
   assert.equal((await syncBrainFromGadget(opts)).code,'identity-changed');
   assert.equal(opened,false);
 });
+
+test('restore-file, skill-dedupe, practice usage count, and honest skill installation verification', async () => {
+  const { createHash } = await import('node:crypto');
+  const hash = s => createHash('sha256').update(s).digest('hex');
+  const file = content => ({ exists: true, content, bytes: Buffer.byteLength(content), sha256: hash(content) });
+  const dir = mkdtempSync(join(tmpdir(), 'om-brain-loop-'));
+  try {
+    const store = new BrainSnapshotStore(join(dir, 'brain.json'));
+    const v1Soul = '用繁體中文回答，先講結論。';
+    const v2Soul = '用繁體中文回答，先講結論。\n補充規則：附檔名寫清楚。';
+    const dupSkills = 'skills:\n  - name: web-search-a\n    enabled: true\n  - name: web-search-b\n    enabled: true\n';
+
+    store.saveSync('bind-x', { vmId: 'vm-1', files: { 'SOUL.md': file(v1Soul), 'config/skills.yaml': file(dupSkills) } });
+    const firstBackupId = store.listBackups('bind-x')[0].backupId;
+    store.saveSync('bind-x', { vmId: 'vm-1', files: { 'SOUL.md': file(v2Soul), 'config/skills.yaml': file(dupSkills) } });
+
+    // restore-file succeeds with current hash and produces exact afterHash
+    const restored = buildMuseUpdateInstruction({
+      bindingId: 'bind-x',
+      brainStore: store,
+      kind: 'restore-file',
+      path: 'SOUL.md',
+      backupId: firstBackupId,
+      expectedHash: hash(v2Soul),
+    });
+    assert.equal(restored.targetPath, 'SOUL.md');
+    assert.equal(restored.afterHash, hash(v1Soul));
+    assert.ok(restored.backupId);
+    assert.equal(store.readFile('bind-x', 'SOUL.md', restored.backupId).content, v2Soul);
+
+    // stale hash, unchanged backup, or disallowed path are rejected
+    assert.throws(() => buildMuseUpdateInstruction({
+      bindingId: 'bind-x', brainStore: store, kind: 'restore-file',
+      path: 'SOUL.md', backupId: firstBackupId, expectedHash: 'stale',
+    }));
+    assert.throws(() => buildMuseUpdateInstruction({
+      bindingId: 'bind-x', brainStore: store, kind: 'restore-file',
+      path: 'SOUL.md', backupId: restored.backupId, expectedHash: hash(v2Soul),
+    }));
+    assert.throws(() => buildMuseUpdateInstruction({
+      bindingId: 'bind-x', brainStore: store, kind: 'restore-file',
+      path: '../secrets.env', backupId: firstBackupId, expectedHash: hash(v2Soul),
+    }));
+
+    // skill-dedupe detects overlapping skills and generates non-destructive instruction
+    const dedupe = buildMuseUpdateInstruction({ bindingId: 'bind-x', brainStore: store, kind: 'skill-dedupe' });
+    assert.equal(dedupe.targetPath, 'config/skills.yaml');
+    assert.match(dedupe.instruction, /web-search-a/);
+    assert.match(dedupe.instruction, /絕不刪除/);
+
+    // practice usage tracking and honest installed status
+    const pr = store.addPractice('bind-x', { title: '報價核對流程', detail: '先核對原幣與計費期' });
+    assert.equal(pr.usedCount, 0);
+    store.recordPracticeUse('bind-x', pr.id);
+    store.recordPracticeUse('bind-x', pr.id);
+    const promoted = buildMuseUpdateInstruction({
+      bindingId: 'bind-x', brainStore: store, kind: 'promote-skill', practiceId: pr.id,
+    });
+    let summary = store.summaryFor('bind-x');
+    assert.equal(summary.practices[0].usedCount, 2);
+    assert.equal(summary.practices[0].installed, false);
+
+    // After reading back config/skills.yaml with the skill enabled and duplicates resolved
+    const cleanSkills = `skills:\n  - name: web-search-a\n    enabled: true\n  - name: ${promoted.skillSlug}\n    enabled: true\n`;
+    store.saveSync('bind-x', { vmId: 'vm-1', files: { 'SOUL.md': file(v2Soul), 'config/skills.yaml': file(cleanSkills) } });
+    summary = store.summaryFor('bind-x');
+    assert.equal(summary.practices[0].installed, true);
+    assert.equal(summary.analysis.skillDuplicates.length, 0);
+    assert.throws(() => buildMuseUpdateInstruction({ bindingId: 'bind-x', brainStore: store, kind: 'skill-dedupe' }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
