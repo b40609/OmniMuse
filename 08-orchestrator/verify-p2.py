@@ -115,6 +115,25 @@ def walk(browser, device, origin):
     phone.wait_for_selector('.saved-position[data-pos="1"]')
     assert not data()["library"]["notices"]
     phone.click('.nav-item[data-tab="home"]')
+    row = phone.locator(".resume-row").first
+    for width in (320, 393, 430):
+        phone.set_viewport_size({"width": width, "height": 740})
+        phone.wait_for_function("w=>innerWidth===w", arg=width)
+        measured = row.locator(".row-main").evaluate("el=>el.clientWidth")
+        assert measured >= width - 48, (width, measured)
+        assert not row.locator('[data-act="hide-artifact"]').is_visible()
+        phone.locator('[data-sheet="add-muse"]').first.click()
+        assert not phone.locator("#new-muse-mail").is_visible()
+        phone.fill("#new-muse-name", "保留名稱")
+        phone.locator(".add-options summary").click()
+        phone.fill("#new-muse-spec", "報價核對")
+        phone.click(".add-muse-form [data-act=close-sheet]")
+        phone.locator('[data-sheet="add-muse"]').first.click()
+        assert phone.input_value("#new-muse-name") == "保留名稱"
+        assert phone.input_value("#new-muse-spec") == "報價核對"
+        phone.fill("#new-muse-spec", "")
+        phone.click(".add-muse-form [data-act=close-sheet]")
+    phone.locator(".resume-more summary").first.click()
     action(phone, "hide-artifact")
     phone.wait_for_selector('[data-act="restore-hidden"]')
     assert not phone.locator('[data-act="open-artifact"]').count()

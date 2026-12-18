@@ -975,4 +975,39 @@ button.flat-row:hover { background: var(--wash); }
   .assistant-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   input, textarea { font-size: 16px; }
 }
+
+/* Keep text independent of the width of secondary controls. */
+.row-wrap > .row-main { flex: 1 1 15rem; }
+.row-wrap > .action-cluster { max-width: 100%; }
+.row-main .status-tag { white-space: nowrap; }
+.issue-row { text-align: left; color: var(--ink); }
+.issue-link { flex: none; color: var(--sea); font-weight: 600; }
+.resume-row { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; padding: 16px 2px; }
+.resume-row .row-main strong, .issue-row strong { font-size: 16px; line-height: 1.45; }
+.resume-row .row-main small { margin-top: 5px; }
+.resume-actions { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+.resume-actions > button { justify-self: start; }
+.resume-more { display: contents; }
+.resume-more summary, .add-options summary { min-height: 44px; padding: 10px 12px; cursor: pointer; color: var(--sea); }
+.resume-more > div { grid-column: 1/-1; display: flex; flex-wrap: wrap; background: var(--wash); border-radius: var(--r-sm); }
+.resume-more > div button { flex: 1 0 auto; padding-inline: 6px; }
+.add-muse-form { width: min(100%, 490px); margin: 4px auto; padding: 22px; }
+.add-muse-form .field-grid { margin: 20px 0; gap: 12px; }
+.add-muse-form .btn-primary { width: 100%; min-height: 48px; }
+.add-muse-form > p { margin: 12px 0 0; }
+.add-options { border-block: 1px solid var(--hair); }
+.add-options summary { padding-inline: 0; }
+.add-options label { margin: 8px 0 14px; }
+@media (max-width:699px) {
+  html { scroll-padding-bottom: calc(82px + var(--safe-bottom)); }
+  .app-shell .app-nav { inset: auto 0 0; width: 100%; border-width: 1px 0 0; border-radius: 0;
+    background: var(--paper); padding: 5px 8px calc(5px + var(--safe-bottom)); box-shadow: none; }
+  .adding-muse .app-nav, .adding-muse .topbar { display: none; }
+  .adding-muse .stage-body { padding-top: calc(6px + var(--safe-top)); }
+  .add-muse-form { padding: 6px; border: none; background: transparent; box-shadow: none; }
+  .add-muse-form .section-bar { margin-bottom: 6px; }
+  .resume-actions > button { justify-self: stretch; }
+  .row-wrap > .row-main { flex-basis: 100%; }
+  .section-bar { flex-wrap: wrap; }
+}
 `;

@@ -333,6 +333,7 @@ export function buildUiClientScript(labelsJson) {
     compareMode: 'lines', artifactFilter:'all', focusReading:false,
     artifactSubView: 'read', // read | diff | share
     selectedSegments: {}, // attemptId -> Set<number>
+    addDraft: {},
     revisionDrafts: {}, // attemptId -> string
     stopConfirmDrafts: {}, // taskId -> { confirmed: false, uncertain: true, shareable: false }
     roomDrafts: new Map(),
@@ -1144,12 +1145,13 @@ export function buildUiClientScript(labelsJson) {
     leftCol = decisions.slice(1).map(q => '<button type="button" class="flat-row" data-act="focus-question" data-task="' +
       esc(q.taskId) + '">' + esc(q.question) + '</button>').join('');
     if (blockers.length) {
-      leftCol += '<h2>受阻或逾時待處置</h2><div class="flat-list">' +
+      leftCol += '<div class="section-bar"><h2>需要你處理</h2><span class="status-tag danger">'+blockers.length+' 件</span></div><div class="flat-list">' +
         blockers.map(b =>
-          '<div class="flat-row row-wrap">' +
-            '<div class="row-main"><strong><span class="status-tag danger">受阻</span> ' + esc(b.title) + '</strong><small>' + esc(b.reason) + ' · 下一步：' + esc(b.nextStep) + '</small></div>' +
-            '<button type="button" class="btn-secondary" data-act="open-task" data-task="' + esc(b.taskId) + '">前往處置</button>' +
-          '</div>'
+          '<button type="button" class="flat-row issue-row" data-act="open-task" data-task="'+esc(b.taskId)+'">'+
+            '<span class="row-main"><strong>'+esc(b.title)+'</strong><small>'+
+              esc(b.reason==='worker-blocked'?'助理遇到問題，工作已暫停':b.reason||'工作受阻')+'</small>'+
+              (b.nextStep?'<small>'+esc(b.nextStep)+'</small>':'')+'</span>'+
+            '<span class="issue-link">查看 ›</span></button>'
         ).join('') + '</div>';
     }
 
@@ -1186,14 +1188,14 @@ export function buildUiClientScript(labelsJson) {
     const hiddenCount = allDels.filter(d => d.meta?.hidden).length;
 
     leftCol += '<div class="section-bar"><h2>接著做</h2>' +
-      (hiddenCount ? '<button type="button" class="btn-ghost" data-act="restore-hidden">復原已隱藏（' + hiddenCount + '）</button>' : '<span class="muted">保留未讀、釘選與上次閱讀位置</span>') +
+      (hiddenCount ? '<button type="button" class="btn-ghost" data-act="restore-hidden">復原已隱藏（' + hiddenCount + '）</button>' : '<span class="muted">從上次讀到的地方繼續</span>') +
     '</div><div class="flat-list">';
     if (!fallbackResume.length) {
       leftCol += '<div class="flat-row"><div class="row-main"><small>交件後就能從這裡接著讀。</small></div></div>';
     } else {
       for (const d of fallbackResume.filter((item, index) => index < 5 || item.meta?.pinned)) {
         const pos = (d.meta?.position || 0) + 1;
-        leftCol += '<div class="flat-row row-wrap">' +
+        leftCol += '<div class="flat-row resume-row">' +
           '<div class="row-main">' +
             '<strong>' + esc(d.task.title) + ' ' +
               (!d.meta?.read ? '<span class="status-tag warm">未讀</span> ' : '') +
@@ -1202,11 +1204,13 @@ export function buildUiClientScript(labelsJson) {
             '</strong>' +
             '<small>v' + d.versionNum + ' · 第 ' + pos + ' 段 · ' + esc(workerLabel(d.attempt.worker)) + ' · ' + fmtTime(d.attempt.updatedAt) + '</small>' +
           '</div>' +
-          '<div class="action-cluster">' +
-            '<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">繼續閱讀</button>' +
-            (d.meta?.id ? '<button class="btn-ghost" data-act="later-artifact" data-ver="' + esc(d.meta.id) + '">明早再看</button>' +
-              '<button class="btn-ghost" data-act="complete-artifact" data-ver="' + esc(d.meta.id) + '">標記完成</button>' : '') +
-            (d.meta?.id ? '<button type="button" class="btn-ghost" data-act="hide-artifact" data-ver="' + esc(d.meta.id) + '">隱藏</button>' : '') +
+          '<div class="resume-actions">' +
+            '<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">' +
+              (d.meta?.read?'繼續閱讀':'閱讀成果')+'</button>' +
+            (d.meta?.id ? '<details class="resume-more"><summary aria-label="更多閱讀選項">更多</summary><div>' +
+              '<button class="btn-ghost" data-act="later-artifact" data-ver="' + esc(d.meta.id) + '">明早再看</button>' +
+              '<button class="btn-ghost" data-act="complete-artifact" data-ver="' + esc(d.meta.id) + '">標記完成</button>' +
+              '<button class="btn-ghost" data-act="hide-artifact" data-ver="' + esc(d.meta.id) + '">隱藏</button></div></details>' : '') +
           '</div>' +
         '</div>';
       }
@@ -1900,18 +1904,19 @@ export function buildUiClientScript(labelsJson) {
     }
 
     if (state.sheet === 'add-muse') {
-      return '<div class="artifact-workspace">' +
-        '<div class="section-bar mt-0"><h2>' + esc(LABELS.addMuse) + '</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
-        '<p class="muted mb-md">新增的自有助手預設僅供點名指定，不會自動分派或借給朋友。</p>' +
+      const draft=state.addDraft;
+      return '<section class="artifact-workspace add-muse-form">' +
+        '<div class="section-bar mt-0"><h2>新增 Muse</h2><button type="button" class="btn-ghost" data-act="close-sheet">返回</button></div>' +
+        '<p class="muted">先取個名字，再把連接指令貼到 Muse 對話裡。</p>' +
         '<div class="field-grid">' +
-          '<label class="field-label">助理稱呼（必填，不可重複）<input type="text" id="new-muse-name" class="text-input" maxlength="40" placeholder="例如：研究助手"></label>' +
-          '<label class="field-label">專長描述（選填）<input type="text" id="new-muse-spec" class="text-input" maxlength="120" placeholder="例如：報價核對、文件整理"></label>' +
-          '<label class="field-label">門鈴信箱（選填，限 @muse.ai）<input type="text" id="new-muse-mail" class="text-input" placeholder="留白即可"></label>' +
+          '<label class="field-label">助理名稱<input required type="text" id="new-muse-name" class="text-input" maxlength="40" placeholder="例如：研究助手" value="'+esc(draft.name||'')+'"></label>' +
+          '<details class="add-options" '+(draft.spec||draft.mail?'open':'')+'><summary>專長與通知信箱（選填）</summary>' +
+          '<label class="field-label">專長<input type="text" id="new-muse-spec" class="text-input" maxlength="120" placeholder="例如：報價核對、文件整理" value="'+esc(draft.spec||'')+'"></label>' +
+          '<label class="field-label">門鈴信箱（限 @muse.ai）<input type="email" id="new-muse-mail" class="text-input" placeholder="可留白" value="'+esc(draft.mail||'')+'"></label></details>' +
         '</div>' +
-        '<div class="action-cluster mt-md">' +
-          '<button type="button" class="btn-primary" data-act="submit-add-muse">' + esc(LABELS.getPair) + '</button>' +
-        '</div>' +
-      '</div>';
+        '<button type="button" class="btn-primary" data-act="submit-add-muse">' + esc(LABELS.getPair) + '</button>' +
+        '<p class="muted">預設只接你指定的工作，不自動分派或借給朋友。</p>' +
+      '</section>';
     }
 
     if (state.sheet === 'pair-wizard' && state.activePair) {
@@ -2240,7 +2245,7 @@ export function buildUiClientScript(labelsJson) {
     }
 
     state.renderedDeskRevision = state.summary?.desk?.revision;
-    root.innerHTML = '<div class="app-shell">' +
+    root.innerHTML = '<div class="app-shell'+(state.sheet==='add-muse'?' adding-muse':'')+'">' +
       topbarHtml +
       navHtml +
       renderSearchPanel() +
@@ -2666,14 +2671,17 @@ export function buildUiClientScript(labelsJson) {
       window.scrollTo(0, 0);
     } else if (act === 'open-sheet') {
       const next = el.getAttribute('data-sheet');
+      if (next==='add-muse') state.addReturnY=window.scrollY;
       if (next==='new-room') selectRoomDraft();
       state.sheet = state.sheet === next ? null : next;
       state.roomDraft.confirmShare = false;
       render();
       window.scrollTo(0, 0);
     } else if (act === 'close-sheet') {
+      const returnY=state.sheet==='add-muse'?state.addReturnY:0;
       state.sheet = null;
       render();
+      window.scrollTo(0,returnY||0);
     } else if (act === 'close-detail') {
       state.mobileDetail = null;
       render();
@@ -2878,6 +2886,7 @@ export function buildUiClientScript(labelsJson) {
       state.searchOpen = false;
       state.mobileDetail = 'task';
       render();
+      if (isPhone()) window.scrollTo(0,0);
     } else if (act === 'select-room') {
       state.selectedRoomId = el.getAttribute('data-room');
       state.tab = 'tasks';
@@ -2942,6 +2951,7 @@ export function buildUiClientScript(labelsJson) {
         }).catch(err => pushAlert('未同步閱讀位置',err.message,'warn'));
       }
       render();
+      if (isPhone()) window.scrollTo(0,0);
     } else if (act === 'artifact-sub') {
       state.artifactSubView = el.getAttribute('data-val');
       render();
@@ -3124,9 +3134,18 @@ export function buildUiClientScript(labelsJson) {
       const label = (document.getElementById('new-muse-name')?.value || '').trim();
       const specialty = (document.getElementById('new-muse-spec')?.value || '').trim();
       const doorbellEmail = (document.getElementById('new-muse-mail')?.value || '').trim();
-      if (!label) return pushAlert('請輸入助理稱呼', '', 'warn');
+      if (!label) {
+        const name=document.getElementById('new-muse-name');
+        name.focus();
+        name.reportValidity();
+        return;
+      }
+      if (state.addPending) return;
+      state.addPending=true;
+      el.disabled=true;
       try {
         const res = await api('/native/add', { method: 'POST', body: { workerLabel: label, specialty, doorbellEmail: doorbellEmail || undefined } });
+        state.addDraft={};
         state.activePair = {
           workerId: res.binding.workerId, workerLabel: label, bindingId: res.binding.bindingId,
           setupInstruction: res.setupInstruction, expiresAt: res.expiresAt, doorbellEmail
@@ -3135,6 +3154,7 @@ export function buildUiClientScript(labelsJson) {
         state.sheet = 'pair-wizard';
         await refreshAll();
       } catch (err) { pushAlert('新增失敗', err.message, 'danger'); }
+      finally { state.addPending=false; el.disabled=false; }
     } else if (act === 'pin-and-home') {
       const wid = el.getAttribute('data-worker');
       state.composer.target = 'to:' + wid;
@@ -3569,6 +3589,7 @@ export function buildUiClientScript(labelsJson) {
   // Delegated input/change handlers (never re-render full DOM while typing!)
   document.addEventListener('input', function(e) {
     const t = e.target;
+    if (t.id.startsWith('new-muse-')) { state.addDraft[t.id.slice(9)]=t.value; return; }
     const deskField = {'desk-rule-proj':'ruleProject','desk-rule-val':'ruleValue','desk-plan-proj':'planProject',
       'desk-plan-title':'planTitle','desk-plan-steps':'planSteps'}[t.id];
     const rtField = {'rt-prepareMinutes':'prepareMinutes','rt-freshMinutes':'freshMinutes','rt-graceMinutes':'graceMinutes','rt-name':'name','rt-time':'time','rt-tz':'timeZone','rt-prompt':'prompt'}[t.id];
