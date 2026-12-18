@@ -86,13 +86,16 @@ export async function openServe(authority, { read = readStatus, start = launch, 
   if (!available(baseline)) throw new Error('Serve conflict');
   const child = start(tailscale, ['serve', '--https=' + PORTS.serve, target]);
   let until = 0;
+  let offline = false;
   async function restored() {
     return isDeepStrictEqual(await read('serve', 'status'), baseline);
   }
   return {
     child, restored,
     identity: () => child.running && Date.now() < until ? identity : null,
+    get waitingForNetwork() { return offline && child.running; },
     async check() {
+      offline = false;
       let status, current;
       try {
         [status, current] = await Promise.all([read('status'), read('serve', 'status')]);
@@ -120,6 +123,8 @@ export async function openServe(authority, { read = readStatus, start = launch, 
           status.Self?.DNSName?.replace(/\.$/, '') + ':' + PORTS.serve === authority &&
           status.User?.[status.Self?.UserID]?.LoginName === identity.login) {
         until = 0;
+        // Retain only our verified listener. A missing listener is a normal miss.
+        offline = entries.length === 1;
         return false;
       }
       let next;

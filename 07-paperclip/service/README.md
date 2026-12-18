@@ -77,6 +77,8 @@ try {
 
 ## 重跑本機驗收
 
+已就緒的 Serve 在同一擁有者、同一主機與原本的前景轉送設定都能核對，且 Tailscale 明確回報離線時進入 `waiting-network`。此時 `ready=false`，私網存取暫停。保留原程序，每輪重驗，恢復後重新核對裝置清單。設定異動、身分變動、監聽消失或讀取錯誤沿用原有防護。`startFailures` 計算未取得工作階段的啟動失敗，`restarts` 計算原工作階段結束後的重啟嘗試。
+
 一般測試直接執行 `node --test *.test.mjs`。完整驗收可額外以本機 Python 標準程式庫發送預設 UA，以及讓上游實際延遲 61 秒。
 
 ~~~powershell

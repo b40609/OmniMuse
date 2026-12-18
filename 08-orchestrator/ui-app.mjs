@@ -230,10 +230,15 @@ export function buildUiClientScript(labelsJson) {
     const b = activeBinding(id);
     const attempts = b ? ownRootTasks().flatMap(t => t.attempts).filter(a => a.bindingId === b.bindingId) : [];
     const checks = [['身分驗證', !!b?.identityKey],['背景回應', !!b?.backgroundReplyVerified],
-      ['實際接單',attempts.some(a => a.externalRef?.claimedAt)],['原生個人資料',!!p?.syncedAt],
+      ['實際接單',attempts.some(a => a.externalRef?.claimedAt)],['原生名稱與頭像',false],
       ['原對話接續',false],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
-    const status = sourcePanel(id) + '<details class="inline-details"><summary>接入驗收 · ' + checks.filter(c=>c[1]).length + ' / 6</summary>' +
-      checks.map(([label,ok])=>'<p>' + label + '　' + (ok?'已取得紀錄':'待驗證') + '</p>').join('') + '</details>';
+    const profileState = b?.profileDisabled ? '已停止同步' : !b?.identityKey ? '尚未驗證原生身分'
+      : !p?.syncedAt ? '尚未同步' : !p.name ? '未取得原生名稱' : !p.avatar ? '未取得原生頭像' : '';
+    const status = sourcePanel(id) + '<details class="inline-details profile-check"><summary>接入驗收 · <span>' +
+      checks.filter(c=>c[1]).length + '</span> / 6</summary>' +
+      checks.map(([label,ok],i)=>'<p>' + label + '　' + (i===3 ? '<span class="profile-state"' +
+        (profileState ? '' : ' data-decode') + '>' + (profileState || '正在檢查頭像') +
+        '</span>' : ok?'已取得紀錄':'待驗證') + '</p>').join('') + '</details>';
     const alias = b?.identityKey && isReadyBinding(b) ? '<details class="inline-details"><summary>工作區暱稱</summary>' +
       '<label>留白即跟隨原名，原生名稱不變<input class="text-input alias-input" maxlength="80" value="' + esc(p?.alias) + '"></label>' +
       '<button class="btn-secondary" data-act="save-alias" data-worker="' + esc(id) + '" data-binding="' + esc(b.bindingId) +
@@ -249,6 +254,25 @@ export function buildUiClientScript(labelsJson) {
     return status + alias + '<details class="inline-details"><summary>原生資料 · ' + fmtTime(p.syncedAt) + '</summary>' +
       fields.map(([label,value]) => '<p>' + label + '　' + esc(value || '未取得') + '</p>').join('') +
       '<p>頭像　' + (p.avatar ? '來源提供' : '未取得') + '</p>' + sync + '</details>';
+  }
+
+  function checkProfileImages(root) {
+    for (const panel of root.querySelectorAll('.profile-check')) {
+      const status = panel.querySelector('.profile-state[data-decode]');
+      if (!status) continue;
+      const image = panel.closest('.main-muse,.other-muse,.inline-row')?.querySelector('img.avatar-svg');
+      const finish = ok => {
+        if (!panel.isConnected) return;
+        status.removeAttribute('data-decode');
+        status.textContent = ok ? '已取得名稱，頭像可顯示' : '頭像無法顯示';
+        if (ok) {
+          const count = panel.querySelector('summary span');
+          count.textContent = String(Number(count.textContent) + 1);
+        }
+      };
+      if (!image) finish(false);
+      else image.decode().then(() => finish(image.naturalWidth && image.naturalHeight), () => finish(false));
+    }
   }
 
   function esc(v) {
@@ -2226,6 +2250,7 @@ export function buildUiClientScript(labelsJson) {
       root.innerHTML = state.alerts.map(a => '<div role="alert" class="alert-banner">' +
         esc(a.title) + ' ' + esc(a.detail) + '<button class="btn-ghost" data-act="dismiss-alert" data-id="' +
         esc(a.id) + '">關閉</button></div>').join('') + renderOnboarding();
+      checkProfileImages(root);
       return;
     }
 
@@ -2292,6 +2317,7 @@ export function buildUiClientScript(labelsJson) {
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       '<main class="stage-body">' + alertsHtml + stageContent + '</main>' +
     '</div>';
+    checkProfileImages(root);
     showLocalSuggestion();
   }
 

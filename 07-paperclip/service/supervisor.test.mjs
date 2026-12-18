@@ -319,3 +319,60 @@ test('supervisor absorbs short Serve blips without restarting and restarts after
   assert.ok(supervisor.status().restarts.serve >= 1);
   assert.ok(supervisor.status().transientMisses.serve >= 5);
 });
+
+test('Serve waits offline with no identity, rechecks peers, and still rejects drift', { timeout: 15000 }, async t => {
+  const ports = await localPorts();
+  const local = process.env.OMNIMUSE_LOCAL_TEST;
+  delete process.env.OMNIMUSE_LOCAL_TEST;
+  t.after(() => {
+    if (local !== undefined) process.env.OMNIMUSE_LOCAL_TEST = local;
+  });
+  let launches = 0, offlineChecks = 0, attempts = 0, session;
+  const status = structuredClone(userStatus);
+  let current = base;
+  const read = async cmd => {
+    if (cmd !== 'status') return current;
+    if (!status.Self.Online) offlineChecks++;
+    return status;
+  };
+  const start = () => {
+    launches++;
+    current = { ...base, Foreground: { ours: {
+      Web: { [authority]: { Handlers: { '/': { Proxy: machine } } } },
+    } } };
+    const controller = new AbortController();
+    return {
+      get running() { return !controller.signal.aborted; },
+      signal: controller.signal,
+      async close() { controller.abort(); current = base; },
+    };
+  };
+  const supervisor = await supervise({ home: temporaryHome(), privateOrigin: origin, nativeOnly: true, serve: true }, {
+    ports, pollMs: 40, retryMs: 50, missLimit: 2,
+    async startServe(host, { signal }) {
+      if (++attempts === 1) throw Error('initial status unavailable');
+      session = await openServe(host, { signal, read, start });
+      return session;
+    },
+  });
+  t.after(supervisor.close);
+  await eventually(() => supervisor.status().ready);
+  assert.equal(supervisor.status().startFailures.serve, 1);
+  assert.equal(supervisor.status().restarts.serve, 0);
+  status.Self.Online = false;
+  await eventually(() => offlineChecks >= 5);
+  assert.equal(supervisor.status().components.serve, 'waiting-network');
+  assert.equal(supervisor.status().ready, false);
+  assert.equal(session.identity(), null);
+  delete status.Peer.phone;
+  status.Self.Online = true;
+  await eventually(() => supervisor.status().ready);
+  assert.deepEqual(session.identity().allowedIps, ['100.64.0.1']);
+  assert.equal(launches, 1);
+  status.Self.Online = false;
+  await eventually(() => supervisor.status().components.serve === 'waiting-network');
+  current.Foreground.ours.AllowFunnel = { [authority]: true };
+  await eventually(() => supervisor.status().restarts.serve > 0);
+  assert.equal(session.identity(), null);
+  assert.equal(supervisor.status().ready, false);
+});

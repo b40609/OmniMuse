@@ -73,6 +73,7 @@ export async function supervise({
   const signal = stop.signal;
   const state = { runtime: nativeOnly ? 'off' : 'starting', serve: serve ? 'waiting' : 'off', tunnel: tunnel ? 'waiting' : 'off' };
   const restarts = { runtime: 0, serve: 0, tunnel: 0 };
+  const startFailures = { runtime: 0, serve: 0, tunnel: 0 };
   const errors = { runtime: 0, serve: 0, tunnel: 0 };
   const transientMisses = { runtime: 0, serve: 0, tunnel: 0 };
   let serveSession, runtimeChild, closePromise, shutdownFailed = false;
@@ -135,6 +136,13 @@ export async function supervise({
         while (!lifetime.aborted) {
           const ok = await session.check(lifetime);
           if (lifetime.aborted) break;
+          if (!ok && name === 'serve' && healthy && session.waitingForNetwork) {
+            // Access stays closed. Restarting the listener cannot restore connectivity.
+            state.serve = 'waiting-network';
+            misses = 0;
+            await pause(pollMs, lifetime);
+            continue;
+          }
           if (ok) {
             state[name] = 'ready';
             healthy = true;
@@ -169,7 +177,8 @@ export async function supervise({
         }
       }
       if (signal.aborted) break;
-      restarts[name]++;
+      if (session) restarts[name]++;
+      else startFailures[name]++;
       await pause(Math.min(retryMs * 2 ** Math.min(attempts++, 5), 30_000), signal);
     }
     state[name] = 'stopped';
@@ -183,7 +192,8 @@ export async function supervise({
       running: !signal.aborted, ready: Boolean(runtimeReady() && !proxies.logErrors &&
         (!serve || state.serve === 'ready') && (!tunnel || state.tunnel === 'ready')),
       pid: process.pid, components: { ...state }, restarts: { ...restarts }, errors: { ...errors },
-      transientMisses: { ...transientMisses }, shutdownFailed, logErrors: proxies.logErrors,
+      startFailures: { ...startFailures }, transientMisses: { ...transientMisses },
+      shutdownFailed, logErrors: proxies.logErrors,
       mode: { serve, tunnel, allowCleanup, ...(nativeOnly ? { nativeOnly: true } : {}) },
     };
   }

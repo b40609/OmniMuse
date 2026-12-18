@@ -121,7 +121,8 @@ export async function main(dependencies) {
   }
   const deadline = Date.now() + 150_000;
   while (!state.ready && Date.now() < deadline) {
-    if (state.running && Object.values(state.restarts).some(n => n > 0)) break;
+    if (state.running && [state.restarts, state.startFailures].some(counts =>
+      Object.values(counts ?? {}).some(n => n > 0))) break;
     await delay(200);
     state = await request(path, 'status');
     if (!state.running && child?.exitCode != null) break;

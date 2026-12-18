@@ -26,7 +26,7 @@ store.confirmIdentity(bindingId,'fixture','test-owner',{name:'小禾',descriptio
 for await(const line of createInterface({input:process.stdin})) {
   const {url,method,body} = JSON.parse(line);
   if (url === 'profile') {
-    store.confirmIdentity(bindingId,'fixture','test-owner',{name:'小禾',avatar:body.avatar,description:'整理報價',introduction:'我是小禾，擅長整理合約。'});
+    store.confirmIdentity(bindingId,'fixture','test-owner',{name:body.name ?? '小禾',avatar:body.avatar,description:'整理報價',introduction:'我是小禾，擅長整理合約。'});
     console.log('{}');
     continue;
   }
@@ -348,7 +348,28 @@ def measure():
             page.wait_for_selector('[data-act="finish-onboarding"]')
             assert "小禾" in page.locator("h1").inner_text()
             assert page.inner_text(".native-intro") == "我是小禾，擅長整理合約。"
+            page.locator(".profile-check summary").click()
+            profile_state = page.locator(".profile-state")
+            profile_state.get_by_text("已取得名稱，頭像可顯示").wait_for()
+            original = int(page.inner_text(".profile-check summary span"))
             page.click('[data-act="finish-onboarding"]')
+            page.wait_for_selector("#main-composer-input")
+            for fields, expected in [
+                ({"name": "", "avatar": avatar}, "未取得原生名稱"),
+                ({}, "未取得原生頭像"),
+                ({"avatar": "data:image/png;base64,AAAA"}, "頭像無法顯示"),
+                ({"avatar": avatar}, "已取得名稱，頭像可顯示"),
+            ]:
+                call("profile", body=fields)
+                page.reload()
+                page.click('.nav-item[data-tab="muse"]')
+                panel = page.locator(".main-muse .profile-check")
+                panel.locator("summary").click()
+                panel.get_by_text(expected, exact=True).wait_for()
+                assert int(panel.locator("summary span").inner_text()) == original - (fields != {"avatar": avatar})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                print("profile", expected, panel.locator("summary").inner_text())
+            page.click('.nav-item[data-tab="home"]')
             page.wait_for_selector("#main-composer-input")
             out = {}
 
@@ -680,6 +701,8 @@ def measure():
                 page.click('[data-act="profile-sync"][data-enabled="0"]')
                 page.wait_for_selector('[data-act="profile-sync"][data-enabled="1"]')
                 assert "已停止同步此連線" in page.inner_text("main")
+                assert page.locator(".main-muse .profile-state").text_content() == "已停止同步"
+                print("profile 已停止同步")
                 assert "報價助理" in page.inner_text("main")
                 assert not page.locator("main img").count()
                 page.click('.nav-item[data-tab="home"]')
