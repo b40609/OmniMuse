@@ -15,9 +15,13 @@ import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 import { renderOrchestratorPage } from './ui.mjs';
+import { existsSync } from 'node:fs';
 import { NativeProtocolStore } from './native/store.mjs';
-import { createGadgetIdentitySync } from './native/gadget-identity.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
+
+const gadgetIdentityMod = existsSync(new URL('./native/gadget-identity.mjs', import.meta.url))
+  ? await import('./native/gadget-identity.mjs')
+  : null;
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { changeRoom, protectAdoption, roomsForOwner } from './collaboration.mjs';
 import { OwnerLibrary, requireVersion } from './library.mjs';
@@ -89,7 +93,15 @@ export function createOrchestratorHandler({
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir);
   const nativeStore = new NativeProtocolStore(dataDir);
-  const gadgetIdentity = createGadgetIdentitySync({ dataDir, nativeStore, ...(gadgetSyncOptions || {}) });
+  const gadgetIdentity = gadgetIdentityMod
+    ? gadgetIdentityMod.createGadgetIdentitySync({ dataDir, nativeStore, ...(gadgetSyncOptions || {}) })
+    : {
+        credentialStore: { summaryFor: () => ({ configured: false }) },
+        summary: () => ({}),
+        configureWorker() { throw new Error('gadget-module-unavailable'); },
+        removeWorker: () => false,
+        async syncWorker() { return { ok: false, code: 'gadget-module-unavailable' }; },
+      };
   nativeStore.primaryWorker = () => ledger.load().primaryWorkerId;
   ledger.retainsPersonalAccess = worker => nativeStore.retainsPersonalAccess(worker);
   ledger.bindingForWorker = worker => nativeStore.getActiveBindingForWorker(worker);
