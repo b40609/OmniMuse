@@ -394,6 +394,9 @@ test('private proxy mounts /operator/orchestrator & /operator/api/* securely, st
   assert.equal(uiRes.code, 200);
   assert.equal(uiRes.headers['cache-control'], 'no-store');
   assert.match(uiRes.headers['content-security-policy'], /default-src 'none'/);
+  const script = uiRes.body.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/\r\n?/g, '\n');
+  const hash = (await import('node:crypto')).createHash('sha256').update(script).digest('base64');
+  assert.ok(uiRes.headers['content-security-policy'].includes("script-src 'sha256-" + hash + "'"));
   assert.match(uiRes.body, /OmniMuse Orchestrator/);
 
   const statusRes = await httpReq(privPort, '/operator/api/status', { headers: ownerGetHeaders });

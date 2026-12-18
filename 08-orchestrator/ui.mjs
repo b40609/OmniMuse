@@ -18,7 +18,8 @@ const OWNER_UI_LABELS = Object.freeze({
   roster: '可用名單',
 });
 
-const CLIENT_SCRIPT = buildUiClientScript(JSON.stringify(OWNER_UI_LABELS));
+// Function.toString() can preserve CRLF. HTML parsers normalize line endings before CSP checks.
+const CLIENT_SCRIPT = buildUiClientScript(JSON.stringify(OWNER_UI_LABELS)).replace(/\r\n?/g, '\n');
 const sha256Hash = value => "'sha256-" + createHash('sha256').update(value).digest('base64') + "'";
 
 export const ORCHESTRATOR_UI_HEADERS = Object.freeze({
