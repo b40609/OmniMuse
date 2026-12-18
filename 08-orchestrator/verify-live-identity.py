@@ -33,7 +33,7 @@ def measure(origin):
         page.on("requestfailed", lambda _: failures.append("network"))
         page.on("response", lambda r: failures.append("http") if r.status >= 400 else None)
         page.goto(origin + "/operator/orchestrator", wait_until="networkidle")
-        page.locator('.nav-item[data-tab="muse"]').click()
+        page.locator('.nav-btn:visible[data-tab="muse"]').click()
         page.locator(".main-muse").wait_for()
         result = page.evaluate("""async () => {
           const response = await fetch('/operator/api/status', {cache:'no-store', redirect:'error'});
@@ -48,7 +48,7 @@ def measure(origin):
             const p = s.ownerProfiles[b.bindingId];
             if (b.identityKey) result.identified++;
             if (Number.isFinite(Date.parse(p?.syncedAt))) result.synced++;
-            const row = buttons.find(x => x.dataset.bid === b.bindingId &&
+            const row = b.workerId===s.primaryWorkerId ? document.querySelector('.main-muse') : buttons.find(x => x.dataset.bid === b.bindingId &&
               x.dataset.worker === b.workerId)?.closest('.main-muse,.other-muse');
             const label = row?.querySelector('strong');
             if (p?.name?.trim()) {

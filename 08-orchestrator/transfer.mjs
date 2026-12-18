@@ -1,4 +1,5 @@
 // Portable data is a whitelist, never a copy of the ledger, identity store or task queue.
+import { decodeOriginal } from './originals.mjs';
 import { randomUUID } from 'node:crypto';
 import { deskView, emptyDesk, fields, readyOwner, projectName, checkWrite, refuse, text } from './continuity.mjs';
 import { normalizeSchedule } from './routines.mjs';
@@ -9,7 +10,7 @@ const record = x => x && typeof x==='object' && !Array.isArray(x) ? x : refuse('
 const stamp = n => Number.isSafeInteger(n) && n>0 && n<8640000000000000 ? n : refuse('日期無效。');
 const format = 'omnimuse-personal-1';
 // Restore as inert downloadable data, never as an execution or sharing request.
-function portableAttachments(items=[]) {
+function portableAttachments(items=[],store=null) {
   if (!Array.isArray(items) || items.length>8) refuse('附件清單無效。');
   return items.map(item=>{
     record(item);
@@ -18,11 +19,18 @@ function portableAttachments(items=[]) {
     if (dataUrl!=null && (typeof dataUrl!=='string' || dataUrl.length>190000 ||
         !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl))) refuse('備份圖片無效。');
     if (previewText!=null && (typeof previewText!=='string' || previewText.length>4000)) refuse('備份文字預覽無效。');
+    if (item.original) {
+      const content=store?store.read(item.sha256,true).toString('base64'):item.contentBase64;
+      const {sha256,ext}=decodeOriginal(item.mime,content);
+      if (sha256!==item.sha256 || ext!==item.original) refuse('備份原件內容不符。');
+      return {name,mime:item.mime,original:ext,sha256,contentBase64:content,
+        dataUrl:dataUrl||null,previewText:previewText||null};
+    }
     return {name,dataUrl:dataUrl||null,previewText:previewText||null};
   });
 }
 
-function snapshot(ctx,includeAttachments) {
+function snapshot(ctx,includeAttachments,store) {
   const {state,library,routines,now}=ctx;
   const d=deskView(ctx);
   const archive=d.archive.map(({attachments,...a})=>includeAttachments?{...a,attachments:portableAttachments(attachments)}:a);
@@ -33,7 +41,7 @@ function snapshot(ctx,includeAttachments) {
       if (a.status!=='done' || !a.summary || a.grantId || a.progressShareable===false || a.uncertainExternalAction) continue;
       const adopted=selection?.id===versionOf(a);
       archive.push({title:t.title,project:t.project||'',value:a.summary,
-        ...(includeAttachments ? {attachments:portableAttachments(a.attachments)} : {}),
+        ...(includeAttachments ? {attachments:portableAttachments(a.attachments,store)} : {}),
         adopted:adopted ? selection.lines : [],date:a.updatedAt});
     }
   }
@@ -46,13 +54,24 @@ function snapshot(ctx,includeAttachments) {
     ...routines.list({ownerMemberId:'owner'}).map(r=>({kind:'routine',id:r.routineId,
       name:r.name,prompt:r.prompt,project:r.project||'',schedule:r.schedule,stopped:!!r.transferLocked})),
   ];
-  return {format,at:now,archive,pending,plans:state.desk.plans};
+  const known=new Map((state.desk.recognized||[]).map(h=>[h.key,h]));
+  for (const b of ctx.store.listBindings({ownerMemberId:'owner'})) {
+    if (b.status==='ready' && b.identityKey && !b.profileDisabled) {
+      const label=state.workers[b.workerId]?.label;
+      if (label) known.set(b.identityKey,{key:b.identityKey,label});
+    }
+  }
+  return {format,at:now,archive,pending,plans:state.desk.plans,recognized:[...known.values()]};
 }
 
 function restore(data) {
   if (data?.format!==format) refuse('不支援的備份版本。');
   const desk=emptyDesk();
   desk.mode='read';
+  desk.recognized=array(data.recognized||[]).map(h=>{
+    if (typeof h?.key!=='string' || !/^[a-f0-9]{64}$/.test(h.key)) refuse('舊助理辨識資料無效。');
+    return {key:h.key,label:text(h.label,80)};
+  });
   desk.importedAt=stamp(data.at);
   desk.archive=array(data.archive).map(a=>{
     record(a);
@@ -108,7 +127,7 @@ export function transfer(ctx,ledger,body) {
   const d=state.desk;
   if (body.revision!==d.revision) refuse('工作資料已更新，請重新核對。');
   if (body.action==='export') {
-    const data=snapshot(ctx,body.includeAttachments===true);
+    const data=snapshot(ctx,body.includeAttachments===true,ledger.originals);
     if (Buffer.byteLength(JSON.stringify(data))>7*1024*1024) refuse('備份超過 7 MiB，未產生不完整的檔案。');
     restore(data); // Reject anything that could not round-trip before returning a file.
     return data;

@@ -21,7 +21,7 @@ HARNESS = (
         "case 'sleep':",
         """
     case 'yesterday': ledger.recordAttemptUpdate(t.taskId,t.currentAttemptId,{
-      attachments:[{id:'img',name:'chart.png',mime:'image/png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAAt0lEQVR4nO3QQQkAIADAQKMYySj2f1nBjwzhYAHGjbm2Lhv5wUfBggUrDxYsWHmwYMHKgwULVh4sWLDyYMGClQcLFqw8WLBg5cGCBSsPFixYebBgwcqDBQtWHixYsPJgwYKVBwsWrDxYsGDlwYIFKw8WLFh5sGDByoMFC1YeLFiw8mDBgpUHCxasPFiwYOXBggUrDxYsWHmwYMHKgwULVh4sWLDyYMGClQcLFqw8WLBg5cGCtZ5gHU+mL//2CtfYAAAAAElFTkSuQmCC'}],
+      attachments:[{id:'txt',name:'note.txt',mime:'text/plain',contentBase64:'YWJj'},{id:'img',name:'chart.png',mime:'image/png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAAt0lEQVR4nO3QQQkAIADAQKMYySj2f1nBjwzhYAHGjbm2Lhv5wUfBggUrDxYsWHmwYMHKgwULVh4sWLDyYMGClQcLFqw8WLBg5cGCBSsPFixYebBgwcqDBQtWHixYsPJgwYKVBwsWrDxYsGDlwYIFKw8WLFh5sGDByoMFC1YeLFiw8mDBgpUHCxasPFiwYOXBggUrDxYsWHmwYMHKgwULVh4sWLDyYMGClQcLFqw8WLBg5cGCtZ5gHU+mL//2CtfYAAAAAElFTkSuQmCC'}],
       status:'done',summary:'Ａ案每月 USD 50，Ｂ案每年 JPY 72000。\\n稅額未列，保留原幣。'
     },Date.now()-86400000);break;
     case 'sleep':""",
@@ -177,6 +177,9 @@ def walk(browser, device, origin):
     desk.wait_for_selector("text=已採用（1 段）")
     layout(desk)
     desk.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+    with desk.expect_download() as original:
+        action(desk, "download-original")
+    assert original.value.path().read_bytes() == b"abc"
     region=desk.locator("svg[data-area]")
     region.evaluate('el=>el.scrollIntoView({block:"center",behavior:"instant"})')
     bounds=region.bounding_box()

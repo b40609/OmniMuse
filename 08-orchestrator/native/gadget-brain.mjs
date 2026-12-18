@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  DEFAULT_MUSE_API_BASE,
+  DEFAULT_MUSE_API_BASE, ownerVmMatches,
   buildNoiseUrl,
   fetchMuseVms,
   refreshMuseDeviceToken,
@@ -428,6 +428,7 @@ export class BrainSnapshotStore {
       exists: Boolean(file.exists),
       bytes: file.bytes || 0,
       sha256: file.sha256 || null,
+      incomplete:!!file.incomplete,
       content: file.content || '',
       syncedAt: src.syncedAt || src.createdAt || null,
       backupId: backupId || null,
@@ -523,8 +524,14 @@ export async function syncBrainFromGadget({
   }
 
   const vm = vmRes.vm;
+  if (!ownerVmMatches(binding,vm.vmId)) return {ok:false,code:'identity-changed'};
   const noiseUrl = buildNoiseUrl(vm, cred.noise_host, allowLoopback);
-  const ws = await openWs(noiseUrl, { Authorization: `Bearer ${vm.vmAuthToken}` }, { timeoutMs });
+  let ws;
+  try {
+    ws = await openWs(noiseUrl, { Authorization: `Bearer ${vm.vmAuthToken}` }, { timeoutMs });
+  } catch (err) {
+    return {ok:false,code:'gadget-noise-failed',httpStatus:Number(err.httpStatus)||null};
+  }
 
   const files = {};
   let forbiddenCount = 0;
@@ -556,6 +563,7 @@ export async function syncBrainFromGadget({
         const content = clipped.toString('utf8');
         files[spec.path] = {
           exists: true,
+          incomplete: resp.status===206 || clipped.length!==buf.length,
           bytes: buf.length,
           sha256: sha256Text(content),
           content,
@@ -566,7 +574,7 @@ export async function syncBrainFromGadget({
     }
   } catch (err) {
     if (err instanceof NoiseProtocolError) {
-      return { ok: false, code: 'gadget-noise-failed', detail: err.message };
+      return { ok: false, code: 'gadget-noise-failed' };
     }
     throw err;
   } finally {
@@ -578,10 +586,15 @@ export async function syncBrainFromGadget({
   }
 
   const current = nativeStore.getActiveBindingForWorker(workerId);
-  if (!current || current.bindingId!==bindingId || current.status!=='ready' ||
+  if (!ownerVmMatches(current,vm.vmId) || current.bindingId!==bindingId || current.status!=='ready' ||
       current.ownerMemberId!=='owner' || current.profileDisabled || !canSave())
     return { ok:false, code:'binding-not-ready' };
   if (!okCount) return { ok:false, code:'brain-empty' };
+  const previous=brainStore.getBindingRecord?.(bindingId)?.latest;
+  if (previous && Object.entries(previous.files).some(([path,file])=>file.exists &&
+      (!files[path]?.exists || files[path].incomplete))) {
+    return {ok:false,code:'brain-incomplete'};
+  }
 
   const saved = brainStore.saveSync(bindingId, {
     vmId: vm.vmId,
@@ -599,8 +612,44 @@ export async function syncBrainFromGadget({
   };
 }
 
-export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId = null, practiceId = null }) {
+export function buildMuseUpdateInstruction({ bindingId, brainStore, kind, packId = null, practiceId = null,
+  expectedHash, line, value }) {
   const rec = brainStore.getBindingRecord(bindingId);
+  if (kind==='identity-name' || kind==='forget-line') {
+    const rename=kind==='identity-name';
+    const targetPath=rename?'IDENTITY.md':'MEMORY.md';
+    const file=rec?.latest?.files?.[targetPath];
+    if (!file?.exists || file.incomplete || !file.content || !expectedHash ||
+        expectedHash!==sha256Text(file.content) || !Number.isSafeInteger(line) || line<1)
+      throw new Error('原檔未完整同步或已變更，請重新核對。');
+    const parts=file.content.split(/(\r?\n)/);
+    const i=(line-1)*2;
+    const prior=parts[i];
+    if (!prior?.trim() || prior.length>500 || /^\s*#/.test(prior) ||
+        parts.filter((v,j)=>j%2===0 && v.trim()===prior.trim()).length!==1)
+      throw new Error('請選擇明確且唯一的資料行。');
+    let replacement='';
+    if (rename) {
+      const match=prior.match(/^(\s*(?:[-*]\s*)?(?:\*\*)?(?:name|名稱|名字|姓名|暱稱)(?:\*\*)?\s*[:：](?:\*\*)?\s*)(.+)$/iu);
+      if (!match || typeof value!=='string' || !/^[\p{L}\p{M}\p{N} ._·-]{1,48}$/u.test(value.trim()) ||
+          value.trim()===match[2].trim()) throw new Error('請選擇姓名欄位，輸入不同的新名稱。');
+      replacement=match[1]+value.trim();
+      parts[i]=replacement;
+    } else if (i+1<parts.length) parts.splice(i,2);
+    else parts.splice(i ? i-1:0,i ? 2:1);
+    const expected=parts.join('');
+    const backup=brainStore.createManualBackup(bindingId,'before-'+kind);
+    return {kind,targetPath,line,expectedHash,afterHash:sha256Text(expected),backupId:backup.backup.backupId,
+      backupCount:backup.backupCount,title:rename?'變更原生身分檔名稱':'忘記指定的原生記憶',
+      keepPreview:'第 '+line+' 行 · '+prior,addPreview:rename?replacement:'只移除此行。之前的本機備份仍會保留。',
+      instruction:[
+        '只處理 ~/'+targetPath+' 第 '+line+' 行。先比對整個檔案的 SHA-256，若不符或無法核對就停止並回報。',
+        '原檔 SHA-256 '+expectedHash,
+        rename?'以以下 JSON 字串的值替換此行，保留換行符號：'+JSON.stringify(replacement):
+          '刪除此行和緊接的換行符號。若此行在檔尾且沒有換行符號，改移除前一個換行符號。',
+        '其餘位元組保持不變，不更改帳號、權限或其他檔案。完成後回報結果，不回傳記憶內容。'
+      ].join('\n')};
+  }
   let backup = null;
   if (rec?.latest) {
     backup = brainStore.createManualBackup(bindingId, `before-${kind}`);

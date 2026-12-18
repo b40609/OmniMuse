@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Official Meta Muse Gadget identity & avatar synchronizer.
 // Implements the documented Muse Gadget API flow (facebookincubator/muse-gadget-sdk):
 //   1. GET /fetch_vms (with optional single-attempt /device_token/refresh on 401)
@@ -23,6 +24,11 @@ import {
 } from './gadget-noise.mjs';
 
 export const DEFAULT_MUSE_API_BASE = 'https://api.muse.ai';
+export function ownerVmMatches(binding, vmId) {
+  return !!vmId && !!binding?.identityKey &&
+    binding.identityKey===createHash('sha256').update(JSON.stringify(['owner',GADGET_ISSUER,vmId])).digest('hex');
+}
+
 export const GADGET_ISSUER = 'meta-muse-gadget';
 export const MAX_AVATAR_BYTES = 190_000; // Base64 stays strictly under store.mjs 256,000-char cap.
 const FETCH_TIMEOUT_MS = 15_000;
@@ -476,7 +482,12 @@ export async function syncBindingFromGadget({
   const vm = vmRes.vm;
   const noiseUrl = buildNoiseUrl(vm, cred.noise_host, allowLoopback);
   const existingProfile = nativeStore.ownerProfiles()[bindingId] || null;
-  const ws = await openWs(noiseUrl, { Authorization: `Bearer ${vm.vmAuthToken}` }, { timeoutMs });
+  let ws;
+  try {
+    ws = await openWs(noiseUrl, { Authorization: `Bearer ${vm.vmAuthToken}` }, { timeoutMs });
+  } catch (err) {
+    return {ok:false,code:'gadget-noise-failed',httpStatus:Number(err.httpStatus)||null};
+  }
 
   let museName = null;
   let identityParsed = null;
@@ -536,7 +547,7 @@ export async function syncBindingFromGadget({
     }
   } catch (err) {
     if (err instanceof NoiseProtocolError) {
-      return { ok: false, code: 'gadget-noise-failed', detail: err.message };
+      return { ok: false, code: 'gadget-noise-failed' };
     }
     throw err;
   } finally {

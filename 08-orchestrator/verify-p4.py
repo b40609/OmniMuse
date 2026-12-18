@@ -17,15 +17,18 @@ HARNESS = base["HARNESS"].replace(
     """  if(process.env.P4_FIXTURE==='first') {
       const {binding}=handler.nativeStore.createPairing({workerId:'omi'});
       const store = new BrainSnapshotStore(process.env.OMNIMUSE_TEST_DIR+'/brain-snapshots.json');
+      const demoFile=content=>({exists:true,content,bytes:Buffer.byteLength(content),sha256:hashFile('sha256').update(content).digest('hex')});
       store.saveSync(binding.bindingId,{vmId:'fixture',files:{
-        'SOUL.md':{exists:true,content:'用繁體中文回答',bytes:21,sha256:'fixture'}
+        'SOUL.md':{exists:true,content:'用繁體中文回答',bytes:21,sha256:'fixture'},
+        'IDENTITY.md':demoFile('Name: Demo'),
+        'MEMORY.md':demoFile('保留資料\\n待移除偏好')
       }});
     }
     console.log(origin);""",
 )
 
 
-HARNESS = "import {BrainSnapshotStore} from './native/gadget-brain.mjs';\n" + HARNESS
+HARNESS = "import {createHash as hashFile} from 'node:crypto';import {BrainSnapshotStore} from './native/gadget-brain.mjs';\n" + HARNESS
 
 
 @contextmanager
@@ -103,6 +106,15 @@ def walk(browser, device, origin, new):
     api = origin + "/operator/api/"
     assert first.request.post(origin + "/fixture/ready").ok
     first.goto(origin + "/operator/orchestrator", wait_until="networkidle")
+    first.click('.nav-btn:visible[data-tab="muse"]')
+    limits=first.locator('.main-muse details').filter(has=first.locator('[data-act="save-limit"]'))
+    limits.locator('summary').click()
+    limits.locator('input[type="number"]').fill("35")
+    with first.expect_response("**/api/native/limit") as quota:
+        click(first, "save-limit")
+    assert quota.value.ok
+    first.wait_for_selector('.main-muse summary:has-text("/ 35 件")')
+    first.click('.nav-btn:visible[data-tab="home"]')
     submit("核對合成報價")
     assert first.request.get(api + "tasks").json()["tasks"][0]["status"] == "queued"
     assert first.request.post(origin + "/fixture/done").ok
@@ -215,6 +227,18 @@ def walk(browser, device, origin, new):
     assert not second.request.get(new + "/operator/api/tasks").json()["tasks"]
     first.click('.nav-btn:visible[data-tab="brain"]')
     assert picked in first.inner_text("main")
+    first.click('[data-kind="identity"]')
+    first.fill("#identity-name", "小禾")
+    first.click('[data-kind="identity-name"]')
+    first.wait_for_selector('.diff-keep:has-text("Name: Demo")')
+    first.wait_for_selector('.diff-add-box:has-text("Name: 小禾")')
+    click(first, "close-brain-drawer")
+    first.click('[data-kind="memory"]')
+    first.get_by_text("忘記指定的一行原生記憶",exact=True).click()
+    first.click('[data-kind="forget-line"][data-line="2"]')
+    first.wait_for_selector('.diff-keep:has-text("待移除偏好")')
+    assert "待移除偏好" not in first.locator(".drawer-panel textarea").input_value()
+    click(first, "close-brain-drawer")
     first.click('[data-kind="promote-skill"]')
     first.wait_for_selector('.diff-add-box:has-text("SKILL.md")')
     click(first, "close-brain-drawer")
@@ -233,7 +257,7 @@ def walk(browser, device, origin, new):
     print(
         "P4 OK · WebKit",
         browser.version,
-        "· 2 isolated workspaces, 4 widths, rule, adoption, learning, private update, impact, milestone, tracking, encrypted restore, 0 errors",
+        "· 2 isolated workspaces, 4 widths, rule, adoption, learning, native name and forget previews, private update, impact, milestone, tracking, encrypted restore, 0 errors",
     )
 
 

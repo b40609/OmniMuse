@@ -139,3 +139,42 @@ test('syncBrainFromGadget handles missing credentials and disallowed bindings cl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('D03.03 D10.02 D12.07 exact native name and memory edits keep backups and reject stale or ambiguous lines',async()=>{
+  const {createHash}=await import('node:crypto');
+  const hash=s=>createHash('sha256').update(s).digest('hex');
+  const brainStore=new BrainSnapshotStore(join(mkdtempSync(join(tmpdir(),'om-identity-')),'brain.json'));
+  const file=content=>({exists:true,content,bytes:Buffer.byteLength(content),sha256:hash(content)});
+  const name=file('# 身分\r\n- **Name:** Old\r\n');
+  const memory=file('保留\n私人偏好\n其他\n');
+  const bindingId='b';
+  brainStore.saveSync(bindingId,{vmId:'one',files:{'IDENTITY.md':name,'MEMORY.md':memory}});
+  const prepare=(kind,expectedHash,extra={})=>buildMuseUpdateInstruction({
+    brainStore,bindingId,kind,expectedHash,line:2,value:'小禾',...extra});
+  const rename=prepare('identity-name',name.sha256);
+  assert.equal(rename.afterHash,hash(name.content.replace('Old','小禾')));
+  assert.equal(brainStore.readFile('b','IDENTITY.md',rename.backupId).content,name.content);
+  const forget=prepare('forget-line',memory.sha256);
+  assert.equal(forget.afterHash,hash('保留\n其他\n'));
+  assert.doesNotMatch(forget.instruction,/私人偏好/);
+  assert.throws(()=>prepare('identity-name',name.sha256,{value:'a\nb'}));
+  assert.throws(()=>prepare('identity-name','stale'));
+  const duplicate=file('同一行\n同一行');
+  brainStore.saveSync('b',{files:{'MEMORY.md':duplicate}});
+  assert.throws(()=>prepare('forget-line',duplicate.sha256));
+  assert.throws(()=>prepare('forget-line',memory.sha256));
+});
+
+test('D06.05 the bound owner identity must match the actual VM before reading any brain file',async()=>{
+  const {ownerVmMatches,GADGET_ISSUER}=await import('./gadget-identity.mjs');
+  const {createHash}=await import('node:crypto');
+  const identityKey=createHash('sha256').update(JSON.stringify(['owner',GADGET_ISSUER,'one'])).digest('hex');
+  assert.equal(ownerVmMatches({identityKey},'one'),true);
+  let opened=false;
+  const opts={nativeStore:{getActiveBindingForWorker:()=>({identityKey,status:'ready',ownerMemberId:'owner',bindingId:'b'})},
+    credentialStore:{getWorker:()=>({access_token:'fixture'})},workerId:'omi',bindingId:'b',
+    fetchImpl:async()=>({status:200,json:async()=>({vm_list:[{vm_id:'other',vm_auth_token:'fixture'}]})}),
+    openWs:async()=>{ opened=true; }};
+  assert.equal((await syncBrainFromGadget(opts)).code,'identity-changed');
+  assert.equal(opened,false);
+});

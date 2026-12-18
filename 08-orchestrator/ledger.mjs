@@ -2,6 +2,7 @@
 // Preserves strict taskId / attemptId isolation, dynamic multi-member worker registry,
 // privacy-by-default redaction for owner views, and mutual-lending guardrails.
 
+import { OriginalStore, decodeOriginal } from './originals.mjs';
 import { replaceFile } from './atomic.mjs';
 import { emptyDesk } from './continuity.mjs';
 import { randomUUID, createHash } from 'node:crypto';
@@ -108,6 +109,7 @@ export function redactTaskForOwner(task, { unlocked = false, inspection = null }
     contextSlice: null,
     attempts: (task.attempts || []).map(a => ({
       ...a,
+      nativeMessage: undefined,
       attachments: undefined,
       summary: a.summary ? REDACTED_TEXT : null,
       error: a.error ? '[已遮罩]' : null,
@@ -122,10 +124,11 @@ export function redactTaskForOwner(task, { unlocked = false, inspection = null }
 }
 
 export class OrchestratorLedger {
-  constructor(dataDir) {
+  constructor(dataDir,originalOptions) {
     if (!dataDir || typeof dataDir !== 'string') {
       throw new PolicyError('invalid-data-dir', 'Orchestrator dataDir is required');
     }
+    this.originals=new OriginalStore(dataDir,originalOptions);
     this.dataDir = dataDir;
     this.ledgerPath = join(dataDir, 'ledger.json');
     this.eventsPath = join(dataDir, 'events.jsonl');
@@ -676,10 +679,13 @@ export class OrchestratorLedger {
       attempt.status = patch.status;
     }
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
+    if (patch.nativeMessage) attempt.nativeMessage=patch.nativeMessage;
     if (patch.review) attempt.review = patch.review;
     if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, task.ownerMemberId===OWNER_MEMBER_ID && !task.grantId ? 64000 : 4000) : null;
     if (Array.isArray(patch.attachments)) {
+      const originals=[];
+      if (patch.attachments.length>8) throw new PolicyError('revision-refused','每次交件最多八份附件。');
       const seenSha = new Set();
       const ids = new Set();
       const clean = [];
@@ -687,6 +693,10 @@ export class OrchestratorLedger {
         if (!raw || typeof raw !== 'object') continue;
         const name = String(raw.name || '').replace(/[\x00-\x1f\\/]+/g, '_').trim().slice(0, 120);
         const mime = String(raw.mime || 'application/octet-stream').trim().toLowerCase().slice(0, 80);
+        const original=raw.contentBase64!==undefined ? decodeOriginal(mime,raw.contentBase64) : null;
+        if (original && (!name || task.ownerMemberId!=='owner' || task.executorMemberId!=='owner' ||
+            task.grantId || task.roomId || task.teamRoot || attempt.grantId || attempt.status!=='done'))
+          throw new PolicyError('revision-refused','原檔只供本人私有交件使用。');
         if (!name || /(?:html|svg|javascript|ecmascript|script)/i.test(mime)) continue;
         const size = Number.isInteger(raw.size) && raw.size >= 0 ? raw.size : 0;
         let sha256 = typeof raw.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256.trim())
@@ -700,6 +710,11 @@ export class OrchestratorLedger {
           ? raw.dataUrl
           : null;
         if (dataUrl) sha256=createHash('sha256').update(Buffer.from(dataUrl.split(',')[1],'base64')).digest('hex');
+        if (original) {
+          if (dataUrl && sha256!==original.sha256) throw new PolicyError('revision-refused','附圖與原檔不一致。');
+          sha256=original.sha256;
+          originals.push(original);
+        } else if (previewText && !dataUrl) sha256=createHash('sha256').update(previewText).digest('hex');
         if (sha256 && seenSha.has(sha256)) continue;
         if (sha256) seenSha.add(sha256);
         let id=typeof raw.id === 'string' && /^[a-zA-Z0-9_.:-]{1,80}$/.test(raw.id) ? raw.id : 'att-'+(clean.length+1);
@@ -709,13 +724,15 @@ export class OrchestratorLedger {
           id,
           name,
           mime,
-          size,
+          size:original?.bytes.length ?? size,
+          ...(original?{original:original.ext}:{}),
           sha256,
           previewText,
           dataUrl,
         });
         if (clean.length >= 8) break;
       }
+      this.originals.save(originals);
       attempt.attachments = clean;
       attempt.attachmentVersion = 1;
     }

@@ -26,3 +26,14 @@ node 08-orchestrator/native/server.mjs
 ~~~powershell
 node --test 08-orchestrator/native/native.test.mjs
 ~~~
+
+
+### 私人交件與原對話核對
+
+具備私人接單權限時，`task.claim` 會提供 `deliveryOptions`。若已有完全相同的原生助理訊息，可在 `task.complete` 帶入 `nativeMessage: {id, version}`。使用歷史索引回傳的訊息編號與版本。沒有可靠對應就省略，禁止為了驗收自行發訊息。使用者點開時重新核對同一連線、授權、角色、全文及版本。
+
+每件私人交件最多八份附件。`attachments` 各項包含 `id, name, mime, contentBase64`，使用標準 Base64 編碼，不加 data URL 前綴。每份原件上限 180,000 位元組，整個命令上限 256 KiB。可傳 PDF、Office Open XML、文字、CSV、JSON、Markdown、PNG、JPEG、WebP、部分 MP3、WAV 和 MP4。只提供預覽時請明示，勿包含無關檔案、其他專案或憑證。
+
+原件預設放在工作區資料目錄的 `omnimuse-originals`。部署前可指定獨立掛載目錄 `OMNIMUSE_ORIGINALS_DIR`、容量 `OMNIMUSE_ORIGINALS_BYTES`（預設 128 MiB）與檢查天數 `OMNIMUSE_ORIGINALS_REVIEW_DAYS`（預設 90 天）。每個工作區使用獨立目錄。更換位置須保留既有檔案及其雜湊名稱。請先匯出含原件的加密備份，不會自動搬移或清除。下載只提供二進位檔案，格式檢查無法判斷內容是否可信。
+
+手動唯讀檢查使用 `OMNIMUSE_GADGET_CREDENTIALS_FILE` 指向已授權的應用程式配對儲存檔，必要時以 `OMNIMUSE_CHECK_WORKER` 指定助理。在 08-orchestrator 執行 `node verify-gadget-readonly.mjs`。程式不更新授權、不寫入工作區、不派單，僅輸出狀態。失敗時先核對裝置連線，不能據此認定同步成功。

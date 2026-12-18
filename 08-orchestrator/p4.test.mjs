@@ -365,3 +365,24 @@ test('D14.12 encrypted transfer payload includes inert private attachment previe
   assert.equal(next.view().archive[0].attachments[0].previewText,'PRIVATE_FILE');
   assert.doesNotMatch(JSON.stringify(next.move('export')),/PRIVATE_FILE/);
 });
+
+test('D14.12 alternate original directory deduplicates, verifies file types, review period and capacity',async()=>{
+  const {OriginalStore,decodeOriginal}=await import('./originals.mjs');
+  const directory=mkdtempSync(join(tmpdir(),'om-external-'));
+  const store=new OriginalStore('unused',{directory,limitBytes:3,reviewDays:3});
+  const file=decodeOriginal('text/plain','YWJj');
+  assert.throws(()=>decodeOriginal('application/pdf','YWJj'));
+  assert.throws(()=>decodeOriginal('image/svg+xml','YWJj'));
+  assert.throws(()=>store.read('../invalid'));
+  store.save([file,file]);store.save([file]);
+  assert.equal(store.read(file.sha256).toString(),'abc');
+  assert.deepEqual(store.usage(Date.now()+4*86400000),{external:true,limitBytes:3,reviewDays:3,bytes:3,count:1,review:1});
+  assert.throws(()=>store.save([decodeOriginal('text/plain','ZA==')]));
+  store.relocate(file.sha256,true);
+  assert.equal(store.usage().count,0);
+  assert.throws(()=>store.read(file.sha256));
+  assert.equal(store.read(file.sha256,true).toString(),'abc');
+  assert.throws(()=>store.relocate(file.sha256,true));
+  store.relocate(file.sha256,false);
+  assert.equal(store.usage().count,1);
+});

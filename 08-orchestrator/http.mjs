@@ -10,7 +10,7 @@ import { reviewedSkills } from './native/assignment.mjs';
 import { assignmentSkills, changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
 import { requirementsFor, missingRequirements } from './native/requirements.mjs';
-import { OWNER_MEMBER_ID, PolicyError, decideRoute, sharingAllowed } from './policy.mjs';
+import { OWNER_MEMBER_ID, PolicyError, decideRoute, sharingAllowed, countWorkerTasksToday } from './policy.mjs';
 import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
@@ -30,7 +30,7 @@ const sourceReadersMod = existsSync(new URL('./native/source-readers.mjs', impor
   : null;
 import { buildNativeSetupInstruction } from './native/assets.mjs';
 import { changeRoom, protectAdoption, roomsForOwner } from './collaboration.mjs';
-import { OwnerLibrary, requireVersion } from './library.mjs';
+import { OwnerLibrary, requireVersion, versionOf } from './library.mjs';
 import { RoutineStore, nextSlot } from './routines.mjs';
 import { MemberStore } from './members.mjs';
 import { createMemberHandler } from './member-http.mjs';
@@ -97,9 +97,14 @@ export function createOrchestratorHandler({
   sourceReaders = {},
   enableDefaultSourceReaders = false,
   omnikeepDbPath = null,
+  originalOptions = {
+    directory:process.env.OMNIMUSE_ORIGINALS_DIR,
+    limitBytes:Number(process.env.OMNIMUSE_ORIGINALS_BYTES||134217728),
+    reviewDays:Number(process.env.OMNIMUSE_ORIGINALS_REVIEW_DAYS||90),
+  },
   gadgetSyncOptions = null,
 } = {}) {
-  const ledger = new OrchestratorLedger(dataDir);
+  const ledger = new OrchestratorLedger(dataDir,originalOptions);
   const nativeStore = new NativeProtocolStore(dataDir);
   const gadgetIdentity = gadgetIdentityMod
     ? gadgetIdentityMod.createGadgetIdentitySync({ dataDir, nativeStore, ...(gadgetSyncOptions || {}) })
@@ -161,7 +166,7 @@ export function createOrchestratorHandler({
   };
 
   // Query projections only. Neither source text nor item names enter the task ledger.
-  async function sourceView(body, dispatch=false) {
+  async function sourceView(body, dispatch=false, needAssistant=false) {
     const {workerId,bindingId,source,kind,days,action,id,version}=body;
     const reader=readerFor(source);
     const reject=()=>{throw new PolicyError('revision-refused','來源、版本或授權已變更，請重新核對。');};
@@ -205,6 +210,7 @@ export function createOrchestratorHandler({
         if (!valid(item) || item.id!==id || item.version!==version || item.readable!==true || typeof item.text!=='string' ||
             !item.text.trim() || item.text.length>80000) reject();
         // Only a provider with explicit dispatch support may authorize a reference.
+        if (needAssistant && (item.role!=='assistant' || item.complete!==true)) reject();
         const result={text:item.text};
         if (item.dispatchable===true && item.text.length<=8000) {
           result.fingerprint=createHash('sha256').update(JSON.stringify([identityKey,bindingId,
@@ -391,6 +397,8 @@ export function createOrchestratorHandler({
         const state = ledger.load();
         summary.primaryWorkerId = state.primaryWorkerId;
         summary.desk = deskView(context(state,nowMs));
+        summary.desk.archive=summary.desk.archive.map(item=>({...item,
+          attachments:(item.attachments||[]).map(({contentBase64,...file})=>file)}));
         summary.rooms = roomsForOwner(state,nativeStore);
         summary.ownerProfiles = nativeStore.ownerProfiles();
         summary.gadgetIdentity = gadgetIdentity.summary();
@@ -402,6 +410,11 @@ export function createOrchestratorHandler({
           if (src === 'omnikeep' && managedOmniKeepReader) return omnikeepEnabled;
           return true;
         });
+        summary.workerUsage=Object.fromEntries(Object.values(state.workers).filter(w=>
+          w.ownerMemberId===OWNER_MEMBER_ID && w.channel!=='t3').map(w=>[w.id,{
+            used:countWorkerTasksToday(state.tasks,w.id,nowMs),cap:w.selfBudget.dailyTaskCap,
+            provider:w.providerQuota?.status||'unknown',updatedAt:w.providerQuota?.updatedAt
+          }]));
         summary.assignmentSkills=assignmentSkills;
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
@@ -749,6 +762,86 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method==='POST' && sub==='/originals') {
+        const body=await readJsonBody(req);
+        if (body.action==='restored') {
+          const desk=ledger.load().desk;
+          const saved=desk.archive[body.archive]?.attachments?.[body.index];
+          if (!Number.isSafeInteger(body.archive) || !Number.isSafeInteger(body.index) ||
+              !saved?.original || saved.sha256!==body.sha256 || !saved.contentBase64)
+            throw new PolicyError('revision-refused','找不到已還原的原件。');
+          sendJson(res,200,{content:saved.contentBase64,ext:saved.original});
+          return true;
+        }
+        if (body.action==='usage') {
+          const files=[];
+          const state=ledger.load();
+          const refs=new Map();
+          for (const task of state.tasks) for (const a of task.attempts) {
+            for (const f of a.attachments||[]) {
+              if (!f.original) continue;
+              refs.set(f.sha256,(refs.get(f.sha256)||0)+1);
+              if (task.ownerMemberId!==OWNER_MEMBER_ID || task.executorMemberId!==OWNER_MEMBER_ID ||
+                  task.grantId || task.roomId || task.teamRoot || task.roomReview || task.redacted || a.status!=='done' ||
+                  a.grantId || a.uncertainExternalAction || a.progressShareable===false) continue;
+              files.push({version:versionOf(a),id:f.id,name:f.name,title:task.title,key:f.sha256,
+                ...ledger.originals.inventory(f.sha256)});
+            }
+          }
+          const unique=new Map(files.map(f=>[f.key,f]));
+          const archivedBytes=[...unique.values()].reduce((sum,f)=>sum+(f.archived?f.bytes:0),0);
+          sendJson(res,200,{...ledger.originals.usage(),archivedBytes,
+            files:files.map(({key,...item})=>({...item,shared:refs.get(key)>1}))});
+          return true;
+        }
+        const tasks=ledger.load().tasks;
+        const {task,a}=requireVersion(tasks,body.version);
+        const file=a.attachments?.find(f=>f.id===body.id && f.original);
+        if (!['read','archive','restore'].includes(body.action) || !file || task.executorMemberId!==OWNER_MEMBER_ID ||
+            task.grantId || task.roomId || a.grantId || a.progressShareable===false || a.uncertainExternalAction)
+          throw new PolicyError('revision-refused','找不到可讀取的私人原件。');
+        if (body.action!=='read') {
+          const references=tasks.flatMap(t=>t.attempts).flatMap(at=>at.attachments||[])
+            .filter(f=>f.original && f.sha256===file.sha256);
+          if (body.confirm!==true || references.length!==1)
+            throw new PolicyError('revision-refused','需要本人確認，且不能影響其他版本共用的原件。');
+          ledger.originals.relocate(file.sha256,body.action==='archive');
+          ledger.appendEvent('original-'+body.action,{taskId:task.taskId,attemptId:a.attemptId,id:file.id});
+          sendJson(res,200,{ok:true});
+          return true;
+        }
+        sendJson(res,200,{content:ledger.originals.read(file.sha256).toString('base64'),ext:file.original});
+        return true;
+      }
+
+      // A worker-supplied message id is only a hint. Verify with the authenticated
+      // history provider on every open. Never persist the returned conversation.
+      if (req.method==='POST' && sub==='/native/conversation') {
+        const {taskId,attemptId,mode}=await readJsonBody(req);
+        const reject=()=>{throw new PolicyError('revision-refused','無法核對原訊息，請使用任務討論或重新選取原對話。');};
+        function lookup() {
+          const task=ledger.load().tasks.find(t=>t.taskId===taskId);
+          const a=task?.attempts.find(x=>x.attemptId===attemptId);
+          if (!a || task.ownerMemberId!==OWNER_MEMBER_ID || task.executorMemberId!==OWNER_MEMBER_ID ||
+              task.team || task.teamRoot || task.roomId || task.grantId || a.grantId || task.redacted ||
+              a.progressShareable===false || a.uncertainExternalAction) reject();
+          const pin=task.sourcePin;
+          if (mode==='origin' && pin?.source==='muse' && pin.kind==='history' &&
+              a.bindingId===pin.bindingId && a.worker===pin.workerId) return {pin};
+          if (mode==='receipt' && !task.project && a.status==='done' && a.nativeMessage && a.summary)
+            return {pin:{...a.nativeMessage,source:'muse',kind:'history',days:null,project:'',
+              bindingId:a.bindingId,workerId:a.worker},summary:a.summary};
+          reject();
+        }
+        const seed=lookup();
+        const item=await sourceView({...seed.pin,action:'read'},false,mode==='receipt');
+        if (JSON.stringify(lookup())!==JSON.stringify(seed) ||
+            (mode==='origin' ? !item.fingerprint || item.fingerprint!==seed.pin.fingerprint :
+              item.text.trim()!==seed.summary.trim())) reject();
+        sendJson(res,200,{text:item.text,version:seed.pin.version,mode});
+        return true;
+      }
+
       if (req.method==='POST' && sub==='/sources') {
         sendJson(res,200,await sourceView(await readJsonBody(req)));
         return true;
@@ -765,6 +858,18 @@ export function createOrchestratorHandler({
         const access = library.setSourceAccess('omnikeep', body.enabled);
         ledger.appendEvent('source-access-updated', { source: 'omnikeep', enabled: access.omnikeep });
         sendJson(res, 200, { ok: true, sourceAccess: { omnikeepAvailable: Boolean(managedOmniKeepReader && resolvedOmniKeepDb && existsSync(resolvedOmniKeepDb)), omnikeepEnabled: access.omnikeep } });
+        return true;
+      }
+
+      if (req.method==='POST' && sub==='/native/limit') {
+        const {workerId,bindingId,cap,previous}=await readJsonBody(req);
+        const b=nativeStore.getActiveBindingForWorker(workerId);
+        const worker=ledger.load().workers[workerId];
+        if (!isReady(b,OWNER_MEMBER_ID) || bindingId!==b.bindingId || worker?.ownerMemberId!==OWNER_MEMBER_ID ||
+            worker.selfBudget.dailyTaskCap!==previous || !Number.isInteger(cap) || cap<0 || cap>10000)
+          throw new PolicyError('revision-refused','額度或連線已變更，請核對每日上限。');
+        ledger.setWorkerQuota(workerId,undefined,{dailyTaskCap:cap});
+        sendJson(res,200,{ok:true});
         return true;
       }
 
@@ -850,7 +955,6 @@ export function createOrchestratorHandler({
         const result = await gadgetIdentity.syncWorker(b.workerId, b.bindingId, { preferLight: body.preferLight === true });
         if (!result.ok) {
           const messages = {
-            'brain-empty':'未讀到任何大腦檔案，已保留前次同步。',
             'profile-sync-disabled': '此連線已停用原生資料同步，請先允許同步再重試',
             'gadget-credentials-missing': '尚未設定官方 Muse Gadget 配對憑證，請先匯入官方配對檔',
             'gadget-auth-rejected': '官方 Muse Gadget 憑證已遭拒或過期，請重新配對',
@@ -858,7 +962,9 @@ export function createOrchestratorHandler({
             'gadget-noise-failed': '無法建立官方 Muse Gadget 加密連線',
             'identity-changed': '偵測到來源 VM 身分與原連線不同，已拒絕覆寫以保護原身分與頭像',
           };
-          throw new PolicyError(result.code || 'sync-failed', messages[result.code] || '原生身分同步失敗', {
+          throw new PolicyError(result.code || 'sync-failed', result.httpStatus===502
+            ? '已取得裝置清單，但連線閘道未能連上 Muse（502）。請確認原生 App 在線後重試。'
+            : messages[result.code] || '原生身分同步失敗', {
             code: result.code,
             httpStatus: result.httpStatus ?? null,
           });
@@ -923,6 +1029,8 @@ export function createOrchestratorHandler({
             ['fresh','project'].includes(ledger.load().desk.mode)) throw new PolicyError('revision-refused','連線或記憶模式已變更。');
         if (!result.ok) {
           const messages = {
+            'identity-changed':'請先同步名稱與頭像，確認是原本的助理再讀取大腦。',
+            'brain-incomplete':'部分已同步的檔案缺失或讀取不完整，已保留上次版本。',
             'brain-empty':'未讀到任何大腦檔案，已保留前次同步。',
             'profile-sync-disabled': '此連線已停用原生資料同步，請先允許同步再重試',
             'gadget-credentials-missing': '請先在助理與連線匯入官方配對檔',
@@ -931,7 +1039,9 @@ export function createOrchestratorHandler({
             'gadget-noise-failed': '無法建立官方 Muse 加密連線',
             'brain-scope-missing': '目前配對憑證權限不足，無法讀取大腦設定檔',
           };
-          throw new PolicyError(result.code || 'sync-failed', messages[result.code] || '大腦同步失敗', {
+          throw new PolicyError(result.code || 'sync-failed', result.httpStatus===502
+            ? '已取得裝置清單，但連線閘道未能連上 Muse（502）。請確認原生 App 在線後重試。'
+            : messages[result.code] || '大腦同步失敗', {
             code: result.code,
             httpStatus: result.httpStatus ?? null,
           });
@@ -954,7 +1064,7 @@ export function createOrchestratorHandler({
         if (!b || b.ownerMemberId !== OWNER_MEMBER_ID || (body.bindingId && b.bindingId !== body.bindingId)) {
           throw new PolicyError('revision-refused', '連線狀態已變更，請重新核對');
         }
-        if (b.profileDisabled || ['fresh','project'].includes(state.desk.mode) || body.bindingId!==b.bindingId)
+        if (!isReady(b,OWNER_MEMBER_ID) || b.profileDisabled || ['fresh','project'].includes(state.desk.mode) || body.bindingId!==b.bindingId)
           throw new PolicyError('revision-refused','請核對同步設定與記憶模式。');
         const created = gadgetBrain.createBackup(b.bindingId, typeof body.reason === 'string' ? body.reason.slice(0, 60) : 'manual-snapshot');
         if (!created) throw new PolicyError('revision-refused', '尚未同步過大腦設定檔，請先點「同步大腦」');
@@ -998,7 +1108,7 @@ export function createOrchestratorHandler({
           let prepared;
           try {
             prepared = gadgetBrain.prepareUpdate(b.bindingId, {
-              kind: body.kind,
+              kind: body.kind, line:body.line, expectedHash:body.expectedHash, value:body.value,
               packId: body.packId || null,
               practiceId: body.practiceId || null,
             });
@@ -1308,6 +1418,19 @@ export function createOrchestratorHandler({
       if (req.method === 'POST' && sub === '/tasks') {
         const body = await readJsonBody(req);
         let sourcePin=null;
+        if (body.brainChange) {
+          const {path,backupId,expectedHash}=body.brainChange;
+          const state=ledger.load();
+          const b=nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
+          if (!isReady(b,OWNER_MEMBER_ID) || b.profileDisabled || state.desk.mode!=='normal' ||
+              body.requestedTarget!==b.workerId || body.expectedBindingId!==b.bindingId ||
+              body.allowSharing!==false || body.includeMemory!==false || body.workspace || body.teamMode ||
+              body.sourcePin || body.sourceVersion || body.requireContact!==true || !backupId || !expectedHash ||
+              !['IDENTITY.md','MEMORY.md'].includes(path) ||
+              gadgetBrain.readFile(b.bindingId,path,backupId)?.sha256!==expectedHash ||
+              gadgetBrain.readFile(b.bindingId,path)?.sha256!==expectedHash)
+            throw new PolicyError('revision-refused','原版、備份或連線已變更。請重新同步並核對。');
+        }
         if (body.sourcePin) {
           if (body.allowSharing!==false || body.includeMemory!==false || body.kind!=='background' ||
               body.teamMode || body.workspace || body.sourceVersion || body.requiresPersonalContext ||

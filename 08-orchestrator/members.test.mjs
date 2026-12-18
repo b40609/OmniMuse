@@ -2029,3 +2029,77 @@ test('D10.09 D14 paused intake fences claims, long native delivery keeps attachm
   assert.equal((await owner('status')).status,200);
   assert.equal(srv.handler.ledger.getTask(task.taskId).attempts[0].summary,summary);
 });
+
+test('D03.01 D04.01 D10.06 history anchor and delivery require live permission, exact content, author and original binding',async t=>{
+  let allowed=true, role='assistant', original='交辦來源', answer='核對結果';
+  const reader={list:()=>({}),authorized:()=>allowed,read:scope=>({...scope,item:{...scope,createdAt:1,readable:true,
+    complete:true,dispatchable:true,title:'來源',role,text:scope.id==='initial'?original:answer}})};
+  const {owner,pair,srv}=await teamFixture(t,{muse:reader});
+  const w=await pair({workerId:'omi'});
+  srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  const ref={source:'muse',kind:'history',days:null,id:'initial',version:'v1'};
+  const pin=await owner('sources',{action:'read',workerId:'omi',bindingId:w.bindingId,...ref});
+  const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
+    includeMemory:false,allowSharing:false,title:'工作',prompt:'核對',kind:'background',requireContact:true,requireReady:true,
+    sourcePin:{...ref,fingerprint:pin.json.fingerprint}});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const check=mode=>owner('native/conversation',{...ids,mode});
+  assert.equal((await check('origin')).json.text,original);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:answer,nativeMessage:{id:'sent',version:'v2'}})).status,200);
+  assert.equal((await check('receipt')).json.text,answer);
+  role='user';
+  assert.equal((await check('receipt')).status,409);
+  role='assistant';answer='被改過';original='變更來源';
+  assert.equal((await check('receipt')).status,409);
+  assert.equal((await check('origin')).status,409);
+  answer='核對結果';allowed=false;
+  assert.equal((await check('receipt')).status,409);
+  allowed=true;
+  await pair({workerId:'omi'});
+  assert.equal((await check('receipt')).status,409);
+});
+
+test('D05.04 D07.01 D14.12 quota fencing, original bytes, version isolation, usage, backup and restore',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const w=await pair({workerId:'omi'});
+  const who={workerId:w.workerId,bindingId:w.bindingId};
+  srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','stable');
+  const usage=(await owner('status')).json.workerUsage.omi;
+  const update={...who,previous:usage.cap,cap:5};
+  assert.equal((await owner('native/limit',update)).status,200);
+  assert.equal((await owner('native/limit',update)).status,409);
+  const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',title:'附件',prompt:'整理'});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  await w.cmd('task.claim',ids);
+  const contentBase64=Buffer.from('品名,數量\n香蕉,10').toString('base64');
+  const file={id:'csv',name:'明細.csv',mime:'text/csv',contentBase64};
+  const done=await w.cmd('task.complete',{...ids,summary:'已核對',attachments:[file,{...file,id:'dup'}]});
+  assert.equal(done.status,200);
+  const saved=srv.handler.ledger.getTask(task.taskId).attempts[0];
+  assert.equal(saved.attachments.length,1);
+  assert.ok(!JSON.stringify(saved).includes(contentBase64));
+  const query={action:'read',version:versionOf(saved),id:'csv'};
+  assert.equal((await owner('originals',query)).json.content,contentBase64);
+  assert.equal((await owner('originals',{...query,version:'wrong'})).status,409);
+  assert.equal((await owner('originals',{action:'usage'})).json.count,1);
+  assert.equal((await owner('originals',{...query,action:'archive'})).status,409);
+  assert.equal((await owner('originals',{...query,action:'archive',confirm:true})).status,200);
+  assert.equal((await owner('originals',query)).status,409);
+  assert.equal((await owner('originals',{action:'usage'})).json.files[0].archived,true);
+  const payload={action:'export',revision:0};
+  assert.ok(!JSON.stringify((await owner('transfer',payload)).json).includes(contentBase64));
+  const data=(await owner('transfer',{...payload,includeAttachments:true})).json;
+  assert.equal((await owner('originals',{...query,action:'restore',confirm:true})).status,200);
+  assert.equal((await owner('originals',query)).json.content,contentBase64);
+  assert.equal(data.archive[0].attachments[0].contentBase64,contentBase64);
+  const next=await teamFixture(t);
+  assert.equal((await next.owner('transfer',{action:'restore',confirm:true,revision:0,data})).status,200);
+  const desk=(await next.owner('status')).json.desk;
+  assert.equal(desk.archive[0].attachments[0].contentBase64,undefined);
+  const restored={action:'restored',archive:0,index:0,sha256:desk.archive[0].attachments[0].sha256};
+  assert.equal((await next.owner('originals',restored)).json.content,contentBase64);
+  assert.equal((await next.owner('originals',{...restored,sha256:'changed'})).status,409);
+  assert.equal(desk.recognized[0].key,srv.handler.nativeStore.getBinding(w.bindingId).identityKey);
+  assert.equal(next.srv.handler.nativeStore.listBindings().length,0);
+});

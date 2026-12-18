@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  DEFAULT_MUSE_API_BASE,
+  DEFAULT_MUSE_API_BASE, ownerVmMatches,
   buildNoiseUrl,
   fetchMuseVms,
   refreshMuseDeviceToken,
@@ -143,7 +143,8 @@ export function projectMuseHistoryEvents(events, { kind, project = '', since = n
     const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
     const baseText = extractPresentationText(ev);
     const resourcesText = formatResourcesText(ev.resources);
-    const fullText = (baseText + resourcesText).trim().slice(0, 7900);
+    const original=(baseText + resourcesText).trim();
+    const fullText=original.slice(0,7900);
     const presKind = typeof p.kind === 'string' ? p.kind.trim() : '';
     const isBinaryOnly = kind === 'artifact' && !fullText && (presKind === 'file' || presKind === 'image' || Boolean(p.image_path));
     const readable = !isBinaryOnly && fullText.length > 0;
@@ -161,9 +162,11 @@ export function projectMuseHistoryEvents(events, { kind, project = '', since = n
       title,
       createdAt,
       creator,
+      ...(isMessage ? {role:eventName==='message.assistant'?'assistant':'user',
+        complete:original.length<=7900} : {}),
       editable: false,
       readable,
-      dispatchable: readable,
+      dispatchable: readable && original.length<=7900,
       text: readable ? fullText : '',
     });
   }
@@ -193,7 +196,7 @@ export function createMuseGadgetSourceReader({
     return { binding, cred };
   }
 
-  async function fetchHistory(workerId, cred, signal) {
+  async function fetchHistory(workerId, cred, signal, scope) {
     if (signal?.aborted) throw new Error('aborted');
     const apiBase = cred.api_url_v2 || DEFAULT_MUSE_API_BASE;
     let vmRes = await fetchMuseVms({
@@ -232,6 +235,7 @@ export function createMuseGadgetSourceReader({
     if (!vmRes.ok) throw new Error('muse-vm-unavailable');
     if (signal?.aborted) throw new Error('aborted');
 
+    if (!ownerVmMatches(scope,vmRes.vm.vmId)) throw new Error('identity-changed');
     const noiseUrl = buildNoiseUrl(vmRes.vm, cred.noise_host, allowLoopback);
     const ws = await openWs(noiseUrl, { Authorization: `Bearer ${vmRes.vm.vmAuthToken}` }, { timeoutMs });
     const onAbort = () => { try { ws.close(); } catch {} };
@@ -267,7 +271,7 @@ export function createMuseGadgetSourceReader({
       if (!verified) throw new Error('unauthorized');
       const profile = nativeStore?.ownerProfiles?.()?.[scope.bindingId];
       const museName = profile?.alias || profile?.name || 'Muse';
-      const { events, hasMore } = await fetchHistory(scope.workerId, verified.cred, signal);
+      const { events, hasMore } = await fetchHistory(scope.workerId, verified.cred, signal, scope);
       const projected = projectMuseHistoryEvents(events, {
         kind: scope.kind,
         project: scope.project || '',
@@ -288,7 +292,7 @@ export function createMuseGadgetSourceReader({
       if (!verified) throw new Error('unauthorized');
       const profile = nativeStore?.ownerProfiles?.()?.[scope.bindingId];
       const museName = profile?.alias || profile?.name || 'Muse';
-      const { events } = await fetchHistory(scope.workerId, verified.cred, signal);
+      const { events } = await fetchHistory(scope.workerId, verified.cred, signal, scope);
       const projected = projectMuseHistoryEvents(events, {
         kind: scope.kind,
         project: scope.project || '',

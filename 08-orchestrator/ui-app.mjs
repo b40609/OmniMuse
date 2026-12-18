@@ -308,10 +308,19 @@ export function buildUiClientScript(labelsJson) {
     const attempts = b ? ownRootTasks().flatMap(t => t.attempts).filter(a => a.bindingId === b.bindingId) : [];
     const checks = [['身分驗證', !!b?.identityKey],['背景回應', !!b?.backgroundReplyVerified],
       ['實際接單',attempts.some(a => a.externalRef?.claimedAt)],['原生名稱與頭像',false],
-      ['原對話接續',false],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
+      ['原對話接續',!b?.profileDisabled && !!state.verifiedMessages?.has(b?.bindingId)],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
     const profileState = b?.profileDisabled ? '已停止同步' : !b?.identityKey ? '尚未驗證原生身分'
       : !p?.syncedAt ? '尚未同步' : !p.name ? '未取得原生名稱' : !p.avatar ? '未取得原生頭像' : '';
-    const status = sourcePanel(id) + '<details class="inline-details profile-check"><summary>接入驗收 · <span>' +
+    const restored=b?.identityKey && !b.profileDisabled && state.summary.desk.mode!=='fresh' &&
+      state.summary.desk.recognized?.find(h=>h.key===b.identityKey);
+    const usage=state.summary.workerUsage?.[id];
+    const status = (restored?'<p>與加密備份中的「'+esc(restored.label)+'」身分相符。未自動授權或啟用排程。</p>':'')+
+      (usage && isReadyBinding(b)?'<details class="inline-details"><summary>本日用量 · '+usage.used+' / '+usage.cap+' 件</summary>'+
+      '<p>本機依工作件數計算。供應商額度 · '+({unknown:'未提供',available:'可用',exhausted:'已用盡'}[usage.provider]||'未提供')+
+      (usage.updatedAt?' · '+fmtTime(usage.updatedAt):'')+'。不代表實際帳單。</p>'+
+      '<label>每日上限<input type="number" class="text-input" min="0" max="10000" value="'+usage.cap+'"></label>'+
+      '<button class="btn-secondary" data-act="save-limit" data-worker="'+esc(id)+'" data-binding="'+esc(b.bindingId)+'" data-cap="'+usage.cap+'">儲存每日上限</button></details>':'')+
+      sourcePanel(id) + '<details class="inline-details profile-check"><summary>接入驗收 · <span>' +
       checks.filter(c=>c[1]).length + '</span> / 6</summary>' +
       checks.map(([label,ok],i)=>'<p>' + label + '　' + (i===3 ? '<span class="profile-state"' +
         (profileState ? '' : ' data-decode') + '>' + (profileState || '正在檢查頭像') +
@@ -1524,6 +1533,18 @@ export function buildUiClientScript(labelsJson) {
     }));
   }
 
+  function conversationPanel(task,attempt) {
+    const pin=task.sourcePin;
+    const origin=pin?.source==='muse' && pin.kind==='history' && pin.bindingId===attempt?.bindingId;
+    const receipt=attempt?.nativeMessage;
+    if (!origin && !receipt) return '<p class="muted">任務討論 · 原對話未連接，可複製全文回原對話。</p>';
+    const button=(mode,label)=>'<button class="btn-ghost" data-act="check-message" data-task="'+esc(task.taskId)+
+      '" data-attempt="'+esc(attempt.attemptId)+'" data-mode="'+mode+'">'+label+'</button>';
+    return '<div class="decision-facts conversation-check"><p>按需核對原生訊息，不會自動發送。</p>'+
+      (origin?button('origin','重讀交辦來源'):'')+(receipt?button('receipt','核對原對話交件'):'')+
+      '<div role="status" class="reading"></div></div>';
+  }
+
   function renderSourceLinks(task) {
     const links=state.library?.links;
     const node=links?.[task.taskId];
@@ -1790,7 +1811,8 @@ export function buildUiClientScript(labelsJson) {
           ('<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回任務清單') + '</button>') +
           '<h2 class="mt-sm">' + esc(task.title) + '</h2>' +
           '<div class="decision-head"><span class="status-tag">'+esc(taskStatusLabel(task))+'</span>'+
-            '<span class="muted">任務討論 · 原對話未連接</span></div>' +
+            '<span class="muted">任務討論</span></div>' +
+          conversationPanel(task,cur) +
           '<p class="task-summary">'+esc(workerLabel(cur?.worker))+' · '+fmtTime(task.updatedAt)+'</p>'+
           (activeDecisions().some(q=>q.taskId===task.taskId) && task.pendingQuestion ? '<div class="decision-facts"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
             '</p><button class="btn-primary" data-act="focus-question" data-task="'+esc(task.taskId)+'">前往回答</button></div>':'')+
@@ -1922,6 +1944,8 @@ export function buildUiClientScript(labelsJson) {
                       (area && loc.file===att.id?'x="'+area[0]+'" y="'+area[1]+'" width="'+area[2]+'" height="'+area[3]+'"':'width="0" height="0"')+'/></svg>':'')+
                     '</div>'+(sel.isCurrent?'<p>在圖上拖曳指定修訂區域，或在下方填入百分比。</p>':'')+'</div>' : '') +
                   (att.previewText ? '<div class="reading">' + esc(att.previewText) + '</div>' : '') +
+                  (att.original?'<button class="btn-secondary" data-act="download-original" data-version="'+esc(sel.meta?.id)+
+                    '" data-id="'+esc(att.id)+'">下載原始檔 · '+esc(att.original)+'</button>':'')+
                   ((att.previewText || att.dataUrl)
                     ? '<div class="action-cluster mt-sm"><button type="button" class="btn-ghost" data-act="download-attachment" data-attempt="' + esc(sel.attempt.attemptId) + '" data-att="' + esc(att.id) + '">下載'+(att.dataUrl?'附圖':'文字預覽')+'</button></div>'
                     : '<p class="muted">僅提供安全索引，無可下載預覽內容。</p>') +
@@ -2026,7 +2050,7 @@ export function buildUiClientScript(labelsJson) {
         '</div>' +
         '<h2 class="mt-sm">' + esc(sel.task.title) + '</h2>' +
         renderSourceLinks(sel.task) +
-        '<p class="muted">任務討論 · 原對話未連接，可複製全文回原對話。</p>' +
+        conversationPanel(sel.task,sel.attempt) +
         '<details class="inline-details"><summary>交件與驗收紀錄 · ' + (sel.meta?.adopted ?
           (sel.meta.adopted.length===lines.length?'整份已定案':'部分採用') : '待驗收') + '</summary>' +
         '<p>執行助理 · ' + esc(workerLabel(sel.attempt.worker)) + '　版本 v' + sel.versionNum + '</p>' +
@@ -2101,6 +2125,7 @@ export function buildUiClientScript(labelsJson) {
       (pReady && gadgetCfg?.configured && !pBind?.profileDisabled
         ? '<button type="button" class="btn-secondary" data-act="brain-sync"' + (state.brainSyncing ? ' disabled' : '') + '>' + (state.brainSyncing ? '同步中…' : '同步大腦') + '</button>'
         : '') +
+      (analysis?.fileSummaries.some(f=>f.path==='IDENTITY.md' && f.exists) ? '<button class="btn-secondary" data-act="open-brain-drawer" data-kind="identity">原生身分檔改名</button>':'')+
       (analysis ? '<button type="button" class="btn-secondary" data-act="brain-backup">立即備份</button>' : '') +
       '<button type="button" class="btn-ghost" data-act="open-brain-drawer" data-kind="backups">備份紀錄（' + backups.length + ' / 30）</button>' +
     '</div></div>' +
@@ -2197,7 +2222,7 @@ export function buildUiClientScript(labelsJson) {
         '<div class="cap-cell"><small class="muted">配對與背景回應</small><div><strong>' + (pReady ? '已驗證可用' : '待配對') + '</strong></div></div>' +
         '<div class="cap-cell"><small class="muted">原對話自動送達</small><div><strong class="txt-amber">待驗證</strong>（預設用任務討論）</div></div>' +
         '<div class="cap-cell"><small class="muted">自動分工' + esc(LABELS.roster) + '</small><div><strong>' + helpers.length + ' 位可自動分派</strong></div></div>' +
-        '<div class="cap-cell"><small class="muted">原生額度與記憶回寫</small><div><strong>可讀取 10 檔大腦</strong>（寫入由 Muse 本人確認）</div></div>' +
+        '<div class="cap-cell"><small class="muted">大腦同步與更新</small><div><strong>'+ (analysis?'已讀取 '+analysis.fileSummaries.filter(f=>f.exists).length+' 檔':'尚未取得大腦檔案')+'</strong>（寫入由 Muse 本人確認）</div></div>' +
       '</div></details>' +
     '</div>' +
     '<h2>其他自有與借用助手</h2>' +
@@ -2575,7 +2600,7 @@ export function buildUiClientScript(labelsJson) {
         '</div>' +
 
         (desk.archive || []).map((a,index) => '<details><summary>還原的成果 · ' + esc(a.title) + '</summary><p class="reading">' + esc(a.value) + '</p>'+
-          (a.attachments||[]).map((att,i)=>att.dataUrl||att.previewText?'<button class="btn-ghost" data-act="download-attachment" data-archive="'+index+'" data-index="'+i+'">下載'+(att.dataUrl?'附圖':'文字預覽')+' · '+esc(att.name)+'</button>':'<p>僅索引 · '+esc(att.name)+'</p>').join('')+'</details>').join('') +
+          (a.attachments||[]).map((att,i)=>att.original?'<button class="btn-ghost" data-act="download-original" data-archive="'+index+'" data-index="'+i+'">下載原始檔 · '+esc(att.name)+'</button>':att.dataUrl||att.previewText?'<button class="btn-ghost" data-act="download-attachment" data-archive="'+index+'" data-index="'+i+'">下載'+(att.dataUrl?'附圖':'文字預覽')+' · '+esc(att.name)+'</button>':'<p>僅索引 · '+esc(att.name)+'</p>').join('')+'</details>').join('') +
         (desk.pending || []).map(p => '<div class="decision-facts"><strong>' + esc(p.name || p.title || p.field) +
           ' · 待授權</strong><p class="reading">' + esc(p.prompt || p.value) + '</p><small>' + esc(p.project || '個人') + ' · ' +
           (p.schedule ? esc((p.schedule.type==='interval'?'每 '+p.schedule.intervalMinutes+' 分鐘':
@@ -2588,9 +2613,11 @@ export function buildUiClientScript(labelsJson) {
           (p.kind === 'routine' && !p.stopped ? '<p>舊端未鎖定，禁止啟用。</p>' : readyOwn.map(w =>
             '<button class="btn-secondary" data-act="desk-accept" data-id="' + esc(p.id) + '" data-sole="' + (p.kind === 'routine'?'1':'0') +
             '" data-worker="' + esc(w.id) + '" data-binding="' + esc(activeBinding(w.id)?.bindingId) + '">交由 ' + esc(workerLabel(w.id)) + ' 接手</button>').join('')) + '</div>').join('') +
+        '<details class="inline-details"><summary>原件儲存與保留檢查</summary>'+
+        '<button class="btn-secondary" data-act="original-usage">核對原件用量</button><p role="status"></p></details>'+
         '<h3>5. 瀏覽器端加密備份與換機還原（PBKDF2 + AES-GCM）</h3>' +
         '<div class="decision-facts">' +
-          '<label><input type="checkbox" id="backup-attachments">包含私人交件附圖與文字預覽（備份上限 7 MiB）</label>'+
+          '<label><input type="checkbox" id="backup-attachments">包含私人交件原始檔、附圖與文字預覽（備份上限 7 MiB）</label>'+
           '<p class="muted">密語至少 12 字且不送往主機；匯出排除授權憑證與待執行佇列。匯入僅限空白工作區，預設只讀、計畫休眠。</p>' +
           '<details><summary>移機前管理執行端</summary><button class="btn-secondary" data-act="desk-freeze">停用並鎖定原機排程</button>' +
           '<button class="btn-ghost" data-act="desk-cancel-freeze">取消移機，維持暫停</button></details>' +
@@ -2628,8 +2655,8 @@ export function buildUiClientScript(labelsJson) {
       sub = up.backupId ? '已備份原版 · 更新後請同步確認' : '尚無備份，請先同步大腦再更新';
       const ready = up.backupId && !up.verified && isLiveBinding(activeBinding(primaryId())) && !up.sent && !up.sending;
       body = '<div class="diff-card">' +
-        '<div class="diff-keep"><strong>原本保留：</strong><br>' + esc(up.keepPreview) + '</div>' +
-        '<div class="diff-add-box"><strong>＋ 這次新增（' + esc(up.targetPath) + '）：</strong><br>' + esc(up.addPreview) + '</div>' +
+        '<div class="diff-keep"><strong>變更前</strong><br>' + esc(up.keepPreview) + '</div>' +
+        '<div class="diff-add-box"><strong>這次變更（' + esc(up.targetPath) + '）：</strong><br>' + esc(up.addPreview) + '</div>' +
       '</div>' +
       (up.memoryComparison ? '<details open class="inline-details"><summary>整理前後對照</summary>' +
         '<h3>備份原文</h3><pre class="reading">' + esc(up.memoryComparison.before) + '</pre>' +
@@ -2642,6 +2669,14 @@ export function buildUiClientScript(labelsJson) {
         '<button type="button" class="btn-ghost" data-act="copy-text" data-val="' + esc(up.instruction) + '">複製給 Muse 的指令</button>' +
         '<button type="button" class="btn-secondary" data-act="brain-sync">我已請 Muse 更新，同步確認</button>' +
       '</div>';
+    } else if (bd.kind==='identity') {
+      title='原生身分檔改名';
+      sub='只更新身分檔。帳號名稱與工作區暱稱各自保留。';
+      const rows=bd.fileContent?.split(/\\r?\\n/).map((value,i)=>({value,i}))
+        .filter(r=>/^\\s*(?:[-*]\\s*)?(?:\\*\\*)?(?:name|名稱|名字|姓名|暱稱)(?:\\*\\*)?\\s*[:：]/iu.test(r.value))||[];
+      body=bd.fileHash && rows.length ? '<label>新名稱<input class="text-input" maxlength="48" id="identity-name"></label>'+
+        rows.map(r=>'<p>'+esc(r.value)+'</p><button class="btn-secondary" data-act="brain-prepare-update" data-kind="identity-name" data-line="'+(r.i+1)+'">核對第 '+(r.i+1)+' 行變更</button>').join(''):
+        '<p>尚未讀到可辨識的名稱欄位。請同步完整身分檔，或使用工作區暱稱。</p>';
     } else if (bd.kind === 'soul') {
       title = '說話個性（SOUL.md）';
       sub = '選擇強化項目 · 保留原本個性不覆寫';
@@ -2656,7 +2691,7 @@ export function buildUiClientScript(labelsJson) {
         '</div>';
     } else if (bd.kind === 'memory') {
       title = '長期記憶整理（MEMORY.md）';
-      sub = '空間 ' + mem.pct + '% · 只做合併精簡，絕不刪除任何一條記憶';
+      sub = '空間 ' + mem.pct + '% · 合併與指定忘記分開處理';
       body = '<div class="diff-card">' +
         '<div class="diff-keep"><strong>目前狀態：</strong>已記住 ' + mem.entryCount + ' 條偏好（偵測到 ' + mem.duplicateCount + ' 條相似重複）</div>' +
         (mem.duplicateSamples?.length
@@ -2664,6 +2699,9 @@ export function buildUiClientScript(labelsJson) {
           : '<div class="diff-add-box">維持定期合併可避免常駐記憶膨脹。</div>') +
       '</div>' +
       (bd.fileContent ? '<details class="inline-details"><summary>查看目前 MEMORY.md 原文</summary><div class="diff-card"><pre class="reading">' + esc(bd.fileContent) + '</pre></div></details>' : '') +
+      (bd.fileHash && bd.fileContent?'<details class="inline-details"><summary>忘記指定的一行原生記憶</summary><p>先備份再確認。其他檔案、本機備份和歷史對話仍保留。</p>'+
+        bd.fileContent.split(/\\r?\\n/).map((line,i)=>!line.trim() || /^\\s*#/.test(line)?'':
+          '<div class="decision-facts"><p>'+esc(line)+'</p><button class="btn-secondary" data-act="brain-prepare-update" data-kind="forget-line" data-line="'+(i+1)+'">預覽移除第 '+(i+1)+' 行</button></div>').join('')+'</details>':'')+
       '<div class="action-cluster"><button type="button" class="btn-primary" data-act="brain-prepare-update" data-kind="memory-merge">產生合併整理指令</button></div>';
     } else if (bd.kind === 'agents') {
       title = '做事原則與 10 檔大腦（AGENTS.md）';
@@ -3092,6 +3130,26 @@ export function buildUiClientScript(labelsJson) {
       }
       return;
     }
+    if (act==='check-message') {
+      const box=el.closest('.conversation-check').querySelector('[role=status]');
+      const request=box.request={};
+      box.textContent='正在核對原連線與版本…';
+      try {
+        const item=await api('/native/conversation',{method:'POST',body:{
+          taskId:el.dataset.task,attemptId:el.dataset.attempt,mode:el.dataset.mode}});
+        if (!box.isConnected || box.request!==request) return;
+        const verified=allDeliveries().find(d=>d.attempt.attemptId===el.dataset.attempt)?.attempt;
+        if (item.mode==='receipt' && verified && activeBinding(verified.worker)?.bindingId===verified.bindingId) (state.verifiedMessages??=new Set()).add(verified.bindingId);
+        box.textContent=(item.mode==='origin'?'交辦來源':'已核對原對話交件')+' · '+item.version+'\\n'+item.text;
+        const close=document.createElement('button');
+        close.type='button';
+        close.className='btn-ghost';
+        close.textContent='收起原訊息';
+        close.addEventListener('click',()=>box.replaceChildren());
+        box.append(close);
+      } catch { if (box.request===request) box.textContent='未能核對，請回原來源確認。任務討論仍可使用。'; }
+      return;
+    }
     if (act==='source-draft') {
       const pin=el.closest('.source-panel').selection;
       if (!pin || activeBinding(pin.workerId)?.bindingId!==pin.bindingId)
@@ -3150,12 +3208,13 @@ export function buildUiClientScript(labelsJson) {
       const kind = el.dataset.kind || 'soul';
       state.brainDrawer = { kind, mode:state.summary.desk?.mode, filePath: null, backupId: null, fileContent: null, updatePreview: null, learnTitle: '', learnDetail: '' };
       render();
-      const autoPath = kind === 'soul' ? 'SOUL.md' : kind === 'memory' ? 'MEMORY.md' : kind === 'agents' ? 'AGENTS.md' : null;
+      const autoPath = kind==='identity' ? 'IDENTITY.md' : kind === 'soul' ? 'SOUL.md' : kind === 'memory' ? 'MEMORY.md' : kind === 'agents' ? 'AGENTS.md' : null;
       if (autoPath && (state.brainData?.analysis || state.summary?.brain?.analysis)) {
         const drawer=state.brainDrawer;
         api('/native/brain?workerId=' + encodeURIComponent(primaryId()) + '&bindingId='+encodeURIComponent(activeBinding(primaryId())?.bindingId)+'&path=' + encodeURIComponent(autoPath)).then(res => {
           if (state.brainDrawer===drawer && !drawer.request && !drawer.updatePreview) {
             state.brainDrawer.filePath = res.file.path;
+            drawer.fileHash=res.file.incomplete?null:res.file.sha256;
             state.brainDrawer.fileContent = res.file.content;
             render();
           }
@@ -3178,10 +3237,12 @@ export function buildUiClientScript(labelsJson) {
       const up = state.brainDrawer?.updatePreview;
       const binding = activeBinding(primaryId());
       if (!up?.backupId || up.verified || up.sent || up.sending || up.bindingId !== binding?.bindingId || !isLiveBinding(binding)) return;
+      if (up.kind==='forget-line' && !confirm('確認交由原助理移除這一行記憶？本機備份仍會保留。')) return;
       up.sending = true;
       render();
       try {
         const receipt = await api('/tasks', {method:'POST', body:{
+          ...(up.expectedHash ? {brainChange:{path:up.targetPath,backupId:up.backupId,expectedHash:up.expectedHash}}:{}),
           title:up.title, prompt:up.instruction, requestedTarget:primaryId(), expectedBindingId:up.bindingId,
           priority:'medium', allowSharing:false, includeMemory:false, requireReady:true, requireContact:true,
           live:true, kind:'background', idempotencyKey:up.requestId
@@ -3202,17 +3263,22 @@ export function buildUiClientScript(labelsJson) {
         const up = state.brainDrawer?.updatePreview;
         if (up) {
           const analysis = res.summary?.analysis;
-          const matched = up.packId ? analysis?.appliedPacks.includes(up.packId)
+          let matched = up.packId ? analysis?.appliedPacks.includes(up.packId)
             : up.skillSlug ? analysis?.skills.some(s => s.enabled && s.name === up.skillSlug) : false;
+          if (up.afterHash) {
+            const path='/native/brain?workerId='+encodeURIComponent(primaryId())+'&bindingId='+encodeURIComponent(up.bindingId)+'&path='+encodeURIComponent(up.targetPath);
+            const current=await api(path);
+            matched=current.bindingId===up.bindingId && current.file.exists && !current.file.incomplete && current.file.sha256===up.afterHash;
+          }
           up.verified = matched;
           if (up.kind === 'memory-merge' && up.backupId) {
-            const path = '/native/brain?workerId=' + encodeURIComponent(primaryId()) + '&path=MEMORY.md';
+            const path = '/native/brain?workerId=' + encodeURIComponent(primaryId()) + '&bindingId='+encodeURIComponent(up.bindingId)+'&path=MEMORY.md';
             const [before, after] = await Promise.all([api(path + '&backupId=' + encodeURIComponent(up.backupId)), api(path)]);
             if (!before.file.exists || !after.file.exists || before.bindingId !== up.bindingId || after.bindingId !== up.bindingId)
               throw new Error('未能讀回相同連線的記憶檔案');
             up.memoryComparison = {before:before.file.content, after:after.file.content};
           }
-          up.message = matched ? '已讀回確認' + (up.packId ? '強化內容。' : '技能已啟用。')
+          up.message = matched ? '已讀回確認' + (up.afterHash?'原檔逐字符合變更。':up.packId ? '強化內容。' : '技能已啟用。')
             : up.kind === 'memory-merge' ? '請核對記憶整理前後的內容。' : '尚未讀到完整更新，請稍後再同步。';
         }
         showToast('已同步 ' + res.okCount + ' 份大腦設定檔' + (res.backupCreated ? '並自動留存新備份' : ''));
@@ -3273,7 +3339,8 @@ export function buildUiClientScript(labelsJson) {
             workerId: primaryId(),
             bindingId: activeBinding(primaryId())?.bindingId,
             action: 'prepare-update',
-            kind: el.dataset.kind,
+            kind: el.dataset.kind, line:Number(el.dataset.line)||undefined,
+            expectedHash:state.brainDrawer?.fileHash, value:document.getElementById('identity-name')?.value,
             packId: el.dataset.pack || null,
             practiceId: el.dataset.practice || null
           }
@@ -3778,6 +3845,47 @@ export function buildUiClientScript(labelsJson) {
       link.href = URL.createObjectURL(new Blob([d.attempt.summary],{type:'text/plain;charset=utf-8'}));
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    } else if (act==='original-usage') {
+      const output=el.closest('details').querySelector('[role=status]');
+      try {
+        const stats=await api('/originals',{method:'POST',body:{action:'usage'}});
+        output.textContent=(stats.external?'指定目錄':'本機目錄')+' · '+stats.count+' 份不重複原件 · '+
+          stats.bytes.toLocaleString()+' / '+stats.limitBytes.toLocaleString()+' 位元組。超過 '+stats.reviewDays+
+          ' 天需檢查的原件 '+stats.review+' 份。另有封存 '+stats.archivedBytes.toLocaleString()+' 位元組，仍佔磁碟空間。';
+        for (const f of stats.files) {
+          const line=document.createElement('div');
+          line.textContent=f.title+' · '+f.name+' · '+(f.missing?'原件失效':f.archived?'已封存':f.due?'已到檢查日':'使用中');
+          if (f.shared) line.append(' · 多版本共用，保留原件');
+          else if (!f.missing) {
+            const action=document.createElement('button');
+            action.type='button';
+            action.className='btn-ghost';
+            action.textContent=f.archived?'取回原件':'封存原件';
+            action.addEventListener('click',async()=>{
+              if (!confirm(action.textContent+'「'+f.name+'」？封存會暫停原檔下載，可取回，預覽與加密備份不受影響。')) return;
+              action.disabled=true;
+              try {
+                await api('/originals',{method:'POST',body:{action:f.archived?'restore':'archive',version:f.version,id:f.id,confirm:true}});
+                el.click();
+              } catch (err) {action.disabled=false;line.append(' · '+err.message);}
+            });
+            line.append(action);
+          }
+          output.append(line);
+        }
+      } catch {output.textContent='原件目錄無法讀取，請核對儲存位置。';}
+    } else if (act==='download-original') {
+      try {
+        const saved=el.dataset.archive!==undefined?state.summary.desk.archive[el.dataset.archive]?.attachments?.[el.dataset.index]:null;
+        const data=saved?await api('/originals',{method:'POST',body:{action:'restored',
+          archive:Number(el.dataset.archive),index:Number(el.dataset.index),sha256:saved.sha256}}):
+          await api('/originals',{method:'POST',body:{action:'read',id:el.dataset.id,version:el.dataset.version}});
+        const link=document.createElement('a');
+        link.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(data.content),c=>c.charCodeAt(0))],{type:'application/octet-stream'}));
+        link.download='OmniMuse-original.'+data.ext;
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      } catch(err) {pushAlert('無法下載原件',err.message,'warn');}
     } else if (act === 'download-attachment') {
       const d = allDeliveries().find(d => d.attempt.attemptId === el.dataset.attempt);
       const att = el.dataset.archive!==undefined ? state.summary.desk.archive[el.dataset.archive]?.attachments?.[el.dataset.index]
@@ -4252,6 +4360,14 @@ export function buildUiClientScript(labelsJson) {
         showToast('已更換主助理（僅影響往後新工作）');
         await refreshAll();
       } catch (err) { pushAlert('無法更換主助理', err.message, 'danger'); }
+    } else if (act==='save-limit') {
+      const cap=el.closest('details').querySelector('input').valueAsNumber;
+      if (!Number.isInteger(cap) || cap<0 || cap>10000) return pushAlert('上限請填 0 到 10000 的整數','','warn');
+      try {
+        await api('/native/limit',{method:'POST',body:{cap,previous:Number(el.dataset.cap),workerId:el.dataset.worker,bindingId:el.dataset.binding}});
+        await refreshAll();
+        showToast('已更新本機每日上限');
+      } catch(err) {pushAlert('未更新每日上限',err.message,'warn');}
     } else if (act==='save-skills') {
       const choices=Object.fromEntries([...el.closest('details').querySelectorAll('input[data-skill]:checked')]
         .filter(node=>node.value).map(node=>[node.dataset.skill,node.value]));

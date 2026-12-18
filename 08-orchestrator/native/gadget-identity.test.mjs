@@ -137,10 +137,11 @@ async function startMockMuseServer(state) {
       const assembled = frameDecoder.decode(plain);
       if (assembled === null) return;
       const srvReq = decodeServiceRequest(assembled);
-      assert.equal(srvReq.service, ServiceType.SERVICE_GADGET);
       const frame = decodeServiceFrame(srvReq.payload);
       assert.equal(frame.kind, 'request');
       const { path, headers } = frame.value;
+      assert.equal(srvReq.service,path.startsWith('/fs/raw/') || path.startsWith('/chat/history?')
+        ? ServiceType.SERVICE_DAEMON : ServiceType.SERVICE_GADGET);
       const ifNoneMatch = headers.find(h => h.key.toLowerCase() === 'if-none-match')?.value || null;
       const reply = state.onGadgetRequest(path, ifNoneMatch);
       const respFrame = encodeServiceFrame({
@@ -259,6 +260,12 @@ test('end-to-end Noise XX Gadget sync: name, avatar, refresh, ETag, corruption r
     requestedPaths: [],
     onGadgetRequest(path, ifNoneMatch) {
       mockState.requestedPaths.push({ path, ifNoneMatch });
+      if (mockState.missing && path==='/fs/raw/IDENTITY.md') return {status:503,body:''};
+      if (path.startsWith('/fs/raw/')) return {status:200,
+        body:path.endsWith('/IDENTITY.md') ? (mockState.identityFile||'Name: Muse\n') : '同步測試'};
+      if (path.startsWith('/chat/history?')) return {status:200,body:JSON.stringify({ok:true,result:{chat_events:[
+        {message_id:'origin',seq:3,event_name:'message.assistant',occurred_at_ms:17,display_text:'原對話第一行',payload:{text:'原對話第一行'}}
+      ]}})};
       if (path === '/api/gadget/me') {
         return {
           status: 200,
@@ -302,7 +309,7 @@ test('end-to-end Noise XX Gadget sync: name, avatar, refresh, ETag, corruption r
   const handler = createOrchestratorHandler({
     dataDir: dir,
     routineTickMs: 0,
-    gadgetSyncOptions: { allowLoopback: true },
+    gadgetSyncOptions: { allowLoopback: true }, enableDefaultSourceReaders:true,
   });
 
   try {
@@ -333,6 +340,32 @@ test('end-to-end Noise XX Gadget sync: name, avatar, refresh, ETag, corruption r
     assert.equal(pairRes.body.syncResult.nameSynced, true);
     assert.equal(pairRes.body.syncResult.avatarSynced, true);
     assert.equal(pairRes.body.syncResult.avatarStatus, 'updated');
+
+    const who={workerId:'omi',bindingId:binding.bindingId};
+    const post=(path,data={})=>callHandler(handler,'POST','/operator/api/'+path,{...who,...data});
+    const initial=await post('native/brain-sync');
+    assert.equal(initial.body.okCount,10);
+    const record=()=>handler.gadgetBrain.readFile(who.bindingId,'IDENTITY.md');
+    const prepared=await post('native/brain-learn',{action:'prepare-update',kind:'identity-name',
+      expectedHash:record().sha256,line:1,value:'New'});
+    assert.equal(prepared.status,200);
+    const change=prepared.body.prepared;
+    assert.equal(handler.gadgetBrain.readFile(who.bindingId,change.targetPath,change.backupId).content,'Name: Muse\n');
+    mockState.identityFile='Name: New\n';
+    assert.equal((await post('native/brain-sync')).status,200);
+    assert.equal(record().sha256,change.afterHash);
+    assert.equal((await post('native/brain-learn',{action:'prepare-update',kind:'identity-name',
+      expectedHash:change.expectedHash,line:1,value:'Other'})).status,400);
+    mockState.missing=true;
+    const partial=await post('native/brain-sync');
+    assert.equal(partial.body.error,'brain-incomplete');
+    assert.equal(record().sha256,change.afterHash);
+    mockState.missing=false;
+    const history={source:'muse',kind:'history',days:null};
+    const views=await post('sources',{action:'list',...history});
+    assert.equal(views.body.items[0].id,'origin');
+    const found=await post('sources',{action:'read',...history,id:'origin',version:views.body.items[0].version});
+    assert.equal(found.body.text,'原對話第一行');
 
     const statusRes = await callHandler(handler, 'GET', '/operator/api/status');
     assert.equal(statusRes.status, 200);
