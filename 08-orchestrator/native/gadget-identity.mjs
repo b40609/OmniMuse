@@ -628,3 +628,33 @@ export function createGadgetIdentitySync({
     },
   };
 }
+
+if (import.meta.main) {
+  const { NativeProtocolStore } = await import('./store.mjs');
+  const args = process.argv.slice(2);
+  const argVal = (flag, fallback = null) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : fallback;
+  };
+  const dataDir = argVal('--data-dir', process.env.OMNIMUSE_ORCHESTRATOR_DIR || join(process.env.LOCALAPPDATA || '.', 'OmniMuse', 'resident', 'orchestrator'));
+  const workerId = argVal('--worker', 'omi');
+  const preferLight = args.includes('--light');
+  const nativeStore = new NativeProtocolStore(dataDir);
+  const b = nativeStore.getActiveBindingForWorker(workerId);
+  if (!b || b.status !== 'ready') {
+    console.log(JSON.stringify({ ok: false, code: 'binding-not-ready', workerId }));
+    process.exit(1);
+  }
+  const sync = createGadgetIdentitySync({ dataDir, nativeStore });
+  const result = await sync.syncWorker(workerId, b.bindingId, { preferLight });
+  console.log(JSON.stringify({
+    ok: result.ok,
+    code: result.code || null,
+    workerId,
+    nameSynced: Boolean(result.nameSynced),
+    avatarSynced: Boolean(result.avatarSynced),
+    avatarStatus: result.avatarStatus || null,
+    scopeMissing: Boolean(result.scopeMissing),
+  }));
+  process.exit(result.ok ? 0 : 1);
+}
