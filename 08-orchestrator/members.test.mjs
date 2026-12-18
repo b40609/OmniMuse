@@ -108,11 +108,11 @@ async function completeNativePairing({ publicPort, publicHost, publicOrigin, set
   return { accessToken, clientId };
 }
 
-async function teamFixture(t) {
+async function teamFixture(t,sourceReaders={}) {
   const dir = makeTempDir('omnimuse-team-');
   const publicHost = 'muse.example.test';
   const publicOrigin = 'https://' + publicHost;
-  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0 });
+  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0, sourceReaders });
   t.after(async () => { await srv.close(); rmSync(dir, { recursive: true, force: true }); });
   return fixtureClients(srv, publicHost, publicOrigin);
 }
@@ -1950,4 +1950,58 @@ test('D10.07 空白工作區首位自有且未出借的助理成為主助理，�
   srv.handler.nativeStore.revokeBinding(second.bindingId);
   await pair({workerLabel:'後續接入',automatic:false});
   assert.equal((await view()).primaryWorkerId,second.workerId);
+});
+
+test('D03 D07 D14 D15 來源交辦限定單一接收者，建單、接單與回執重播均重核版本及授權',async t=>{
+  let allowed=false, text='SYNTHETIC_PRIVATE_SOURCE', onRead;
+  const reader={
+    authorized:scope=>scope.purpose==='preview' || allowed,
+    list:()=>({}),
+    read:scope=>{
+      onRead?.();
+      return {...scope,item:{...scope,createdAt:1,readable:true,dispatchable:true,title:'測試來源',text}};
+    }
+  };
+  const {owner,pair,srv}=await teamFixture(t,{muse:reader});
+  const worker=await pair({workerId:'omi'});
+  const other=await pair({workerLabel:'另一位'});
+  srv.handler.nativeStore.confirmIdentity(worker.bindingId,'fixture','one');
+  const ref={source:'muse',kind:'unfinished',days:null,id:'work1',version:'v1'};
+  const preview=await owner('sources',{action:'read',workerId:worker.workerId,bindingId:worker.bindingId,...ref});
+  assert.equal(preview.status,200);
+  const body={requestedTarget:worker.workerId,expectedBindingId:worker.bindingId,includeMemory:false,allowSharing:false,
+    title:'整理',prompt:'提出建議',kind:'background',requireContact:true,requireReady:true,live:false,
+    sourcePin:{...ref,fingerprint:preview.json.fingerprint},idempotencyKey:'synthetic-source'};
+  assert.equal((await owner('tasks',body)).status,409);
+  allowed=true;
+  for (const extra of [{allowSharing:true},{teamMode:'smart'},{includeMemory:true},{project:'別案'},
+    {requestedTarget:other.workerId,expectedBindingId:other.bindingId}])
+    assert.equal((await owner('tasks',{...body,...extra})).status,409);
+  assert.equal(srv.handler.ledger.listTasks().length,0);
+  const created=await owner('tasks',body);
+  assert.equal(created.status,201);
+  assert.equal((await owner('tasks',body)).json.deduplicated,true);
+  const ids={taskId:created.json.task.taskId,attemptId:created.json.attempt.attemptId};
+  assert.doesNotMatch(JSON.stringify(await worker.poll()),/SYNTHETIC_PRIVATE/);
+  assert.doesNotMatch(JSON.stringify(srv.handler.ledger.load()),/SYNTHETIC_PRIVATE/);
+  const claim=()=>worker.cmd('task.claim',ids,'claim:one');
+  assert.equal((await worker.cmd('task.claim',{...ids,taskId:[ids.taskId]},'claim:bad')).status,400);
+  onRead=()=>{allowed=false;};
+  assert.equal((await claim()).status,409);
+  assert.equal(srv.handler.ledger.getTask(ids.taskId).status,'queued');
+  onRead=null;allowed=true;text='changed';
+  assert.equal((await claim()).status,409);
+  text='SYNTHETIC_PRIVATE_SOURCE';
+  const first=await claim();
+  assert.equal(first.status,200);
+  assert.match(first.json.promptBody,/SYNTHETIC_PRIVATE_SOURCE/);
+  assert.match((await claim()).json.promptBody,/SYNTHETIC_PRIVATE_SOURCE/);
+  assert.doesNotMatch(JSON.stringify(srv.handler.nativeStore.load().receipts),/SYNTHETIC_PRIVATE_SOURCE/);
+  allowed=false;
+  assert.equal((await claim()).status,409);
+  assert.equal((await owner('tasks/'+ids.taskId+'/handoff',{to:other.workerId})).status,409);
+  assert.equal((await worker.cmd('task.complete',{...ids,summary:'測試完成'})).status,200);
+  const ledger=srv.handler.ledger;
+  ledger.bindingForWorker=()=>({bindingId:'replaced'});
+  assert.throws(()=>ledger.requestRevision(ids.taskId,{feedback:'調整內容'}),/指定來源限原連線/);
 });

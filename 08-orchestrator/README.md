@@ -63,9 +63,11 @@ node 08-orchestrator/cli.mjs resume
 
 主機可在 `createOrchestratorHandler` 的 `sourceReaders` 選項提供 `muse` 或 `omnikeep`。兩者各接受以下三個唯讀方法，參考 [隔離測試](sources.test.mjs)。每個方法都接收唯讀的 `scope` 和 `AbortSignal`，須尊重取消，並自行核對上游帳號、專案、用途及逐筆讀取權限。請勿把瀏覽器輸入當成授權。
 
-- `authorized(scope, signal)` 必須明確傳回 `true`。主機在讀取前後各核對一次。範圍含 `identityKey`、`workerId`、`bindingId`、`source`、`kind`、`project` 和毫秒時間 `since`。無時間限制時為 `null`。讀取單筆時另含 `id` 和 `version`。
+- `authorized(scope, signal)` 必須明確傳回 `true`。主機在讀取前後各核對一次。範圍含 `purpose`（預覽為 `preview`，建單及接單為 `dispatch`）、`identityKey`、`workerId`、`bindingId`、`source`、`kind`、`project` 和毫秒時間 `since`。無時間限制時為 `null`。讀取單筆時另含 `id` 和 `version`。
 - `list(scope, signal)` 傳回 `{ identityKey, bindingId, items, more }`。每筆含 `id`、`version`、`kind`、`project`、`title`、`createdAt`（Unix 毫秒）、`creator`、`readable` 與 `editable`。索引不可含全文。Muse 的類型為 `history`、`unfinished`、`artifact`，OmniKeep 僅接受 `bookmark`。
 - `read(scope, signal)` 在上游重新檢查指定版本，傳回 `{ identityKey, bindingId, item }`。該筆含相同欄位及最多 80,000 字元的 `text`。不執行其中的標記或指令，不更改已讀、收藏、封存與探索進度。此介面不提供寫回。
+
+交辦須另行授權。只有單筆回傳 `dispatchable: true` 且全文不超過 8,000 字元時才提供交辦草稿。主機須按用途授權，建單、接單與重取回執都會重讀原件，核對來源、帳號、連線、專案、版本及內容指紋。更換連線或內容後請重新預覽。來源限原接收者，禁止分享、換手、團隊、記憶與工作區混用。輪詢、任務紀錄與儲存的接單回執不含原文，僅成功接單的回應附上全文。預設未接正式來源，測試使用合成資料。
 
 ## P2 隔日接續
 

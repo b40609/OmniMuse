@@ -174,6 +174,7 @@ export function createNativeMuseProtocol({
   store,
   ledger,
   memberStore = null,
+  resolveSourcePin = null,
   publicOrigin,
   basePath = NATIVE_BASE_PATH,
   doorbellEnvFile = null,
@@ -190,7 +191,7 @@ export function createNativeMuseProtocol({
         task={...task,contextSlice:{slices}};
       }
     }
-    return nativePrompt(task,attempt)+(task.workspace ? ledger.workspaceText(task,attempt,nowMs) : '');
+    return nativePrompt(task,attempt)+(task.sourcePin ? '\n需取得指定來源。執行前請用原 commandKey 取得最新 claim 回執，若失效請停止，不沿用先前內容。' : '')+(task.workspace ? ledger.workspaceText(task,attempt,nowMs) : '');
   }
   const oauth = createNativeOAuth({ store, publicOrigin, basePath });
   const assets = loadNativeAssets();
@@ -914,7 +915,41 @@ export function createNativeMuseProtocol({
       if (req.method === 'POST' && sub === '/commands') {
         const auth = oauth.authenticateBearer(req.headers.authorization, nowMs);
         const body = await readBody(req, MAX_API_BODY);
-        const result = await handleCommand(auth, body, nowMs);
+        // Resolve before changing queue state, never cache the returned text in a receipt.
+        // On resume the client replays the same claim, which passes through here again.
+        let sourceText='';
+        if (typeof body.command==='string' && body.command.trim()==='task.claim') {
+          if (typeof body.taskId!=='string' || typeof body.attemptId!=='string') {
+            sendJson(res,400,{ok:false,error:'invalid-claim-identifiers'});
+            return true;
+          }
+          const checkSource=()=>{
+            const state=ledger.load();
+            const task=state.tasks.find(t=>t.taskId===body.taskId);
+            if (!task?.sourcePin) return null;
+            const pin=task.sourcePin;
+            const b=store.getActiveBindingForWorker(auth.workerId);
+            const a=task.attempts.find(x=>x.attemptId===task.currentAttemptId);
+            if (!resolveSourcePin || !b || !a || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
+                pin.workerId!==auth.workerId || pin.bindingId!==auth.bindingId || b.bindingId!==auth.bindingId ||
+                state.paused.active || a.stopState!=='none' || !['queued','in_progress'].includes(a.status) ||
+                task.ownerMemberId!==OWNER_MEMBER_ID || task.grantId || task.allowSharing!==false ||
+                (task.project||'')!==pin.project || !authorizedTask(state,task,b,memberStore,now()))
+              throw new PolicyError('revision-refused','指定來源的接單範圍已失效。');
+            return pin;
+          };
+          const pin=checkSource();
+          if (pin) {
+            sourceText=await resolveSourcePin(pin);
+            const fresh=oauth.authenticateBearer(req.headers.authorization,now());
+            if (fresh.bindingId!==auth.bindingId || fresh.generation!==auth.generation ||
+                canonicalJson(checkSource())!==canonicalJson(pin))
+              throw new PolicyError('revision-refused','指定來源的連線或版本已變更。');
+          }
+        }
+        const result = await handleCommand(auth, body, sourceText ? now() : nowMs);
+        if (sourceText && result.status===200 && result.payload.command==='task.claim')
+          result.payload.promptBody+=sourceText;
         // A hint is neither a claim nor a cached instruction to run another job.
         if (result.status === 200 && result.payload.command === 'task.complete' &&
             result.payload.status === 'done' && !result.payload.replayed) {

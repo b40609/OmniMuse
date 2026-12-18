@@ -20,6 +20,7 @@ export async function startStandaloneServer({
   routineTickMs = 30_000,
   secureMemberCookie = true,
   memberAllowedOrigins = null,
+  sourceReaders = {},
 } = {}) {
   const orch = createOrchestratorHandler({
     dataDir,
@@ -29,6 +30,7 @@ export async function startStandaloneServer({
     routineTickMs,
     secureMemberCookie,
     memberAllowedOrigins,
+    sourceReaders,
   });
 
   const privateServer = http.createServer((req, res) => {

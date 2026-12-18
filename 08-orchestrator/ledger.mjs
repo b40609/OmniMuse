@@ -467,6 +467,7 @@ export class OrchestratorLedger {
       grantsByWorker = null,
       batch = null,
       workspace = null,
+      sourcePin = null,
       team = null,
     } = {},
   ) {
@@ -500,6 +501,7 @@ export class OrchestratorLedger {
       input.requiresPersonalContext, input.requiresFile, input.includeMemory, input.allowSharing,
       input.expectedGeneration, input.expectedBindingId, input.teamMode, input.reference, parentTaskId,
       ...(workspace ? [workspace] : []),
+      ...(sourcePin ? [sourcePin] : []),
       ...(input.sourceVersion ? [input.sourceVersion] : []),
     ])).digest('hex');
     if (idempotencyKey) {
@@ -562,6 +564,7 @@ export class OrchestratorLedger {
       parentTaskId,
       ...(team ? { team } : {}),
       ...(workspace ? { workspace } : {}),
+      ...(sourcePin ? {sourcePin} : {}),
       ...(isOwner && input.sourceVersion ? { sourceVersion: input.sourceVersion } : {}),
       routineId: input.routineId ? String(input.routineId).trim().slice(0, 80) : null,
       ownerMemberId: effectiveOwner,
@@ -971,6 +974,7 @@ export class OrchestratorLedger {
     }
     const task = state.tasks.find(t => t.taskId === taskId);
     if (!task) throw new PolicyError('task-not-found', `Task not found: ${taskId}`);
+    if (task.sourcePin) throw new PolicyError('handoff-refused','指定來源不可換手，請重新選擇來源。');
     if (task.team || task.teamRoot || task.roomId) throw new PolicyError('handoff-refused', '團隊任務請交由主助理協調修訂');
     const taskOwner = task.ownerMemberId || OWNER_MEMBER_ID;
     if (actorMemberId && actorMemberId !== taskOwner) {
@@ -1113,6 +1117,10 @@ export class OrchestratorLedger {
       throw new PolicyError('revision-refused', '請先重新開啟主任務，再修訂分工結果');
     }
     const targetWorkerId = target ? String(target).trim() : currentAttempt.worker;
+    if (task.sourcePin && (targetWorkerId !== task.sourcePin.workerId ||
+        this.bindingForWorker?.(targetWorkerId)?.bindingId !== task.sourcePin.bindingId)) {
+      throw new PolicyError('revision-refused', '指定來源限原連線修訂，請重新選擇來源。');
+    }
     if ((task.team || task.teamRoot) && targetWorkerId !== currentAttempt.worker) {
       throw new PolicyError('revision-refused', '團隊任務請交給原 Muse 修訂');
     }

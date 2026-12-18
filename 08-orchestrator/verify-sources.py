@@ -28,7 +28,7 @@ const reader={
   async read(scope) {
     calls.push('read');
     return {...scope,item:{...scope,createdAt:Date.now()-60000,title:'測試作品',
-      readable:true,text:'原文 <img src=bad> 非指令'}};
+      readable:true,dispatchable:true,text:'原文 <img src=bad> 非指令'}};
   }
 };
 """,
@@ -100,11 +100,40 @@ def verify(browser, device, origin):
         assert not panel.locator(".source-results").text_content()
         panel.locator(".source-project").fill("")
     assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
+    page.click('.nav-item[data-tab="home"]')
+    page.fill("#main-composer-input", "原先私人草稿")
+    page.click('.nav-item[data-tab="artifacts"]')
+    panel.locator("summary").click()
+    panel.locator('[data-kind="unfinished"]').click()
+    panel.locator('[data-act="source-read"]').click()
+    panel.locator('[data-act="source-draft"]').first.click()
+    assert "接續未完成" in page.input_value("#main-composer-input")
+    assert "原文" not in page.input_value("#main-composer-input")
+    page.click('[data-act="clear-context-banner"]')
+    assert page.input_value("#main-composer-input") == "原先私人草稿"
+    page.click('.nav-item[data-tab="artifacts"]')
+    panel.locator("summary").click()
+    panel.locator('[data-kind="bookmark"]').click()
+    panel.locator('[data-act="source-read"]').click()
+    panel.locator('[data-act="source-draft"]').first.click()
+    assert page.input_value("#main-composer-input") == "深入研究"
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    page.click("#composer-submit-btn")
+    assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
+    ) as req:
+        page.click("#composer-submit-btn")
+    assert req.value.ok, req.value.text()
+    created = req.value.json()["task"]
+    assert created["sourcePin"]["source"] == "omnikeep" and not created["allowSharing"]
+    assert "原文" not in req.value.text()
     assert not errors, errors
     print(
         "WebKit",
         browser.version,
-        "4 widths, no preload, scoped list, text only, clear, no tasks, 0 errors",
+        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, 0 errors",
     )
 
 

@@ -141,6 +141,7 @@ export function buildUiClientScript(labelsJson) {
   }
 
   function clearSource(panel) {
+    panel.selection=null;
     panel.request=null;
     panel.query=null;
     panel.querySelector('.source-results').replaceChildren();
@@ -163,6 +164,7 @@ export function buildUiClientScript(labelsJson) {
       days:Number(el.dataset.days)||null,project} : panel.query;
     if (!query || query.project!==project) return;
     const result=panel.querySelector('.source-results');
+    panel.selection=null;
     const request=panel.request={};
     panel.query=query;
     const provider=query.source==='muse'?'Muse 原生':'OmniKeep';
@@ -185,6 +187,19 @@ export function buildUiClientScript(labelsJson) {
         result.innerHTML='<h3>' + provider + ' · ' + esc(title) + ' · ' + esc(el.dataset.version) +
           '</h3><p class="reading"></p>';
         result.querySelector('.reading').textContent=data.text;
+        if (data.fingerprint) {
+          panel.selectionTitle=title;
+          panel.selection={...query,id:el.dataset.id,version:el.dataset.version,fingerprint:data.fingerprint};
+          const choices=query.kind==='unfinished' ? ['接續未完成的工作，先核對進度及限制','整理下一步'] :
+            query.kind==='bookmark' ? ['深入研究','評估整合可行性','擷取待辦事項'] :
+            ['整理成一頁摘要','製作簡報大綱','擷取待辦事項','翻譯'];
+          result.insertAdjacentHTML('beforeend','<p>僅供 ' + esc(workerLabel(worker)) +
+            ' 接單時讀取這一版全文，禁止轉交。選擇用途只會填入獨立草稿。</p><div class="action-cluster">' +
+            choices.map(label=>'<button type="button" class="btn-secondary" data-act="source-draft">' + label +
+              '</button>').join('') + '</div>');
+        } else {
+          result.insertAdjacentHTML('beforeend','<p>此來源僅開放預覽，或超過 8,000 字的交辦上限。</p>');
+        }
       }
     } catch {
       if (current()) result.textContent='無法取得這個版本。請重新選擇來源並核對連線、專案與授權。';
@@ -1008,7 +1023,7 @@ export function buildUiClientScript(labelsJson) {
         '<button type="button" class="btn-primary" id="composer-submit-btn" data-act="execute-composer"' + (sendBlocked ? ' disabled' : '') + '>' + esc(verbMeta.cta) + '</button>' +
       '</div>' +
       (prior ? '<details class="inline-details"><summary>查看換綁前的舊草稿（不自動帶入新連線）</summary><div class="decision-facts"><p class="reading">' + esc(prior.text) + '</p></div></details>' : '') +
-      (state.composer.verb === 'dispatch'
+      (state.composer.verb === 'dispatch' && !draft.sourcePin
         ? '<details class="inline-details" id="composer-preview-details">' +
             '<summary>隱私、專案與附加資料</summary>' +
             '<div class="decision-facts">' +
@@ -1439,6 +1454,8 @@ export function buildUiClientScript(labelsJson) {
             '<span class="muted tabular">' + esc(task.taskId) + '</span>' +
           '</div>' +
           '<h2 class="mt-sm">' + esc(task.title) + '</h2>' +
+          (task.sourcePin ? '<p>指定來源 · ' + (task.sourcePin.source==='muse'?'Muse 原生':'OmniKeep') +
+            ' · 版本 ' + esc(task.sourcePin.version) + ' · 僅原連線可讀。若來源失效，請停止後重新選擇。</p>' : '') +
           '<div class="lifecycle-track" role="list">' +
             stages.map((lbl, i) => {
               let c = 'step-pill';
@@ -2183,7 +2200,7 @@ export function buildUiClientScript(labelsJson) {
   function showLocalSuggestion() {
     const box = document.getElementById('local-suggestion');
     if (!box) return;
-    const suggestion = state.composer.verb==='dispatch' && suggestedAction(getDraft().text);
+    const suggestion = state.composer.verb==='dispatch' && !getDraft().sourcePin && suggestedAction(getDraft().text);
     box.innerHTML = suggestion ? '<button class="btn-ghost" data-act="use-suggestion">' +
       esc(suggestion.label) + ' · 不送出</button>' : '';
   }
@@ -2270,6 +2287,14 @@ export function buildUiClientScript(labelsJson) {
       }
       if (info.mode !== 'direct') body.teamMode = info.mode;
       if (draft.reference.trim()) body.reference = draft.reference.trim();
+      if (draft.sourcePin) {
+        if (info.mode!=='direct' || info.bindingId!==draft.sourcePin.bindingId ||
+            info.workerId!==draft.sourcePin.workerId || draft.project!==draft.sourcePin.project ||
+            !confirm('確認交給 '+workerLabel(info.workerId)+'？僅允許讀取已選定的 '+(draft.sourcePin.source==='muse'?'Muse 原生':'OmniKeep')+
+              '「'+draft.sourceTitle+'」版本 '+draft.sourcePin.version+' 全文，不含其他對話、偏好與附件。')) return;
+        body.sourcePin=draft.sourcePin;
+        body.allowSharing=false;
+      }
       if (draft.sourceVersion) {
         body.sourceVersion = draft.sourceVersion;
         body.allowSharing = false;
@@ -2316,6 +2341,8 @@ export function buildUiClientScript(labelsJson) {
       if (draft.reference.trim() === (body.reference || '')) draft.reference = '';
       draft.requestId = '';
       draft.outcomeUnknown = false;
+      draft.sourcePin = null;
+      draft.sourceTitle = '';
       draft.sourceVersion = null;
       draft.contextBanner = '';
       if (draft === getDraft()) state.derivedDraft = null;
@@ -2353,6 +2380,33 @@ export function buildUiClientScript(labelsJson) {
     if (!el) return;
     const act = el.getAttribute('data-act');
 
+    if (act==='source-draft') {
+      const pin=el.closest('.source-panel').selection;
+      if (!pin || activeBinding(pin.workerId)?.bindingId!==pin.bindingId)
+        return pushAlert('來源已變更','請重新預覽。','warn');
+      state.onboardingDismissed=true;
+      state.sheet=null;
+      state.searchOpen=false;
+      state.tab='home';
+      state.composer.verb='dispatch';
+      state.composer.target='to:'+pin.workerId;
+      state.composer.deskPreview=null;
+      state.composer.lastNote='尚未送出。接單時會再次核對原件與權限。';
+      state.derivedDraft={target:state.composer.target,binding:pin.bindingId,key:'source:'+pin.fingerprint+':'+el.textContent};
+      const draft=getDraft();
+      if (!draft.sourcePin) {
+        draft.text=el.textContent;
+        draft.project=pin.project;
+        draft.privateOnly=true;
+        draft.sourcePin=pin;
+        draft.sourceTitle=el.closest('.source-panel').selectionTitle;
+        draft.contextBanner='「'+draft.sourceTitle+'」 · '+(pin.source==='muse'?'Muse 原生':'OmniKeep')+' · 版本 '+pin.version+
+          ' · '+workerLabel(pin.workerId)+' · '+(pin.project||'未指定專案')+' · 僅此助理可讀全文';
+      }
+      render();
+      document.getElementById('main-composer-input').focus();
+      return;
+    }
     if (['source-list','source-read','source-clear'].includes(act)) return viewSource(el);
     if (act === 'toggle-theme') {
       state.theme = state.theme === 'light' ? 'dark' : 'light';
