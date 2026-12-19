@@ -967,7 +967,8 @@ export function buildUiClientScript(labelsJson) {
     const f = state.searchFilters;
     const rows = [];
     function insert(kind, item, title, worker, project, time, fields, active=false) {
-      const names = worker ? [workerLabel(worker),profileFor(worker)?.name,state.summary.workers[worker]?.label].filter(Boolean) : [];
+      const names = worker ? [workerLabel(worker),profileFor(worker)?.name,webProfile(worker)?.name,
+        state.summary.workers[worker]?.label].filter(Boolean) : [];
       const data = {標題:title, ...fields, 助理:names.join(' '),專案:project};
       rows.push({kind,item,title,worker,project,time,fields:data,content:Object.values(data).join(' '),active});
     }
