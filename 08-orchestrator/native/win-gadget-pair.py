@@ -776,7 +776,7 @@ async def run_windows_ble_pairing(
                 try:
                     wreq = await req
                     reader = DataReader.from_buffer(wreq.value)
-                    data = bytes(reader.read_bytes(wreq.value.length))
+                    data = read_packet(reader, wreq.value.length)
                     if wreq.option == 0:  # WriteWithResponse
                         wreq.respond()
                     await asyncio.to_thread(handler.on_write, data)
@@ -815,6 +815,13 @@ async def run_windows_ble_pairing(
     finally:
         pub.stop()
         provider.stop_advertising()
+
+
+def read_packet(reader, length: int) -> bytes:
+    # WinRT fills a caller-provided buffer and returns None.
+    packet = bytearray(length)
+    reader.read_bytes(packet)
+    return bytes(packet)
 
 
 def selftest() -> int:
@@ -936,6 +943,13 @@ def selftest() -> int:
         loaded = json.loads(cred_path.read_text(encoding="utf-8"))
         assert loaded["workers"]["omi"]["preferred_vm_id"] == "vm-test-1"
 
+    if sys.platform == "win32":
+        from winrt.windows.storage.streams import DataReader, DataWriter
+        writer = DataWriter()
+        payload = bytes(range(256))
+        writer.write_bytes(payload)
+        reader = DataReader.from_buffer(writer.detach_buffer())
+        assert read_packet(reader, len(payload)) == payload
     print("win-gadget-pair selftest OK")
     return 0
 
