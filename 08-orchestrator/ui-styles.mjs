@@ -485,27 +485,19 @@ code {
 
 /* Workspace & Top Toolbar */
 .workspace { min-width: 0; overflow-wrap: anywhere; }
-.toolbar {
+.workspace-bar, .workspace-tools, .toolbar, .create-options {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: var(--layout-gap);
 }
-.tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: auto;
-}
-.mobile-nav, .mobile-mark, .mobile-agent { display: none; }
-
-@media (min-width: 960px) {
-  .workspace:has(.page-heading) .toolbar { float: right; position: relative; z-index: 2; }
-  .page-heading { min-height: 44px; display: flex; align-items: center; margin-bottom: var(--layout-gap); gap: 10px; }
-  .page-heading + * { clear: both; }
+.workspace-bar { justify-content: space-between; margin-bottom: var(--layout-gap); }
+.workspace-bar .icon-btn { width: 44px; padding: 0; position: relative; }
+.workspace-bar .create-work { flex: none; white-space: nowrap; border-radius: 12px; }
+.create-options { flex-wrap: wrap; padding-block: 8px; }
+.mobile-nav, .mobile-agent { display: none; }
+.page-heading { min-height: 44px; gap: 10px; }
+@media (min-width: 700px) {
+  html { scrollbar-gutter: stable; }
 }
 
 .icon-btn {
@@ -1324,7 +1316,7 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
 @media (max-width: 699px) {
   html { scroll-padding-bottom: calc(88px + var(--safe-bottom)); }
   .sidebar, .desk-only { display: none; }
-  .mobile-mark { display: inline-flex; align-items: center; }
+
   .mobile-agent { display: flex; align-items: center; gap: 6px; color: var(--ink-2); margin-bottom: 8px; }
 
   .layout {
@@ -1335,12 +1327,8 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .home-columns > .glass-card { padding-inline: 10px; }
   .home-columns .resume-row { padding-inline: 0; border-inline: 0; border-radius: 0; background: transparent; }
 
-  .toolbar {
-    gap: 6px;
-    margin-bottom: 10px;
-  }
-  .tools { gap: 4px; }
-  .tools .icon-btn { padding: 0 8px; min-width: 44px; }
+  .workspace-bar { margin-bottom: 10px; }
+  .workspace-bar .desk-only { display: none; }
 
   /* Native iOS Bottom Tab Bar (L1, z-index 30 — strictly below L3 modal sheets at z-index 100) */
   .mobile-nav {

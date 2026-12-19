@@ -401,6 +401,20 @@ def measure():
             metrics = []
             for width in (320, 393, 728, 1280):
                 page.set_viewport_size({"width": width, "height": 659})
+                positions = []
+                for tab in ("home", "artifacts", "brain", "muse"):
+                    page.click(f'.nav-btn:visible[data-tab="{tab}"]')
+                    controls = page.locator(".workspace-bar button:visible").evaluate_all("""buttons =>
+                      buttons.map(b => {
+                        const r = b.getBoundingClientRect();
+                        return [r.x, r.y, r.width, r.height, b.getAttribute('aria-label'),
+                                b.scrollWidth <= b.clientWidth, r.right <= innerWidth];
+                      })""")
+                    assert [c[4] for c in controls[-3:]] == ["分級通知", "切換主題", "新增交辦"]
+                    assert all(c[2] >= 44 and c[3] >= 44 and all(c[4:]) for c in controls), controls
+                    assert len({c[1] for c in controls}) == 1, controls
+                    positions.append([c[0] for c in controls])
+                assert all(row == positions[0] for row in positions), (width, positions)
                 for theme in ("glass", "light", "dark"):
                     while page.locator("html").get_attribute("data-theme") != theme:
                         page.locator('[data-act="toggle-theme"]').evaluate("e=>e.click()")
@@ -444,6 +458,12 @@ def measure():
             )
             page.set_viewport_size({"width": 393, "height": 659})
             page.click('.nav-btn:visible[data-tab="home"]')
+            page.click('[data-act="open-composer"]')
+            page.fill("#main-composer-input", "保留未送出的草稿")
+            page.mouse.click(2, 2)
+            assert page.locator("#main-composer-input").is_visible()
+            assert page.input_value("#main-composer-input") == "保留未送出的草稿"
+            page.fill("#main-composer-input", "")
             home = add.count()
             assert home == 1 and add.first.is_visible()
             add.first.click()

@@ -1088,7 +1088,7 @@ export function buildUiClientScript(labelsJson) {
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
       (state.preferences.greeting || '目前沒有等你拍板的事。');
     const heading = '<div class="mobile-agent">' + portrait(pid,false) + esc(pName) + ' · ' + connection + '</div><div class="section-bar mt-0 page-heading"><h1>今日待決</h1>' +
-      '<div class="action-cluster"><button class="btn-ghost" data-act="open-sheet" data-sheet="add-muse">＋新增助理</button>' +
+      '<div class="action-cluster">' +
       '<button class="btn-ghost" data-act="go-tab" data-tab="tasks">任務與排程 ›</button></div></div>' +
       (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '') +
       (pBind && !profile ? '<p class="muted intro">顯示工作區名稱，還沒取得原生資料。</p>' : '') +
@@ -1473,13 +1473,15 @@ export function buildUiClientScript(labelsJson) {
 
   function renderComposerDrawer() {
     if (!state.composerOpen) return '';
-    return '<div class="drawer-scrim" data-act="close-composer-scrim" role="dialog" aria-modal="true" aria-label="交辦任務">' +
+    return '<div class="drawer-scrim" role="dialog" aria-modal="true" aria-label="交辦任務">' +
       '<div class="drawer-panel">' +
         '<div class="sheet-grabber" aria-hidden="true"></div>' +
-        '<div class="drawer-header"><div class="drawer-header-text"><h2>臨時交辦或帶入工作</h2>' +
-        '<p class="muted">平常隨口交代留在 Muse App；這裡適合要附專案條件、比對成果或指定助理的工作。</p></div>' +
+        '<div class="drawer-header"><div class="drawer-header-text"><h2>新增交辦</h2>' +
+        '<p class="muted">寫下要做的事，確認助理後送出。</p></div>' +
         '<button type="button" class="sheet-close-btn" data-act="close-composer" aria-label="關閉交辦抽屜">✕</button></div>' +
-        '<div class="drawer-body">' + renderComposer() + '</div>' +
+        '<div class="drawer-body">' + renderComposer() +
+          '<div class="create-options"><button type="button" class="btn-secondary" data-act="open-sheet" data-sheet="add-muse">新增助理</button>' +
+          '<button type="button" class="btn-secondary" data-act="open-sheet" data-sheet="new-routine">新增排程</button></div></div>' +
       '</div>' +
     '</div>';
   }
@@ -1886,12 +1888,13 @@ export function buildUiClientScript(labelsJson) {
     const sel = (state.mobileDetail==='artifact' ? dels : visible).find(d => d.attempt.attemptId === state.selectedAttemptId) || (!state.selectedAttemptId ? visible[0] : null);
 
     const listPane = '<div>' +
-      '<div class="section-bar mt-0"><h1>成果室</h1><button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button></div>' +
+      '<div class="section-bar mt-0"><h1>成果室</h1></div>' +
       (ownWorkers().map(w=>sourcePanel(w.id)).join('') ||
         '<p class="muted">此處只列工作區交件。尚未取得原生作品讀取權限，原作品請回 Muse 查看。</p>') +
       '<div class="list-tools"><button class="btn-ghost" data-act="find-in-list" data-kind="artifacts">搜尋成果</button>' +
         '<span class="muted">'+visible.length+' 份 · 最新在前</span></div>' +
       '<div class="flat-list">' +
+        '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button>' +
         '<div class="chip-row result-filters">' + [['all','全部'],['unread','未讀'],['pinned','已釘選'],['pending','待採用'],['adopted','已採用']].map(([key,label]) =>
           '<button class="pill-btn" data-act="artifact-filter" data-val="' + key + '" aria-pressed="' + (state.artifactFilter === key) + '">' + label + '</button>').join('') + '</div>' +
         (visible.length ? visible.map(d => {
@@ -2825,14 +2828,14 @@ export function buildUiClientScript(labelsJson) {
       '<button class="agent-chip" data-act="go-tab" data-tab="muse">' + portrait(pid,false) +
       '<span class="agent-name">' + esc(pName) + '<br><span class="agent-sub">' +
       (pBind?.intakePaused ? '接單已暫停' : isLiveBinding(pBind) ? '連線正常' : pReady ? '等待查收' : '尚未連接') + '</span></span></button></div></aside>';
-    const toolbar = '<header class="toolbar"><span class="mobile-mark">' + BRAND_MARK + '</span><div class="tools">' +
-      '<button class="icon-btn" data-act="toggle-search" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋">' + ICONS.search + '</button>' +
-      '<button class="icon-btn" data-act="open-sheet" data-sheet="notif" aria-label="分級通知">' + ICONS.bell + noticesCount + '</button>' +
-      '<button class="icon-btn" data-act="open-sheet" data-sheet="desk" aria-label="工作資料與設定">' + ICONS.sliders + '</button>' +
-      '<button class="icon-btn desk-only" data-act="refresh" aria-label="重新整理">' + ICONS.refresh + '</button>' +
-      '<button class="icon-btn" data-act="toggle-theme" aria-label="切換主題">' + ICONS.theme +
-      '<span class="desk-only">' + ({glass:'靜謐玻璃',light:'晨光紙感',dark:'深邃夜幕'}[state.theme]) + '</span></button>' +
-      '<button class="btn-primary" data-act="open-composer" aria-label="交辦">＋<span class="desk-only"> 交辦</span></button></div></header>';
+    const toolbar = '<header class="workspace-bar"><div class="workspace-tools" role="group" aria-label="工作區工具">' +
+      '<button class="icon-btn" data-act="toggle-search" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋" title="全域搜尋">' + ICONS.search + '</button>' +
+      '<button class="icon-btn" data-act="open-sheet" data-sheet="desk" aria-label="工作資料與設定" title="工作資料與設定">' + ICONS.sliders + '</button>' +
+      '<button class="icon-btn desk-only" data-act="refresh" aria-label="重新整理" title="重新整理">' + ICONS.refresh + '</button></div>' +
+      '<div class="toolbar" role="group" aria-label="常用操作">' +
+      '<button class="icon-btn" data-act="open-sheet" data-sheet="notif" aria-label="分級通知" title="分級通知">' + ICONS.bell + noticesCount + '</button>' +
+      '<button class="icon-btn" data-act="toggle-theme" aria-label="切換主題" title="切換主題">' + ICONS.theme + '</button>' +
+      '<button class="btn-primary create-work" data-act="open-composer" aria-label="新增交辦"><span aria-hidden="true">＋</span>新增</button></div></header>';
 
     const alertsHtml = state.alerts.map(a =>
       '<div class="alert-banner ' + esc(a.kind) + '" role="alert"><div class="alert-body"><strong>' + esc(a.title) + '</strong>' + (a.detail ? '<p>' + esc(a.detail) + '</p>' : '') + '</div><button type="button" class="btn-ghost" data-act="dismiss-alert" data-id="' + esc(a.id) + '">關閉</button></div>'
@@ -3221,8 +3224,6 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'close-composer') {
       state.composerOpen = false;
       render();
-    } else if (act === 'close-composer-scrim') {
-      if (e.target === el) { state.composerOpen = false; render(); }
     } else if (act === 'open-brain-drawer') {
       const kind = el.dataset.kind || 'soul';
       state.composerOpen = false;

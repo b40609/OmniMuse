@@ -32,7 +32,11 @@ def measure(origin):
         page.on("pageerror", lambda _: failures.append("script"))
         page.on("requestfailed", lambda _: failures.append("network"))
         page.on("response", lambda r: failures.append("http") if r.status >= 400 else None)
-        page.goto(origin + "/operator/orchestrator", wait_until="networkidle")
+        response = page.goto(origin + "/operator/orchestrator", wait_until="networkidle")
+        if not response or response.status != 200:
+            return {"error": "owner_page_unavailable", "http": response.status if response else None}
+        if b'open-composer' not in response.body():
+            return {"error": "owner_ui_missing_composer", "http": response.status}
         page.locator('.nav-btn:visible[data-tab="muse"]').click()
         page.locator(".main-muse").wait_for()
         result = page.evaluate("""async () => {
@@ -85,4 +89,6 @@ if __name__ == "__main__":
         print(json.dumps({"error": type(error).__name__}))
         sys.exit(2)
     print(json.dumps(counts))
+    if "error" in counts:
+        sys.exit(2)
     sys.exit(0 if complete(counts) else 1)

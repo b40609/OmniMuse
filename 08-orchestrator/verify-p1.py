@@ -83,7 +83,8 @@ def walk(browser, device, origin):
             for theme in ("glass", "light", "dark"):
                 while page.locator("html").get_attribute("data-theme") != theme:
                     page.locator('[data-act="toggle-theme"]').evaluate("el => el.click()")
-                page.wait_for_timeout(160)
+                page.wait_for_function("""() => !document.querySelector('.drawer-panel')
+                    ?.getAnimations().some(a => a.playState === 'running')""", timeout=3000)
                 m = metrics(page)
                 assert (
                     m["overflow"] <= 0
