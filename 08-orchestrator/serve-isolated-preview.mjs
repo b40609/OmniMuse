@@ -1,0 +1,109 @@
+// Isolated synthetic preview server for Scheme A human acceptance (ROADMAP human.* tests).
+// - Fresh temp data dir on every start; no live Muse, no dispatch, no doorbells.
+// - Seeds: 1 done task (成果室), 1 pending askQuestion (今日待決),
+//   brain snapshots + 1 learned practice (大腦與學習), connected assistant (助理與連線).
+// - Reset between testers: restart this process (state lives in the temp dir only).
+//
+// Usage: node 08-orchestrator/serve-isolated-preview.mjs   (port 55240, override with OMNI_PREVIEW_PORT)
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { createOrchestratorHandler } from './http.mjs';
+import { BrainSnapshotStore } from './native/gadget-brain.mjs';
+
+const PORT = Number(process.env.OMNI_PREVIEW_PORT || 55240);
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-preview-'));
+
+let handler;
+const server = http.createServer((req, res) => handler(req, res));
+server.listen(PORT, '127.0.0.1', () => {
+  const origin = `http://127.0.0.1:${PORT}`;
+  handler = createOrchestratorHandler({
+    dataDir,
+    publicOrigin: origin,
+    routineTickMs: 0,
+    dispatchLive: async () => { throw new Error('dispatch disabled'); },
+    doorbellSender: async () => { throw new Error('doorbells disabled'); },
+  });
+
+  const { binding } = handler.nativeStore.createPairing({ workerId: 'omi' });
+  handler.nativeStore.mutate(s => Object.assign(s.bindings[binding.bindingId], {
+    paired: true,
+    status: 'ready',
+    backgroundReplyVerified: true,
+    lastSignalAt: new Date().toISOString(),
+  }));
+
+  const store = new BrainSnapshotStore(path.join(dataDir, 'brain-snapshots.json'));
+  const demoFile = content => ({
+    exists: true,
+    content,
+    bytes: Buffer.byteLength(content),
+    sha256: createHash('sha256').update(content).digest('hex'),
+  });
+  const baseFiles = {
+    'MEMORY.md': demoFile('- 偏好繁體中文回覆，先講結論\n- 偏好繁體中文回覆，先講結論！\n- 報價比較一律標出原幣與稅額'),
+    'AGENTS.md': demoFile('# 做事原則\n- 查證來源再回覆'),
+    'IDENTITY.md': demoFile('# 身分\n- Name: 小禾'),
+    'USER.md': demoFile('# 關於你\n- 稱呼：Ryan'),
+    'TOOLS.md': demoFile('# 工具\n- 本機唯讀分析'),
+    'HEARTBEAT.md': demoFile('# 巡檢\n- 每日確認待決項目'),
+    'PROACTIVE_PREFERENCES.md': demoFile('# 主動提醒\n- 22:00-08:00 安靜'),
+    'config/skills.yaml': demoFile('skills:\n  - name: quote-compare-v1\n    enabled: true\n    description: 比較多份報價與稅額\n  - name: quote-compare-v2\n    enabled: true\n    description: 報價單差異核對\n  - name: research-brief\n    enabled: true\n    description: 整理研究摘要\n'),
+    'config/home.yaml': demoFile('workspace: ~/workspace\n'),
+  };
+  store.saveSync(binding.bindingId, {
+    vmId: 'preview-vm',
+    files: { ...baseFiles, 'SOUL.md': demoFile('舊版個性：只給條列摘要。') },
+  });
+  store.saveSync(binding.bindingId, {
+    vmId: 'preview-vm',
+    files: { ...baseFiles, 'SOUL.md': demoFile('用繁體中文回答，先講結論再補細節，語氣直接友善。') },
+  });
+  store.addPractice(binding.bindingId, {
+    title: '供應商報價核對流程',
+    detail: '1. 標示原幣與計費期間\n2. 列出漏項與未列稅額\n3. 先給採用建議再附依據',
+    sourceTitle: '兩家雲端方案報價比較',
+  });
+
+  const ctx = { actorMemberId: 'owner', allowedWorkerIds: ['omi'], grantsByWorker: {} };
+  const t1 = handler.ledger.submitTask({
+    title: '兩家雲端方案報價比較',
+    prompt: '比較甲乙兩家方案的年繳費用、稅額與缺漏項目',
+    requestedTarget: 'omi',
+    expectedBindingId: binding.bindingId,
+    allowSharing: false,
+    includeMemory: false,
+    requireReady: true,
+    live: false,
+    kind: 'background',
+  }, ctx);
+  handler.ledger.recordAttemptUpdate(t1.task.taskId, t1.attempt.attemptId, {
+    status: 'done',
+    summary: '結論：建議選方案甲，年省 USD 240。\n方案甲：USD 50 / 月（年繳九折，已含基礎支援）\n方案乙：TWD 2,100 / 月（未列稅額，且缺少備份空間報價）\n缺漏提醒：兩家皆未明列超額流量費率，建議簽約前補確認。',
+  });
+
+  const t2 = handler.ledger.submitTask({
+    title: '確認 Q1 採購授權範圍',
+    prompt: '確認是否允許先保留方案甲年度折扣',
+    requestedTarget: 'omi',
+    expectedBindingId: binding.bindingId,
+    allowSharing: false,
+    includeMemory: false,
+    requireReady: true,
+    live: false,
+    kind: 'background',
+  }, ctx);
+  handler.ledger.askQuestion(t2.task.taskId, t2.attempt.attemptId, {
+    requestId: 'q-budget-1',
+    question: '是否先為方案甲鎖定 14 天報價有效期限？',
+    reason: '報價單折扣將於本週五到期',
+    impact: '若未鎖定，下週將恢復原價 USD 60 / 月',
+    deferCost: '延後超過 48 小時將失去早鳥九折',
+    options: ['同意鎖定報價（不下單）', '先等方案乙補齊稅額'],
+  });
+
+  console.log(`${origin} · dataDir ${dataDir}`);
+});
