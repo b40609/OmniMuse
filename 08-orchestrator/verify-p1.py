@@ -152,16 +152,16 @@ def walk(browser, device, origin):
     assert page.locator("#main-composer-input").evaluate(
         "el=>el===document.activeElement"
     )
-    assert page.locator(".nav-btn:visible > span:first-of-type").all_inner_texts() == [
-        "今日待決",
-        "成果室",
-        "大腦與學習",
-        "助理與連線",
-    ]
+    expected_tabs = (
+        ["今天", "任務", "成果", "助理"]
+        if page.viewport_size["width"] < 700
+        else ["今日待決", "成果室", "大腦與學習", "助理與連線"]
+    )
+    assert page.locator(".nav-btn:visible > span:first-of-type").all_inner_texts() == expected_tabs
     assert "主助理" in page.text_content(".sidebar-foot")
     page.click('[data-act="close-composer"]')
     check("home")
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     prompt = page.input_value("#main-composer-input")
     assert prompt
     page.click("#composer-preview-details > summary")
@@ -188,10 +188,16 @@ def walk(browser, device, origin):
         and not tasks[0]["allowSharing"]
     )
     assert tasks[0]["attempts"][0]["worker"] == "omi" and not tasks[0].get("team")
+    def open_more():
+        if page.viewport_size["width"] < 700 and page.locator(".today-more-section > summary").count():
+            page.locator(".today-more-section > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
+    open_more()
     assert "排隊" in page.inner_text("main")
     fixture("claim")
+    open_more()
     assert "已接單" in page.inner_text("main")
     fixture("progress")
+    open_more()
     assert "執行中" in page.inner_text("main")
     check("working")
     fixture("ask")
@@ -244,9 +250,13 @@ def walk(browser, device, origin):
         page.locator(".paragraph .reading").all_inner_texts()
     )
     page.get_by_text("回到任務討論", exact=True).click()
+    if page.viewport_size["width"] < 700:
+        tl_sum = page.locator("summary").filter(has_text="原始委託與完整時間軸")
+        if tl_sum.count():
+            tl_sum.evaluate("e => { if (!e.parentElement.open) e.click(); }")
     assert "你的決定：按年" in page.inner_text(".timeline-list")
     page.click('.nav-btn:visible[data-tab="home"]')
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     page.fill("#main-composer-input", "限原本的帳號")
     fixture("rebind")
     refresh()

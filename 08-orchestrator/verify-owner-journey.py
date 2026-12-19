@@ -113,7 +113,7 @@ def check_workspace(page, call, writes):
         assert status()["revision"] == before + 1
 
     if not page.locator("#main-composer-input").count():
-        page.click('[data-act="open-composer"]')
+        page.click('[data-act="open-composer"]:visible')
     original = page.input_value("#main-composer-input")
     count = len(writes)
     page.fill("#main-composer-input", "以後用繁體中文")
@@ -131,7 +131,7 @@ def check_workspace(page, call, writes):
     assert page.input_value("#global-search-input") == "報價"
     click("close-search")
     if not page.locator("#main-composer-input").count():
-        page.click('[data-act="open-composer"]')
+        page.click('[data-act="open-composer"]:visible')
     page.fill("#main-composer-input", original)
     if page.locator('[data-act="close-composer"]').count():
         page.click('[data-act="close-composer"]')
@@ -181,7 +181,7 @@ def check_workspace(page, call, writes):
     assert page.locator(".decision-facts s").inner_text() == "採用按月"
     click("close-sheet")
     page.click('.nav-btn:visible[data-tab="home"]')
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     page.click("#composer-preview-details summary")
     page.fill("#composer-project", "測試案")
     page.check("#composer-decisions")
@@ -371,6 +371,8 @@ def measure():
                 call("profile", body=fields)
                 page.reload()
                 page.click('.nav-btn:visible[data-tab="muse"]')
+                if page.viewport_size["width"] < 700:
+                    page.locator(".main-muse .asst-more > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
                 panel = page.locator(".main-muse .profile-check")
                 panel.locator("summary").click()
                 panel.get_by_text(expected, exact=True).wait_for()
@@ -402,30 +404,51 @@ def measure():
             for width in (320, 393, 728, 1280):
                 page.set_viewport_size({"width": width, "height": 659})
                 positions = []
-                for tab in ("home", "artifacts", "brain", "muse"):
+                tabs = (
+                    ("home", "tasks", "artifacts", "muse")
+                    if width < 700
+                    else ("home", "artifacts", "brain", "muse")
+                )
+                for tab in tabs:
                     page.click(f'.nav-btn:visible[data-tab="{tab}"]')
-                    controls = page.locator(".workspace-bar button:visible").evaluate_all("""buttons =>
-                      buttons.map(b => {
-                        const r = b.getBoundingClientRect();
-                        return [r.x, r.y, r.width, r.height, b.getAttribute('aria-label'),
-                                b.scrollWidth <= b.clientWidth, r.right <= innerWidth];
-                      })""")
-                    assert [c[4] for c in controls[-3:]] == ["分級通知", "切換主題", "新增交辦"]
-                    assert all(c[2] >= 44 and c[3] >= 44 and all(c[4:]) for c in controls), controls
-                    assert len({c[1] for c in controls}) == 1, controls
-                    positions.append([c[0] for c in controls])
-                assert all(row == positions[0] for row in positions), (width, positions)
-                for theme in ("glass", "light", "dark"):
+                    if width >= 700:
+                        controls = page.locator(".workspace-bar button:visible").evaluate_all("""buttons =>
+                          buttons.map(b => {
+                            const r = b.getBoundingClientRect();
+                            return [r.x, r.y, r.width, r.height, b.getAttribute('aria-label'),
+                                    b.scrollWidth <= b.clientWidth, r.right <= innerWidth];
+                          })""")
+                        assert [c[4] for c in controls[-3:]] == ["分級通知", "切換主題", "新增交辦"]
+                        assert all(c[2] >= 44 and c[3] >= 44 and all(c[4:]) for c in controls), controls
+                        assert len({c[1] for c in controls}) == 1, controls
+                        positions.append([c[0] for c in controls])
+                    else:
+                        nav_controls = page.locator(".mobile-nav .nav-btn:visible").evaluate_all("""buttons =>
+                          buttons.map(b => {
+                            const r = b.getBoundingClientRect();
+                            return [r.width, r.height, r.right <= innerWidth];
+                          })""")
+                        assert len(nav_controls) == 4 and all(w >= 44 and h >= 44 and ok for w, h, ok in nav_controls), nav_controls
+                if width >= 700:
+                    assert all(row == positions[0] for row in positions), (width, positions)
+                for theme in ("warm", "glass", "light", "dark"):
                     while page.locator("html").get_attribute("data-theme") != theme:
-                        page.locator('[data-act="toggle-theme"]').evaluate("e=>e.click()")
+                        btn = page.locator('[data-act="toggle-theme"]').first
+                        btn.evaluate("e=>e.click()")
                     page.wait_for_timeout(100)
                     page.click('.nav-btn:visible[data-tab="muse"]')
+                    if width < 700:
+                        # Mobile puts add-muse inside the single quiet overflow menu (unslop A3)
+                        page.locator(".asst-head-menu > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
                     a_ok = page.evaluate("""() => {
                       const a=document.querySelector('[data-sheet="add-muse"]');
                       if(!a)return false;const r=a.getBoundingClientRect();
                       return r.top>=0 && r.bottom<=innerHeight && a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
                     }""")
-                    page.click('[data-act="open-composer"]')
+                    if width < 700:
+                        page.locator(".asst-head-menu > summary").evaluate("e => { if (e.parentElement.open) e.click(); }")
+                        page.click('.nav-btn:visible[data-tab="home"]')
+                    page.click('[data-act="open-composer"]:visible')
                     page.wait_for_timeout(220)
                     m_obj = page.evaluate("""() => {
                       const s=document.querySelector('#composer-submit-btn'), b=s.getBoundingClientRect();
@@ -458,7 +481,7 @@ def measure():
             )
             page.set_viewport_size({"width": 393, "height": 659})
             page.click('.nav-btn:visible[data-tab="home"]')
-            page.click('[data-act="open-composer"]')
+            page.click('[data-act="open-composer"]:visible')
             page.fill("#main-composer-input", "保留未送出的草稿")
             page.mouse.click(2, 2)
             assert page.locator("#main-composer-input").is_visible()
@@ -472,13 +495,15 @@ def measure():
             page.click('.nav-btn:visible[data-tab="muse"]')
             opened = False
             if add.count():
+                if page.viewport_size["width"] < 700:
+                    page.locator(".asst-head-menu > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
                 add.first.click()
                 opened = page.locator('[data-act="submit-add-muse"]').is_visible()
                 page.reload()
             page.click('.nav-btn:visible[data-tab="muse"]')
             record("add", "journey", home=home, manage=add.count(), opens=opened)
             page.click('.nav-btn:visible[data-tab="home"]')
-            page.click('[data-act="open-composer"]')
+            page.click('[data-act="open-composer"]:visible')
             page.fill("#main-composer-input", "比較兩份報價")
             page.click('[data-act="set-verb"][data-val="ask"]')
             assert page.input_value("#main-composer-input") == ""
@@ -492,11 +517,11 @@ def measure():
             page.click('[data-act="pause-all"]')
             page.wait_for_selector('[data-act="resume-all"]')
             page.click('.nav-btn:visible[data-tab="home"]')
-            page.click('[data-act="open-composer"]')
+            page.click('[data-act="open-composer"]:visible')
             assert page.locator("#composer-submit-btn").is_disabled()
             page.click('[data-act="close-composer"]')
             page.click('[data-act="resume-all"]')
-            page.click('[data-act="open-composer"]')
+            page.click('[data-act="open-composer"]:visible')
             page.wait_for_selector("#composer-submit-btn:enabled")
             call("sleep")
             page.locator('[data-act="refresh"]').first.evaluate("e=>e.click()")
@@ -532,6 +557,8 @@ def measure():
                 call("ask")
                 page.reload()
                 page.wait_for_selector("main")
+                if page.viewport_size["width"] < 700 and page.locator(".focus-more > summary").count():
+                    page.locator(".focus-more > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
                 text = page.locator("main").inner_text()
                 record(
                     "question",
@@ -544,7 +571,7 @@ def measure():
                         "es=>es.some(e=>e.getBoundingClientRect().top<innerHeight-140)"
                     ),
                 )
-                page.click(".decision-spotlight summary")
+                page.locator(".decision-spotlight details summary").last.click()
                 page.click('[data-when="delivery"]')
                 page.wait_for_selector('[data-later="0"]')
                 assert "新交件時" in page.locator("main").inner_text()
@@ -578,8 +605,8 @@ def measure():
                 assert "保留桌面草稿" in desk.locator(".stale-reply").inner_text()
                 assert not desk.locator('[data-act="answer-q"]').count()
                 assert sum(path.endswith("/answer") for path, _ in writes) == 1
-                page.click('[data-act="open-composer"]')
-                desk.click('[data-act="open-composer"]')
+                page.click('[data-act="open-composer"]:visible')
+                desk.click('[data-act="open-composer"]:visible')
                 page.fill("#main-composer-input", "手機草稿")
                 for tab in (page, desk):
                     tab.locator("#composer-preview-details summary").first.click()
@@ -620,7 +647,12 @@ def measure():
                 page.wait_for_selector('[data-act="submit-revise"]:disabled')
                 call("done")
                 page.reload()
-                page.click('[data-act="toggle-search"]')
+                if page.viewport_size["width"] < 700:
+                    page.click('.nav-btn:visible[data-tab="muse"]')
+                    page.locator(".asst-head-menu > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
+                    page.locator('.asst-head-menu [data-act="toggle-search"]').click()
+                else:
+                    page.click('[data-act="toggle-search"]')
                 page.fill("#global-search-input", "找今天的報價")
                 assert (
                     page.locator('.search-panel [data-act="open-artifact"]').count()
@@ -714,10 +746,15 @@ def measure():
                 assert not page.locator("#room-preview").count()
                 page.click('[data-act="close-sheet"]')
                 page.click('.nav-btn:visible[data-tab="home"]')
-                page.click('[data-act="open-composer"]')
+                page.click('[data-act="open-composer"]:visible')
                 page.fill("#main-composer-input", "完全獨立的私人草稿")
                 page.click('[data-act="close-composer"]')
-                page.click('[data-act="toggle-search"]')
+                if page.viewport_size["width"] < 700:
+                    page.click('.nav-btn:visible[data-tab="muse"]')
+                    page.locator(".asst-head-menu > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
+                    page.locator('.asst-head-menu [data-act="toggle-search"]').click()
+                else:
+                    page.click('[data-act="toggle-search"]')
                 page.fill("#global-search-input", "報價")
                 page.locator('.search-panel [data-act="artifact-copy"]').first.click()
                 assert page.input_value("#main-composer-input") == ""
@@ -728,8 +765,8 @@ def measure():
                 assert len(posted) == 1
                 call("public-result")
                 page.reload()
-                page.locator(".flat-row").filter(has_text="私人標題").locator(
-                    '[data-act="open-artifact"]'
+                page.locator('.today-resume-card[data-act="open-artifact"]').filter(has_text="私人標題").or_(
+                    page.locator(".flat-row").filter(has_text="私人標題").locator('[data-act="open-artifact"]')
                 ).first.click()
                 page.wait_for_selector(".seg-chk")
                 page.wait_for_timeout(300)
@@ -749,6 +786,8 @@ def measure():
                 page.click('.nav-btn:visible[data-tab="home"]')
                 check_workspace(page, call, writes)
                 page.click('.nav-btn:visible[data-tab="muse"]')
+                if page.viewport_size["width"] < 700:
+                    page.locator(".main-muse .asst-more > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
                 page.locator("summary").filter(has_text="原生資料 ·").first.click()
                 page.once("dialog", lambda d: d.accept())
                 page.click('[data-act="profile-sync"][data-enabled="0"]')
@@ -759,11 +798,11 @@ def measure():
                 assert "報價助理" in page.inner_text("main")
                 assert not page.locator("main img").count()
                 page.click('.nav-btn:visible[data-tab="home"]')
-                page.click('[data-act="open-composer"]')
+                page.click('[data-act="open-composer"]:visible')
                 page.fill("#main-composer-input", "僅交給小禾的私人草稿")
                 call("rebind")
                 page.locator('[data-act="refresh"]').first.evaluate("e=>e.click()")
-                page.locator(".mobile-agent:visible, .agent-chip:visible").filter(has_text="另一位").wait_for()
+                page.locator('.mobile-agent:visible, .agent-chip:visible, .today-avatar-btn:visible[aria-label*="另一位"]').filter(has_text="另一位").or_(page.locator('.today-avatar-btn:visible[aria-label*="另一位"]')).first.wait_for()
                 for _ in range(2):
                     previous = page.locator("#main-composer-input").element_handle()
                     page.evaluate(

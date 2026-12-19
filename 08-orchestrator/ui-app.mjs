@@ -184,7 +184,13 @@ export function buildUiClientScript(labelsJson) {
     theme: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
     refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
     back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
-    share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-7"/><path d="m16 6-4-4-4 4M12 2v13"/></svg>'
+    share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-7"/><path d="m16 6-4-4-4 4M12 2v13"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/></svg>',
+    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+    circle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
   };
 
   const BRAND_MARK = '<img class="brand-logo" alt="OmniMuse" src="' + LABELS.logo + '">';
@@ -209,6 +215,12 @@ export function buildUiClientScript(labelsJson) {
     if (image && /^data:image\\/(png|jpeg|webp);base64,/.test(image)) {
       return '<img class="' + cls + '" src="' + esc(image) + '" alt="' + esc(name) +
         (web ? ' 的 Muse 網頁頭像' : ' 的原生頭像') + '">';
+    }
+    const key = String(id || '').toLowerCase();
+    const disabled = activeBinding(id)?.profileDisabled;
+    const fallbackImg = !disabled && LABELS.avatars && (key === 'omi' ? LABELS.avatars.omi : (key === 'mochi' || /麻糬/.test(name) ? LABELS.avatars.mochi : ''));
+    if (fallbackImg && /^data:image\\/jpeg;base64,/.test(fallbackImg)) {
+      return '<img class="' + cls + ' avatar-illust" src="' + esc(fallbackImg) + '" alt="' + esc(name) + ' 的角色插畫（未取得原生頭像）">';
     }
     return '<span class="' + cls + ' monogram" aria-label="名稱縮寫，未取得原生頭像">' +
       esc(Array.from(name.trim())[0] || '？') + '</span>';
@@ -375,7 +387,7 @@ export function buildUiClientScript(labelsJson) {
     for (const panel of root.querySelectorAll('.profile-check')) {
       const status = panel.querySelector('.profile-state[data-decode]');
       if (!status) continue;
-      const image = panel.closest('.main-muse,.other-muse,.inline-row')?.querySelector('img.avatar-svg');
+      const image = panel.closest('.main-muse,.other-muse,.inline-row')?.querySelector('img.avatar-svg:not(.avatar-illust)');
       const finish = ok => {
         if (!panel.isConnected) return;
         status.removeAttribute('data-decode');
@@ -404,6 +416,15 @@ export function buildUiClientScript(labelsJson) {
     return d.toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
+  function fmtTimeShort(val) {
+    if (val == null || val === '') return '—';
+    const raw = (typeof val === 'object') ? (val.due ?? val.at ?? '') : val;
+    if (raw == null || raw === '') return '—';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return String(raw);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
   function normSearch(s) {
     return String(s || '')
       .replace(/[！-～]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
@@ -422,8 +443,8 @@ export function buildUiClientScript(labelsJson) {
     theme: (function() {
       try {
         const saved = localStorage.getItem(THEME_KEY);
-        return ['glass', 'light', 'dark'].includes(saved) ? saved : 'glass';
-      } catch { return 'glass'; }
+        return ['warm', 'glass', 'light', 'dark'].includes(saved) ? saved : 'warm';
+      } catch { return 'warm'; }
     })(),
     tab: 'home', // home | tasks | artifacts | muse
     composerOpen: false,
@@ -505,7 +526,7 @@ export function buildUiClientScript(labelsJson) {
     document.documentElement.dataset.columns = state.preferences.columns || 'balanced';
     document.documentElement.dataset.accent = state.preferences.accent || 'gold';
     document.documentElement.dataset.surface = state.preferences.surface || 'plain';
-    const theme = ['glass', 'light', 'dark'].includes(state.theme) ? state.theme : 'glass';
+    const theme = ['warm', 'glass', 'light', 'dark'].includes(state.theme) ? state.theme : 'warm';
     document.documentElement.setAttribute('data-theme', theme);
   }
 
@@ -1082,6 +1103,7 @@ export function buildUiClientScript(labelsJson) {
   }
 
   function renderHome() {
+    const phone = isPhone();
     const pid = primaryId();
     const pName = workerLabel(pid);
     const pBind = activeBinding(pid);
@@ -1101,7 +1123,36 @@ export function buildUiClientScript(labelsJson) {
       grantApprovals.length ? '有借用申請等你確認' :
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
       (state.preferences.greeting || '目前沒有等你拍板的事。');
-    const heading = '<div class="mobile-agent">' + portrait(pid,false) + esc(pName) + ' · ' + connection + '</div><div class="section-bar mt-0 page-heading"><h1>今日待決</h1>' +
+
+    const now = new Date();
+    const hour = now.getHours();
+    const greetingWord = hour < 12 ? '早安' : hour < 18 ? '午安' : '晚上好';
+    const settings = personalSettings();
+    const userName = settings.name || '';
+    const avatarStrip = ownWorkers().slice(0, 3).map(w => {
+      const b = activeBinding(w.id);
+      const live = isLiveBinding(b);
+      const ready = isReadyBinding(b);
+      const dotCls = live ? 'live' : ready ? 'idle' : 'off';
+      const stLabel = live ? '在線' : ready ? '待命' : '未連線';
+      return '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" title="' +
+        esc(workerLabel(w.id)) + ' · ' + stLabel + '" aria-label="' +
+        esc(workerLabel(w.id)) + ' · ' + stLabel + '">' +
+        portrait(w.id, false) + '<span class="avatar-dot ' + dotCls + '" aria-hidden="true"></span></button>';
+    }).join('');
+
+    const mobileHero = '<header class="today-hero-bar">' +
+      '<div class="today-title-group">' +
+        '<h1 class="today-greeting">今天</h1>' +
+        '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + (userName ? esc(userName) : greetingWord) + '</span>' +
+      '</div>' +
+      '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
+      '</header>' +
+      (paused ? '<div class="alert-banner danger"><div class="alert-body">' + esc(state.summary.paused.reason || '派工暫停') +
+        '</div><button type="button" class="btn-secondary" data-act="resume-all">恢復全域派工</button></div>' : '');
+
+    const heading = phone ? mobileHero :
+      '<div class="mobile-agent">' + portrait(pid,false) + esc(pName) + ' · ' + connection + '</div><div class="section-bar mt-0 page-heading"><h1>今日待決</h1>' +
       '<div class="action-cluster">' +
       '<button class="btn-ghost" data-act="go-tab" data-tab="tasks">任務與排程 ›</button></div></div>' +
       (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '') +
@@ -1133,43 +1184,96 @@ export function buildUiClientScript(labelsJson) {
       leftCol += '<h2 class="sr-only">現在需要你決定</h2>';
       for (const q of decisions.slice(0, 1)) {
         const rd = state.replyDrafts[q.qKey] || { text: '', conflict: '' };
-        leftCol += '<section class="decision-spotlight" aria-label="待決追問">' +
-          '<div class="decision-head">' +
-            '<span class="status-tag warm">等你決定 · ' + esc(workerLabel(q.worker)) + '</span>' +
-            '<span class="muted tabular">' + fmtTime(q.askedAt) + '</span>' +
-          '</div>' +
-          '<h3>' + esc(q.question) + '</h3>' +
-          '<div class="decision-facts">' +
-            '<div>' + esc(q.title) + '</div>' +
-            [['原因', q.context?.reason], ['建議', q.context?.recommendation], ['採用影響', q.context?.impact],
-              ['延後代價', q.context?.delayCost]].map(([label,value]) =>
-                '<div><strong>' + label + '</strong>　' + esc(value || '尚未提供') + '</div>').join('') +
-          '</div>' +
-          (rd.conflict ? '<div class="alert-banner danger" role="alert"><div class="alert-body"><strong>偵測到回覆衝突（他端可能已先處理）</strong><p>' + esc(rd.conflict) + '。你剛才輸入的草稿已保留在下方。</p></div></div>' : '') +
-          (q.options && q.options.length
-            ? '<div class="action-cluster" role="group" aria-label="建議選項，點選只填入草稿">' +
-                q.options.map(opt =>
-                  '<button type="button" class="btn-secondary" data-act="pick-q-opt" data-task="' + esc(q.qKey) + '" data-val="' + esc(opt) + '" aria-pressed="' + (rd.text === opt) + '">' +
-                    '<strong>' + esc(opt) + '</strong>' +
-                  '</button>'
-                ).join('') +
-              '</div>'
-            : '') +
-          '<label class="field-label mt-sm">選項只會填入草稿，送出前可修改' +
-            '<input type="text" class="text-input reply-input" data-task="' + esc(q.qKey) + '" value="' + esc(rd.text) + '" placeholder="輸入回覆內容或點選上方建議…">' +
-          '</label>' +
-          '<div class="action-cluster mt-md">' +
-            '<button type="button" class="btn-primary" data-act="answer-q" data-qkey="' + esc(q.qKey) + '" data-task="' + esc(q.taskId) + '" data-req="' + esc(q.requestId) + '">送出決定</button>' +
-            '<button type="button" class="btn-secondary" data-act="defer-q" data-qkey="' + esc(q.qKey) + '" data-later="1">延後 1 小時</button>' +
-            '<button type="button" class="btn-ghost" data-act="open-task" data-task="' + esc(q.taskId) + '">看任務討論</button>' +
-          '</div>' +
-          '<details class="inline-details"><summary>其他提醒時間與條件</summary><div class="action-cluster">' +
-            [['tonight','今晚 20:00'],['tomorrow','明早 09:00'],['delivery','下一份新交件時，最晚明早']].map(([when,title]) =>
-              '<button class="btn-ghost" data-act="defer-q" data-later="1" data-when="' + when + '" data-qkey="' + esc(q.qKey) + '">' + title + '</button>').join('') +
-            '<label>裝置時間<input id="defer-time" class="text-input" type="datetime-local"></label>' +
-            '<button class="btn-secondary" data-act="defer-q" data-later="1" data-when="custom" data-qkey="' + esc(q.qKey) + '">指定時間</button></div>' +
-            '<small>只延後提醒，不批准或解除限制。</small></details>' +
-        '</section>';
+        if (phone) {
+          const subText = q.context?.delayCost || q.context?.impact || q.context?.recommendation || q.title;
+          const opts = Array.isArray(q.options) ? q.options : [];
+          const primaryOpt = opts[0] || '';
+          const secondaryOpt = opts[1] || '';
+          const stackCta = Math.max(primaryOpt.length, secondaryOpt.length) > 6;
+          leftCol += '<section class="decision-spotlight today-focus-card" aria-label="待決追問">' +
+            '<div class="decision-head">' +
+              '<span class="status-tag warm">' + esc(workerLabel(q.worker)) + ' 等你決定</span>' +
+              '<span class="muted tabular">' + fmtTime(q.askedAt) + '</span>' +
+            '</div>' +
+            '<h2 class="focus-title">' + esc(q.question) + '</h2>' +
+            '<p class="focus-sub">' + esc(subText) + '</p>' +
+            (rd.conflict ? '<div class="alert-banner danger" role="alert"><div class="alert-body"><strong>偵測到回覆衝突（他端可能已先處理）</strong><p>' + esc(rd.conflict) + '。你剛才輸入的草稿已保留在下方。</p></div></div>' : '') +
+            '<div class="focus-cta-row' + (stackCta ? ' stacked' : '') + '" role="group" aria-label="主要決定選項">' +
+              (primaryOpt
+                ? '<button type="button" class="btn-primary focus-pill" data-act="pick-q-opt" data-task="' + esc(q.qKey) + '" data-val="' + esc(primaryOpt) + '" aria-pressed="' + (rd.text === primaryOpt) + '">' + esc(primaryOpt) + '</button>'
+                : '<button type="button" class="btn-primary focus-pill" data-act="open-task" data-task="' + esc(q.taskId) + '">立即決定</button>') +
+              (secondaryOpt
+                ? '<button type="button" class="btn-secondary focus-pill" data-act="pick-q-opt" data-task="' + esc(q.qKey) + '" data-val="' + esc(secondaryOpt) + '" aria-pressed="' + (rd.text === secondaryOpt) + '">' + esc(secondaryOpt) + '</button>'
+                : '<button type="button" class="btn-secondary focus-pill" data-act="open-task" data-task="' + esc(q.taskId) + '">看任務討論</button>') +
+            '</div>' +
+            '<details class="inline-details focus-more"' + (rd.text || rd.conflict || state.focusQuestion === q.taskId ? ' open' : '') + '>' +
+              '<summary>' + (rd.text ? '確認草稿並送出決定' : '自訂回覆、依據與延後提醒') + '</summary>' +
+              '<div class="decision-facts">' +
+                '<div>' + esc(q.title) + '</div>' +
+                [['原因', q.context?.reason], ['建議', q.context?.recommendation], ['採用影響', q.context?.impact],
+                  ['延後代價', q.context?.delayCost]].map(([label,value]) =>
+                    '<div><strong>' + label + '</strong>　' + esc(value || '尚未提供') + '</div>').join('') +
+              '</div>' +
+              (opts.length > 2
+                ? '<div class="action-cluster mb-sm">' + opts.slice(2).map(opt =>
+                    '<button type="button" class="btn-secondary" data-act="pick-q-opt" data-task="' + esc(q.qKey) + '" data-val="' + esc(opt) + '" aria-pressed="' + (rd.text === opt) + '">' + esc(opt) + '</button>'
+                  ).join('') + '</div>'
+                : '') +
+              '<label class="field-label mt-sm">選項只會填入草稿，送出前可修改' +
+                '<input type="text" class="text-input reply-input" data-task="' + esc(q.qKey) + '" value="' + esc(rd.text) + '" placeholder="輸入回覆內容或點選上方建議…">' +
+              '</label>' +
+              '<div class="action-cluster mt-md">' +
+                '<button type="button" class="btn-primary" data-act="answer-q" data-qkey="' + esc(q.qKey) + '" data-task="' + esc(q.taskId) + '" data-req="' + esc(q.requestId) + '">送出決定</button>' +
+                '<button type="button" class="btn-secondary" data-act="defer-q" data-qkey="' + esc(q.qKey) + '" data-later="1">延後 1 小時</button>' +
+                '<button type="button" class="btn-ghost" data-act="open-task" data-task="' + esc(q.taskId) + '">看任務討論</button>' +
+              '</div>' +
+              '<details class="inline-details"><summary>其他提醒時間與條件</summary><div class="action-cluster">' +
+                [['tonight','今晚 20:00'],['tomorrow','明早 09:00'],['delivery','下一份新交件時，最晚明早']].map(([when,title]) =>
+                  '<button class="btn-ghost" data-act="defer-q" data-later="1" data-when="' + when + '" data-qkey="' + esc(q.qKey) + '">' + title + '</button>').join('') +
+                '<label>裝置時間<input id="defer-time" class="text-input" type="datetime-local"></label>' +
+                '<button class="btn-secondary" data-act="defer-q" data-later="1" data-when="custom" data-qkey="' + esc(q.qKey) + '">指定時間</button></div>' +
+                '<small>只延後提醒，不批准或解除限制。</small></details>' +
+            '</details>' +
+          '</section>';
+        } else {
+          leftCol += '<section class="decision-spotlight" aria-label="待決追問">' +
+            '<div class="decision-head">' +
+              '<span class="status-tag warm">等你決定 · ' + esc(workerLabel(q.worker)) + '</span>' +
+              '<span class="muted tabular">' + fmtTime(q.askedAt) + '</span>' +
+            '</div>' +
+            '<h3>' + esc(q.question) + '</h3>' +
+            '<div class="decision-facts">' +
+              '<div>' + esc(q.title) + '</div>' +
+              [['原因', q.context?.reason], ['建議', q.context?.recommendation], ['採用影響', q.context?.impact],
+                ['延後代價', q.context?.delayCost]].map(([label,value]) =>
+                  '<div><strong>' + label + '</strong>　' + esc(value || '尚未提供') + '</div>').join('') +
+            '</div>' +
+            (rd.conflict ? '<div class="alert-banner danger" role="alert"><div class="alert-body"><strong>偵測到回覆衝突（他端可能已先處理）</strong><p>' + esc(rd.conflict) + '。你剛才輸入的草稿已保留在下方。</p></div></div>' : '') +
+            (q.options && q.options.length
+              ? '<div class="action-cluster" role="group" aria-label="建議選項，點選只填入草稿">' +
+                  q.options.map(opt =>
+                    '<button type="button" class="btn-secondary" data-act="pick-q-opt" data-task="' + esc(q.qKey) + '" data-val="' + esc(opt) + '" aria-pressed="' + (rd.text === opt) + '">' +
+                      '<strong>' + esc(opt) + '</strong>' +
+                    '</button>'
+                  ).join('') +
+                '</div>'
+              : '') +
+            '<label class="field-label mt-sm">選項只會填入草稿，送出前可修改' +
+              '<input type="text" class="text-input reply-input" data-task="' + esc(q.qKey) + '" value="' + esc(rd.text) + '" placeholder="輸入回覆內容或點選上方建議…">' +
+            '</label>' +
+            '<div class="action-cluster mt-md">' +
+              '<button type="button" class="btn-primary" data-act="answer-q" data-qkey="' + esc(q.qKey) + '" data-task="' + esc(q.taskId) + '" data-req="' + esc(q.requestId) + '">送出決定</button>' +
+              '<button type="button" class="btn-secondary" data-act="defer-q" data-qkey="' + esc(q.qKey) + '" data-later="1">延後 1 小時</button>' +
+              '<button type="button" class="btn-ghost" data-act="open-task" data-task="' + esc(q.taskId) + '">看任務討論</button>' +
+            '</div>' +
+            '<details class="inline-details"><summary>其他提醒時間與條件</summary><div class="action-cluster">' +
+              [['tonight','今晚 20:00'],['tomorrow','明早 09:00'],['delivery','下一份新交件時，最晚明早']].map(([when,title]) =>
+                '<button class="btn-ghost" data-act="defer-q" data-later="1" data-when="' + when + '" data-qkey="' + esc(q.qKey) + '">' + title + '</button>').join('') +
+              '<label>裝置時間<input id="defer-time" class="text-input" type="datetime-local"></label>' +
+              '<button class="btn-secondary" data-act="defer-q" data-later="1" data-when="custom" data-qkey="' + esc(q.qKey) + '">指定時間</button></div>' +
+              '<small>只延後提醒，不批准或解除限制。</small></details>' +
+          '</section>';
+        }
       }
     }
 
@@ -1222,10 +1326,24 @@ export function buildUiClientScript(labelsJson) {
     const hiddenCount = allDels.filter(d => d.meta?.hidden).length;
 
     leftCol += '<div class="section-bar"><h2>接著做</h2>' +
-      (hiddenCount ? '<button type="button" class="btn-ghost" data-act="restore-hidden">復原已隱藏（' + hiddenCount + '）</button>' : '<span class="muted">從上次讀到的地方繼續</span>') +
-    '</div><div class="flat-list">';
+      (hiddenCount ? '<button type="button" class="btn-ghost" data-act="restore-hidden">復原已隱藏（' + hiddenCount + '）</button>' : (phone ? '' : '<span class="muted">從上次讀到的地方繼續</span>')) +
+    '</div><div class="' + (phone ? 'today-resume-list' : 'flat-list') + '">';
     if (!fallbackResume.length) {
       leftCol += '<div class="flat-row"><div class="row-main"><small>交件後就能從這裡接著讀。</small></div></div>';
+    } else if (phone) {
+      for (const d of fallbackResume.filter((item, index) => index < 5 || item.meta?.pinned)) {
+        leftCol += '<button type="button" class="today-resume-card" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">' +
+          '<span class="resume-title">' + esc(d.task.title) +
+            (!d.meta?.read ? ' <span class="status-tag warm">未讀</span>' : '') +
+            (d.meta?.pinned ? ' <span class="status-tag">釘選</span>' : '') +
+          '</span>' +
+          '<span class="resume-meta">' +
+            portrait(d.attempt.worker, false) +
+            '<span class="resume-worker">' + esc(workerLabel(d.attempt.worker)) + '</span>' +
+            '<span class="resume-time tabular">' + fmtTimeShort(d.attempt.updatedAt) + '</span>' +
+          '</span>' +
+        '</button>';
+      }
     } else {
       for (const d of fallbackResume.filter((item, index) => index < 5 || item.meta?.pinned)) {
         const pos = (d.meta?.position || 0) + 1;
@@ -1298,7 +1416,6 @@ export function buildUiClientScript(labelsJson) {
       '<label>提醒內容<input class="text-input" id="rem-label" maxlength="160" value="' + esc(state.reminderDraft.label) + '"></label>' +
       '<label>裝置時間<input class="text-input" id="rem-due" type="datetime-local" value="' + esc(state.reminderDraft.due) + '"></label>' +
       '<button class="btn-secondary" data-act="remind">建立提醒</button></details>';
-    const now = new Date();
     const midnight = new Date(now.getFullYear(),now.getMonth(),now.getDate());
     const morning = now.getHours()<12;
     const evening = now.getHours()>=18;
@@ -1318,12 +1435,18 @@ export function buildUiClientScript(labelsJson) {
           esc(d.task.title) + ' · v' + d.versionNum + '</button>').join('') : '') +
         (upcoming.length ? '<h3>' + (evening?'今天與明天':'今天與逾期提醒') + '</h3>' + upcoming.map(r=>
           '<p>' + fmtTime(r.at) + '　' + esc(r.title) + '</p>').join('') : '') + '</details>' : '';
-    const settings=personalSettings();
     const today=dailyCheckIn(settings,now);
     const checkin=today && (activeTasks.length || decisions.length || blockers.length) ?
       '<div class="decision-facts">'+esc(settings.name?settings.name+'，':'')+'今天還有哪些事要收尾？'+
       '<button class="btn-secondary" data-act="go-tab" data-tab="tasks">看進行中工作</button>'+
       '<button class="btn-ghost" data-act="checkin-dismiss" data-day="'+today+'">今天略過</button></div>':'';
+    if (phone) {
+      return heading + spotlight + checkin +
+        '<div class="today-resume-wrap">' + leftCol + '</div>' +
+        '<details class="inline-details today-more-section"><summary>進行中工作、排程與摘要（' + activeTasks.length + ' 件進行中）</summary>' +
+          digest + '<section class="glass-card">' + rightCol + '</section>' +
+        '</details>';
+    }
     return heading + spotlight + checkin + digest + '<div class="home-columns"><section class="glass-card">' +
       leftCol + '</section><section class="glass-card">' + rightCol + '</section></div>';
   }
@@ -1826,13 +1949,39 @@ export function buildUiClientScript(labelsJson) {
         const needsStopConfirm = cur && (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown');
         const scd = state.stopConfirmDrafts[task.taskId] || { confirmed: false, uncertain: true, shareable: false };
 
-        detailPane = '<div class="artifact-workspace">' +
+        detailPane = '<div class="artifact-workspace' + (isPhone() ? ' detail-mobile-chat' : '') + '">' +
           ('<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回任務清單') + '</button>') +
-          '<h2 class="mt-sm">' + esc(task.title) + '</h2>' +
-          '<div class="decision-head"><span class="status-tag">'+esc(taskStatusLabel(task))+'</span>'+
-            '<span class="muted">任務討論</span></div>' +
+          '<div class="chat-top-row">' + portrait(cur?.worker, false) +
+            '<div class="chat-top-meta"><h2 class="mt-0">' + esc(task.title) + '</h2>' +
+            '<div class="decision-head"><span class="status-tag">' + esc(taskStatusLabel(task)) + '</span>' +
+            '<span class="muted">' + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(task.updatedAt) + '</span></div></div></div>' +
+          (isPhone()
+            ? '<div class="chat-stream">' +
+                '<div class="chat-bubble user">' + esc(task.prompt) + '</div>' +
+                (task.answeredQuestions || []).map(aq =>
+                  '<div class="chat-bubble assistant"><div class="chat-bubble-meta">追問 · ' + fmtTimeShort(aq.answeredAt) + '</div><p class="reading">' + esc(aq.question) + '</p></div>' +
+                  '<div class="chat-bubble user">' + esc(aq.answer) + '</div>'
+                ).join('') +
+                (task.attempts || []).map((a, idx) =>
+                  '<div class="chat-bubble assistant">' +
+                    '<div class="chat-bubble-meta">' + esc(workerLabel(a.worker)) + ' · 第 ' + (idx + 1) + ' 輪 · ' + fmtTimeShort(a.updatedAt) + '</div>' +
+                    '<p class="reading">' + esc(a.summary || (a.error==='worker-blocked'?'助理暫時無法繼續':a.error) || taskStatusLabel({status:a.status})) + '</p>' +
+                  '</div>'
+                ).join('') +
+                (doneVer.length
+                  ? '<div class="result-card-preview">' +
+                      '<div class="result-card-head"><strong>' + esc(task.title) + '</strong><span class="status-tag ok">已交件 ' + doneVer.length + ' 版</span></div>' +
+                      '<p class="reading muted">' + esc((doneVer[doneVer.length - 1].summary || '').slice(0, 120)) + '</p>' +
+                      '<div class="action-cluster">' +
+                        '<button type="button" class="btn-primary" data-act="open-artifact" data-attempt="' + esc(doneVer[doneVer.length - 1].attemptId) + '">查看成果</button>' +
+                        '<button type="button" class="btn-secondary" data-act="desk-track-task" data-id="' + esc(task.taskId) + '">追蹤 30 天</button>' +
+                      '</div>' +
+                    '</div>'
+                  : '') +
+              '</div>'
+            : '') +
           conversationPanel(task,cur) +
-          '<p class="task-summary">'+esc(workerLabel(cur?.worker))+' · '+fmtTime(task.updatedAt)+'</p>'+
+          (isPhone() ? '' : '<p class="task-summary">'+esc(workerLabel(cur?.worker))+' · '+fmtTime(task.updatedAt)+'</p>')+
           (activeDecisions().some(q=>q.taskId===task.taskId) && task.pendingQuestion ? '<div class="decision-facts"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
             '</p><button class="btn-primary" data-act="focus-question" data-task="'+esc(task.taskId)+'">前往回答</button></div>':'')+
           (task.status==='blocked'?'<p class="task-warning">工作受阻。請先核對最後回報與外部結果，再決定下一步。</p>':'')+
@@ -1874,7 +2023,9 @@ export function buildUiClientScript(labelsJson) {
               '</div>'
             : '') +
           renderSupplements(task,cur) +
-          '<h3>原始委託與任務討論</h3>' +
+          (isPhone()
+            ? '<details class="inline-details mt-sm"><summary>原始委託與完整時間軸</summary>'
+            : '<h3>原始委託與任務討論</h3>') +
           '<div class="decision-facts"><p class="reading">' + esc(task.prompt) + '</p></div>' +
           '<ul class="timeline-list">' +
             (task.answeredQuestions || []).map(aq =>
@@ -1884,6 +2035,7 @@ export function buildUiClientScript(labelsJson) {
               '<li><span class="timeline-time">' + fmtTime(a.updatedAt) + '</span><strong>第 ' + (idx + 1) + ' 輪（' + esc(workerLabel(a.worker)) + ' · ' + esc(taskStatusLabel({status:a.status,attempts:[a],currentAttemptId:a.attemptId})) + '）：</strong>' + esc(a.summary || (a.error==='worker-blocked'?'助理暫時無法繼續':a.error) || taskStatusLabel({status:a.status})) + '</li>'
             ).join('') +
           '</ul>' +
+          (isPhone() ? '</details>' : '') +
         '</div>';
       }
     }
@@ -2210,6 +2362,131 @@ export function buildUiClientScript(labelsJson) {
         return '<h1>大腦與學習</h1><p>已停止同步，或目前記憶模式不讀取全域大腦。請核對助理與連線及工作資料設定。</p>'+renderLearning();
       return brainSection + renderLearning();
     }
+    if (isPhone()) {
+      const renderPhoneAsstCard = (w, isPrimary) => {
+        const b = activeBinding(w.id);
+        const rdy = isReadyBinding(b);
+        const live = isLiveBinding(b);
+        const web = webProfile(w.id);
+        const activeCount = ownRootTasks().filter(t =>
+          ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(t.status) &&
+          (t.attempts || []).some(a => a.attemptId === t.currentAttemptId && a.worker === w.id)
+        ).length;
+        const lastRaw = b?.lastSignalAt || b?.lastPollAt || null;
+        const lastLabel = lastRaw ? (Date.now() - Date.parse(lastRaw) < 120000 ? '剛剛回報' : fmtTimeShort(lastRaw) + ' 回報') : '';
+        const dotCls = live ? 'live' : rdy ? 'idle' : 'off';
+
+        const line1 = '<div class="asst-line ' + (live ? 'ok' : rdy ? 'warn' : 'muted') + '">' +
+          '<span class="asst-dot-box" aria-hidden="true"><span class="asst-dot ' + dotCls + '"></span></span>' +
+          '<span>' + (live ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? '等待查收 · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
+
+        const line2 = b?.identityKey
+          ? '<div class="asst-line ok"><span class="asst-ico">' + ICONS.check + '</span><span>身分已驗證</span></div>'
+          : (rdy && !live
+              ? '<div class="asst-line warn"><span class="asst-ico">' + ICONS.moon + '</span><span>可能曾休眠 · 雲端虛擬機休眠，非故障</span></div>'
+              : '<div class="asst-line muted"><span class="asst-ico">' + ICONS.circle + '</span><span>' + (rdy ? '僅任務配對 · 未綁官方 Gadget' : '尚未完成身分驗證') + '</span></div>');
+
+        const line3 = activeCount > 0
+          ? '<div class="asst-line ink"><span class="asst-ico">' + ICONS.tasks + '</span><span>正在處理 ' + activeCount + ' 項任務</span></div>'
+          : (web ? '<div class="asst-line muted"><span class="asst-ico">' + ICONS.globe + '</span><span>頭像來自 Muse 網頁（' + esc(web.name || web.alias || '') + '）</span></div>' : '');
+
+        const primaryBtn = rdy
+          ? '<button type="button" class="btn-primary asst-main-btn" data-act="pin-and-home" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">派工作</button>'
+          : (!b || (!b.paired && b.status === 'pairing')
+              ? '<button type="button" class="btn-primary asst-main-btn" data-act="pair-worker" data-worker="' + esc(w.id) + '">連接助理</button>'
+              : '<button type="button" class="btn-secondary asst-main-btn" data-act="pair-worker" data-worker="' + esc(w.id) + '">重新連接</button>');
+
+        const moreItems =
+          (isPrimary ? '<button type="button" class="btn-ghost" data-act="go-tab" data-tab="brain">大腦與學習</button>' : '') +
+          (isPrimary && rdy ? '<button type="button" class="btn-ghost" data-act="toggle-team" data-next="' + (!b.teamEnabled ? '1' : '0') + '">' + (b.teamEnabled ? '停用智慧分工' : esc(LABELS.enableTeam)) + '</button>' : '') +
+          (isPrimary && rdy && b.teamEnabled ? '<button type="button" class="btn-ghost" data-act="show-team-instr">顯示' + esc(LABELS.teamInstr) + '</button>' : '') +
+          (!isPrimary && rdy ? '<button type="button" class="btn-ghost" data-act="toggle-auto" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '" data-next="' + (!b.automatic ? '1' : '0') + '">' + (b.automatic ? '退出自動分工' : '允許自動分工') + '</button>' : '') +
+          (!isPrimary && rdy ? '<button type="button" class="btn-ghost" data-act="set-primary" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">設為主助理</button>' : '') +
+          (b && (b.paired || b.status !== 'pairing') ? '<button type="button" class="btn-danger" data-act="revoke-binding" data-bid="' + esc(b.bindingId) + '">解除連接</button>' : '');
+
+        return '<section class="glass-card asst-card ' + (isPrimary ? 'main-muse' : 'other-muse') + '">' +
+          '<div class="asst-head">' +
+            portrait(w.id, true) +
+            '<div class="asst-title-wrap">' +
+              '<div class="asst-name-row"><strong>' + esc(workerLabel(w.id)) + '</strong>' +
+                (isPrimary ? '<span class="status-tag">主助理</span>' : (b?.automatic ? '<span class="status-tag">自動分工</span>' : '')) +
+              '</div>' +
+              '<p class="muted">' + esc(w.specialty || (isPrimary ? '報價與策略助理' : '自有助理')) + '</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="asst-status-lines">' + line1 + line2 + line3 + '</div>' +
+          '<div class="asst-actions">' + primaryBtn +
+            '<details class="asst-more"><summary class="icon-btn asst-more-btn" aria-label="更多設定">' + ICONS.more + '</summary>' +
+              '<div class="asst-more-panel">' + moreItems + profileDetails(w.id) + '</div>' +
+            '</details>' +
+          '</div>' +
+          (isPrimary && state.teamInstruction
+            ? '<div class="decision-facts mt-sm"><strong>主助理' + esc(LABELS.teamInstr) + '：</strong><textarea class="composer-textarea mt-sm" readonly rows="4">' + esc(state.teamInstruction) + '</textarea><button type="button" class="btn-secondary mt-sm" data-act="copy-text" data-val="' + esc(state.teamInstruction) + '">複製協作指令</button></div>'
+            : '') +
+        '</section>';
+      };
+
+      const ownList = ownWorkers();
+      const sortedOwn = [...ownList.filter(w => w.id === pid), ...ownList.filter(w => w.id !== pid)];
+      const nowD = new Date();
+      const startOfDay = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate()).getTime();
+      const timelineRows = sortedOwn.map(w => {
+        const b = activeBinding(w.id);
+        const lastRaw = b?.lastSignalAt || b?.lastPollAt || null;
+        const ms = lastRaw ? Date.parse(lastRaw) : NaN;
+        const isToday = !Number.isNaN(ms) && ms >= startOfDay && ms < startOfDay + 86400000;
+        const hitHour = isToday ? new Date(ms).getHours() : -1;
+        const live = isLiveBinding(b);
+        let cells = '';
+        for (let h = 0; h < 24; h++) {
+          const cls = h === hitHour ? ('asst-tl-cell hit ' + (live ? 'live' : 'idle')) : 'asst-tl-cell';
+          cells += '<span class="' + cls + '"></span>';
+        }
+        return '<div class="asst-tl-row">' +
+          '<span class="asst-tl-name">' + esc(workerLabel(w.id)) + '</span>' +
+          '<div class="asst-tl-track" role="img" aria-label="' + esc(workerLabel(w.id)) + (isToday ? ' 今日最近回報於 ' + fmtTimeShort(ms) : ' 今日尚無回報') + '">' +
+            cells +
+          '</div>' +
+        '</div>';
+      }).join('');
+      const noticesCount = noticeBadge(state.library?.notices || [], state.preferences.notifications);
+
+      return '<div class="asst-page-head">' +
+          '<h1>助理</h1>' +
+          '<details class="asst-more asst-head-menu">' +
+            '<summary class="icon-btn asst-head-btn" aria-label="助理與工作區設定">' + ICONS.more + '</summary>' +
+            '<div class="asst-more-panel">' +
+              '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="add-muse">' + ICONS.plus + '<span>新增助理</span></button>' +
+              '<button type="button" class="btn-ghost" data-act="go-tab" data-tab="brain">' + ICONS.brain + '<span>大腦與學習</span></button>' +
+              '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="notif">' + ICONS.bell + '<span>通知中心' + (noticesCount ? '（' + noticesCount + '）' : '') + '</span></button>' +
+              '<button type="button" class="btn-ghost" data-act="toggle-search">' + ICONS.search + '<span>搜尋工作區</span></button>' +
+              '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">' + ICONS.sliders + '<span>工作資料與備份</span></button>' +
+              '<button type="button" class="btn-ghost" data-act="toggle-theme">' + ICONS.theme + '<span>切換主題外觀</span></button>' +
+            '</div>' +
+          '</details>' +
+        '</div>' +
+        sortedOwn.map((w, i) => renderPhoneAsstCard(w, i === 0)).join('') +
+        (lents.length ? '<h2 class="asst-subhead">朋友借用助手</h2>' + lents.map(w =>
+          '<section class="glass-card asst-card"><div class="asst-head">' + portrait(w.id, true) +
+            '<div class="asst-title-wrap"><div class="asst-name-row"><strong>' + esc(workerLabel(w.id)) + '</strong><span class="status-tag neutral">借用</span></div>' +
+            '<p class="muted">正式接單關閉 · 待驗證記憶隔離</p></div></div></section>'
+        ).join('') : '') +
+        '<section class="glass-card asst-timeline-card">' +
+          '<div class="asst-tl-head"><strong>今日回報紀錄</strong><span class="muted">僅標記最近一次</span></div>' +
+          timelineRows +
+          '<div class="asst-tl-axis tabular"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>' +
+          '<p class="asst-tl-note muted">完整 24 小時在線區間待後端累積歷史紀錄。</p>' +
+        '</section>' +
+        '<details class="inline-details mt-sm"><summary>朋友邀請與成員（/app）</summary>' +
+          '<div class="action-cluster mb-sm"><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button></div>' +
+          '<div class="flat-list">' +
+            ((state.membersData?.invites || []).filter(i => i.usable).slice(0, 5).map(inv =>
+              '<div class="flat-row row-wrap"><div class="row-main"><strong>邀請：' + esc(inv.label || '朋友邀請') + '</strong><small>有效至 ' + fmtTime(inv.expiresAt) + '</small></div>' +
+              '<button type="button" class="btn-danger" data-act="revoke-invite" data-id="' + esc(inv.inviteId) + '">撤銷</button></div>'
+            ).join('') || '<div class="flat-row"><div class="row-main"><small>尚無使用中的朋友邀請碼。</small></div></div>') +
+          '</div>' +
+        '</details>';
+    }
     return '<div class="section-bar mt-0">' +
       '<h1>助理與連線</h1>' +
       '<div class="action-cluster">' +
@@ -2524,7 +2801,7 @@ export function buildUiClientScript(labelsJson) {
         '<p class="muted mb-md">偏好優先順序：本次 ＞ 專案 ＞ 助理 ＞ 個人 ＞ 開源中性預設。僅控制 OmniMuse 工作區，不動原生記憶。</p>' +
 
         '<details class="inline-details"><summary>外觀與每日摘要 · 僅此裝置</summary>' +
-        '<div class="action-cluster">主題質感' + [['glass','清透玻璃'],['light','晨光紙感'],['dark','深邃夜幕']].map(([k,l])=>
+        '<div class="action-cluster">主題質感' + [['warm','暖光毛絨'],['glass','清透玻璃'],['light','晨光紙感'],['dark','深邃夜幕']].map(([k,l])=>
           '<button type="button" class="pill-btn" data-act="set-theme" data-val="' + k + '" aria-pressed="' + (state.theme === k) + '">' + l + '</button>').join('') + '</div>' +
         [['accent','主題色',[['gold','香檳金'],['mint','薄荷綠'],['iris','鳶尾紫']]],
          ['surface','背景',[['plain','純色'],['dotted','點陣']]],
@@ -2836,6 +3113,18 @@ export function buildUiClientScript(labelsJson) {
       '<button class="nav-btn' + (active===id ? ' active" aria-current="page' : '') +
       '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
       (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
+    const activeTasksCount = ownRootTasks().filter(t => ['queued','dispatched','in_progress','waiting_input'].includes(t.status)).length;
+    const mobilePages = [
+      ['home','今天',attnCount,ICONS.home],
+      ['tasks','任務',activeTasksCount,ICONS.tasks],
+      ['artifacts','成果',unreadCount,ICONS.artifacts],
+      ['muse','助理',anyOfflineOwn ? '!' : '',ICONS.muse]
+    ];
+    const mobileActive = state.tab === 'brain' ? 'muse' : state.tab;
+    const mobileNavigation = mobilePages.map(([id,label,count,ico]) =>
+      '<button class="nav-btn' + (mobileActive===id ? ' active" aria-current="page' : '') +
+      '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
+      (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
     const sidebar = '<aside class="sidebar"><div><div class="brand">' + BRAND_MARK +
       'OmniMuse</div><nav class="nav-list" aria-label="主要導覽">' + navigation + '</nav></div>' +
       '<div class="sidebar-foot"><div class="mini-label">你的主助理</div>' +
@@ -2870,13 +3159,17 @@ export function buildUiClientScript(labelsJson) {
     const scroll = previousDetail?.dataset.key === detailKey ? previousDetail.scrollTop : 0;
     state.renderedDeskRevision = state.summary?.desk?.revision;
     const modalHtml = state.brainDrawer ? renderBrainDrawer() : (state.composerOpen ? renderComposerDrawer() : '');
+    const mobileFab = (!sheetContent && !state.mobileDetail && !modalHtml && ['home', 'tasks', 'artifacts'].includes(state.tab))
+      ? '<button type="button" class="btn-primary mobile-fab" data-act="open-composer" aria-label="新增交辦"><span aria-hidden="true">＋</span>交辦</button>'
+      : '';
     document.body.classList.toggle('modal-open', Boolean(modalHtml));
-    root.innerHTML = '<div class="app-shell" data-theme="' + state.theme + '">' +
+    root.innerHTML = '<div class="app-shell" data-theme="' + state.theme + '" data-tab="' + esc(state.tab) + '"' + (state.mobileDetail ? ' data-detail="1"' : '') + '>' +
       '<div class="ambient-bg" aria-hidden="true"><div class="ribbon-arc"></div><div class="ribbon-glow"></div></div>' +
       '<div class="glass-window-frame"><div class="layout">' + sidebar +
       '<div class="workspace">' + toolbar + renderSearchPanel() +
       '<main>' + alertsHtml + stageContent + '</main></div></div></div>' +
-      '<nav class="mobile-nav" aria-label="手機導覽">' + navigation + '</nav></div>' +
+      mobileFab +
+      '<nav class="mobile-nav" aria-label="手機導覽">' + mobileNavigation + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       modalHtml;
     const detail = root.querySelector('.detail-drawer');
@@ -3215,15 +3508,15 @@ export function buildUiClientScript(labelsJson) {
     }
     if (['source-list','source-read','source-clear'].includes(act)) return viewSource(el);
     if (act === 'toggle-theme') {
-      const order = ['glass', 'light', 'dark'];
+      const order = ['warm', 'glass', 'light', 'dark'];
       const idx = order.indexOf(state.theme);
       state.theme = order[(idx + 1) % order.length];
       try { localStorage.setItem(THEME_KEY, state.theme); } catch {}
       render();
-      showToast('已切換為「' + ({ glass: '清透玻璃', light: '晨光紙感', dark: '深邃夜幕' }[state.theme]) + '」');
+      showToast('已切換為「' + ({ warm: '暖光毛絨', glass: '清透玻璃', light: '晨光紙感', dark: '深邃夜幕' }[state.theme]) + '」');
     } else if (act === 'set-theme') {
       const next = el.dataset.val;
-      if (['glass', 'light', 'dark'].includes(next)) {
+      if (['warm', 'glass', 'light', 'dark'].includes(next)) {
         state.theme = next;
         try { localStorage.setItem(THEME_KEY, state.theme); } catch {}
         render();

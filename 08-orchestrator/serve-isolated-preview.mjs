@@ -36,6 +36,53 @@ server.listen(PORT, '127.0.0.1', () => {
     lastSignalAt: new Date().toISOString(),
   }));
 
+  // Seed second assistant (麻糬) and display-only web-profiles with real cropped mascot avatars
+  const { binding: mochiBinding } = handler.nativeStore.createPairing({ workerId: 'mochi' });
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  handler.nativeStore.mutate(s => {
+    if (!s.workers) s.workers = {};
+    Object.assign(s.bindings[mochiBinding.bindingId], {
+      paired: true,
+      status: 'ready',
+      backgroundReplyVerified: true,
+      lastSignalAt: twoHoursAgo,
+    });
+  });
+  handler.ledger.registerWorker?.({ id: 'mochi', label: '麻糬', specialty: '會議與文書助理', ownerMemberId: 'owner' });
+  const loadAvatar = name => {
+    try {
+      const buf = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'assets', name));
+      return 'data:image/jpeg;base64,' + buf.toString('base64');
+    } catch { return ''; }
+  };
+  const nowIso = new Date().toISOString();
+  const webProfiles = {};
+  const omiAvatar = loadAvatar('avatar-omi.jpg');
+  const mochiAvatar = loadAvatar('avatar-mochi.jpg');
+  if (omiAvatar) {
+    webProfiles[binding.bindingId] = {
+      workerId: 'omi',
+      generation: binding.generation,
+      name: 'Omi',
+      alias: 'Omi',
+      avatar: omiAvatar,
+      importedAt: nowIso,
+    };
+  }
+  if (mochiAvatar) {
+    webProfiles[mochiBinding.bindingId] = {
+      workerId: 'mochi',
+      generation: mochiBinding.generation,
+      name: '麻糬',
+      alias: '麻糬',
+      avatar: mochiAvatar,
+      importedAt: nowIso,
+    };
+  }
+  if (Object.keys(webProfiles).length) {
+    fs.writeFileSync(path.join(dataDir, 'web-profiles.json'), JSON.stringify(webProfiles));
+  }
+
   const store = new BrainSnapshotStore(path.join(dataDir, 'brain-snapshots.json'));
   const demoFile = content => ({
     exists: true,
