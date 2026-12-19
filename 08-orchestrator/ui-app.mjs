@@ -1144,7 +1144,7 @@ export function buildUiClientScript(labelsJson) {
     const mobileHero = '<header class="today-hero-bar">' +
       '<div class="today-title-group">' +
         '<h1 class="today-greeting">今天</h1>' +
-        '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + (userName ? esc(userName) : greetingWord) + '</span>' +
+        '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + esc(pName) + ' ' + connection + '</span>' +
       '</div>' +
       '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
       '</header>' +

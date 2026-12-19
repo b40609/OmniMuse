@@ -135,7 +135,15 @@ def check_workspace(page, call, writes):
     page.fill("#main-composer-input", original)
     if page.locator('[data-act="close-composer"]').count():
         page.click('[data-act="close-composer"]')
-    page.click('header [data-sheet="notif"]')
+    def open_sheet_menu(sheet):
+        if page.viewport_size["width"] < 700:
+            page.click('.nav-btn:visible[data-tab="muse"]')
+            page.locator(".asst-head-menu > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
+            page.locator(f'.asst-head-menu [data-sheet="{sheet}"]').click()
+        else:
+            page.click(f'header [data-sheet="{sheet}"]')
+
+    open_sheet_menu("notif")
     page.locator("summary").filter(has_text="此裝置的提醒").click()
     page.fill("#quiet-from", "22:00")
     page.fill("#quiet-to", "07:00")
@@ -145,11 +153,13 @@ def check_workspace(page, call, writes):
     assert len(writes) == count
     click("close-sheet")
     page.click('.nav-btn:visible[data-tab="muse"]')
+    if page.viewport_size["width"] < 700:
+        page.locator(".main-muse .asst-more > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
     page.locator("summary").filter(has_text="工作區暱稱").first.click()
     page.locator(".alias-input").first.fill("報價助理")
     click("save-alias")
     page.locator("main strong").filter(has_text="報價助理").first.wait_for()
-    page.click('header [data-sheet="desk"]')
+    open_sheet_menu("desk")
     page.locator("summary").filter(has_text="外觀與每日摘要").click()
     page.click('[data-field="accent"][data-val="mint"]')
     page.click('[data-field="art"][data-val="hills"]')
@@ -193,7 +203,7 @@ def check_workspace(page, call, writes):
     assert "請重新預覽" in page.locator("#workspace-preview").inner_text()
     page.fill("#composer-project", "")
     page.click('[data-act="close-composer"]')
-    page.click('header [data-sheet="desk"]')
+    open_sheet_menu("desk")
     page.fill(".plan-note", "已確認月數")
     changed("desk-step")
     assert status()["plans"][0]["steps"][0]["decision"] == "已確認月數"
@@ -231,14 +241,25 @@ def check_workspace(page, call, writes):
     assert routine()["next"]["key"] == slot and routine()["runCount"] == 0
     assert not any(path.endswith("/run") for path, _ in writes)
     page.click('.nav-btn:visible[data-tab="home"]')
-    page.wait_for_selector(".home-landscape")
+    if page.viewport_size["width"] < 700:
+        page.wait_for_selector(".today-hero-bar")
+        if page.locator(".today-more-section > summary").count():
+            page.locator(".today-more-section > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
+    else:
+        page.wait_for_selector(".home-landscape")
     assert any(
         s in page.inner_text("main") for s in ("晨間簡報", "晚間回顧", "本日工作摘要")
     )
     page.locator("summary").filter(has_text="新增一次性提醒").click()
     page.fill("#rem-label", "查看議價結果")
     page.fill("#rem-due", "2099-02-01T12:34")
-    click("remind")
+    with page.expect_response("**/library"):
+        click("remind")
+    page.wait_for_function(
+        "() => [...document.querySelectorAll('strong')].some(e => e.textContent.trim() === '查看議價結果')"
+    )
+    if page.viewport_size["width"] < 700 and page.locator(".today-more-section > summary").count():
+        page.locator(".today-more-section > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
     page.get_by_text("查看議價結果", exact=True).wait_for()
     click("finish-reminder")
     page.get_by_text("查看議價結果", exact=True).wait_for(state="detached")
@@ -791,7 +812,9 @@ def measure():
                 page.locator("summary").filter(has_text="原生資料 ·").first.click()
                 page.once("dialog", lambda d: d.accept())
                 page.click('[data-act="profile-sync"][data-enabled="0"]')
-                page.wait_for_selector('[data-act="profile-sync"][data-enabled="1"]')
+                page.wait_for_selector('[data-act="profile-sync"][data-enabled="1"]', state="attached")
+                if page.viewport_size["width"] < 700:
+                    page.locator(".main-muse .asst-more > summary").evaluate("e => { if (!e.parentElement.open) e.click(); }")
                 assert "已停止同步此連線" in page.inner_text("main")
                 assert page.locator(".main-muse .profile-state").text_content() == "已停止同步"
                 print("profile 已停止同步")
@@ -811,7 +834,7 @@ def measure():
                     previous.wait_for_element_state("hidden")
                     assert page.input_value("#main-composer-input") == ""
                     assert page.locator("#composer-submit-btn").is_disabled()
-                    assert not page.locator("main img").count()
+                    assert not page.locator("main img:not(.avatar-illust)").count()
                     assert (
                         "僅交給小禾的私人草稿"
                         in page.locator(
@@ -833,10 +856,10 @@ if __name__ == "__main__":
     data = measure()
     for key, item in data.items():
         print(key, item["observed"])
-    assert data["tabs"]["observed"]["tabs"] == ["今日待決", "成果室", "大腦與學習", "助理與連線"]
+    assert data["tabs"]["observed"]["tabs"] == ["今天", "任務", "成果", "助理"]
     assert data["add"]["observed"] == {"home": 1, "manage": 1, "opens": True}
     assert data["layout"]["observed"] == {
-        "checks": 12,
+        "checks": 16,
         "fits": True,
         "submit": True,
         "add": True,
