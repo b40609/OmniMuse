@@ -194,13 +194,21 @@ export function buildUiClientScript(labelsJson) {
     return isReadyBinding(b) && b.identityKey ? state.summary.ownerProfiles?.[b.bindingId] : null;
   }
 
+  function webProfile(id) {
+    const b = activeBinding(id);
+    return isReadyBinding(b) && !b.identityKey && !b.profileDisabled
+      ? state.summary.webProfiles?.[b.bindingId] : null;
+  }
+
   function portrait(id, large) {
-    const profile = profileFor(id);
+    const web = webProfile(id);
+    const profile = profileFor(id) || web;
     const name = workerLabel(id);
     const cls = large ? 'avatar-svg avatar-lg' : 'avatar-svg';
     const image = profile?.avatar;
     if (image && /^data:image\\/(png|jpeg|webp);base64,/.test(image)) {
-      return '<img class="' + cls + '" src="' + esc(image) + '" alt="' + esc(name) + ' 的原生頭像">';
+      return '<img class="' + cls + '" src="' + esc(image) + '" alt="' + esc(name) +
+        (web ? ' 的 Muse 網頁頭像' : ' 的原生頭像') + '">';
     }
     return '<span class="' + cls + ' monogram" aria-label="名稱縮寫，未取得原生頭像">' +
       esc(Array.from(name.trim())[0] || '？') + '</span>';
@@ -351,6 +359,9 @@ export function buildUiClientScript(labelsJson) {
       esc(id) + '" data-bid="' + esc(b.bindingId) + '" data-previous="' + esc(p?.syncedAt) +
       '" data-enabled="' + (b.profileDisabled?'1':'0') + '">' +
       (b.profileDisabled?'允許下次同步原生資料':'移除此連線的同步資料並停止同步') + '</button>' : '';
+    const web = webProfile(id);
+    if (web) return '<p class="muted">Muse 網頁名稱 · ' + esc(web.name) +
+      ' · ' + esc(fmtTime(web.importedAt)) + ' 匯入（僅供顯示）</p>' + status + gadgetSync;
     if (!p?.syncedAt) return status + gadgetSync + alias + '<p class="muted">' +
       (b?.profileDisabled?'已停止同步此連線的原生個人資料。':'尚未取得原生個人資料。') + '</p>' + sync;
     const fields = [['名稱',p.name],['形象',p.appearance],['簡介',p.description],
@@ -562,6 +573,8 @@ export function buildUiClientScript(labelsJson) {
     const profile = profileFor(id);
     if (profile?.alias) return profile.alias;
     if (profile?.name) return profile.name;
+    const web = webProfile(id);
+    if (web) return web.alias;
     if (w?.label) return w.label;
     return id === primaryId() ? '主助理' : id;
   }

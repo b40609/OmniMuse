@@ -16,6 +16,7 @@ import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 import { renderOrchestratorPage } from './ui.mjs';
 import { existsSync } from 'node:fs';
+import { readWebProfiles } from './web-profiles.mjs';
 import { NativeProtocolStore } from './native/store.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
 
@@ -421,6 +422,7 @@ export function createOrchestratorHandler({
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
             waitingForPoll(b, state.tasks, nowMs),
         }));
+        summary.webProfiles = readWebProfiles(dataDir, summary.nativeBindings);
         const primary = nativeStore.getActiveBindingForWorker(state.primaryWorkerId);
         summary.brain = isReady(primary,OWNER_MEMBER_ID) && !primary.profileDisabled &&
           !['project','fresh'].includes(state.desk.mode) ? gadgetBrain.summaryFor(primary.bindingId) : null;
