@@ -2730,4 +2730,15 @@ main > .artifact-workspace .composer-textarea { min-height: 104px; line-height: 
   .onboarding-stage .studio-scene { margin: 12px 0; }
   .pair-progress span { flex: 1; font-size: 13px; }
 }
+@media (max-width: 699px) {
+  label:has(> #personal-weekdays), label:has(> #backup-attachments) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+  }
+  #personal-weekdays, #backup-attachments { flex-shrink: 0; }
+  #desk-restore-file { min-height: 44px; max-width: min(100%, 240px); }
+  #desk-restore-file::file-selector-button { min-height: 44px; }
+}
 `;

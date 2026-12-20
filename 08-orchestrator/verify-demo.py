@@ -1,11 +1,13 @@
 """Exercise the synthetic demo only. Optional captures contain no real workspace data."""
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parent
+check_mobile = runpy.run_path(str(root / "verify-mobile-ui.py"))["check_studio_mobile"]
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 if out:
     out.mkdir(parents=True, exist_ok=True)
@@ -19,9 +21,12 @@ try:
     with sync_playwright() as pw:
         browser = pw.webkit.launch(headless=True)
         for width, height in [(1280, 800), (768, 1024), (320, 740), (390, 844)]:
-            page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
+            mobile = width < 700
+            page = browser.new_page(viewport={"width": width, "height": height},
+                                    is_mobile=mobile, has_touch=mobile, reduced_motion="reduce")
             page.set_default_timeout(6000)
             errors = []
+            page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("response", lambda r: errors.append(r.status) if r.status >= 400 else None)
             theme = os.environ.get("OMNI_DEMO_THEME", "warm")
@@ -34,6 +39,8 @@ try:
             def capture(name):
                 page.evaluate("document.fonts.ready")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                if mobile:
+                    check_mobile(page, (width, name))
                 assert not errors, errors
                 if out:
                     page.screenshot(path=out / f"{name}-{width}.png", animations="disabled")
@@ -73,9 +80,10 @@ try:
             expect(page.locator(".paragraph.saved-position")).to_contain_text("讀到這裡")
             capture("result")
             if width < 700:
-                page.locator(".seg-chk").first.check()
+                page.locator(".segment-choice").first.tap()
+                expect(page.locator(".seg-chk").first).to_be_checked()
                 capture("selection")
-                page.click('[data-act="adopt-lines"]')
+                page.tap('[data-act="adopt-lines"]')
                 expect(page.locator('[data-act="copy-adopted"]')).to_be_visible()
                 page.locator('[data-act="copy-adopted"]').scroll_into_view_if_needed()
                 capture("adopted")

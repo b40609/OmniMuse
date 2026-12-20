@@ -111,6 +111,23 @@ def check_viewport_metrics(page):
     }""")
 
 
+def check_studio_mobile(page, stage):
+    metrics = check_viewport_metrics(page)
+    assert metrics["overflow"] <= 0, (stage, metrics)
+    assert metrics["minInputFont"] >= 16, (stage, metrics)
+    assert metrics["minTouchHeight"] >= 44, (stage, metrics)
+    # A small checkbox is usable when its enclosing label is the tap target.
+    small = page.evaluate("""() => {
+      const controls = document.querySelectorAll('summary, select, textarea, input');
+      return [...controls].filter(el => el.getClientRects().length).flatMap(el => {
+        const target = el.matches('[type=checkbox],[type=radio]') ? el.closest('label') || el : el;
+        const height = target.getBoundingClientRect().height;
+        return height < 44 ? [[el.id || el.className || el.tagName, height]] : [];
+      });
+    }""")
+    assert not small, (stage, small)
+
+
 def main():
     shot_dir = os.environ.get("OMNIMUSE_SHOT_DIR", "")
     with tempfile.TemporaryDirectory(prefix="omnimuse-webkit-") as tmp:

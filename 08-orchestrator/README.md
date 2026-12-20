@@ -193,7 +193,7 @@ foreach ($id in (@('02') + (21..43))) {
 
 ~~~powershell
 node --test 08-orchestrator/*.test.mjs 08-orchestrator/native/*.test.mjs 08-orchestrator/eval/*.test.mjs
-python -X utf8 08-orchestrator/verify-mobile-ui.py
+python -X utf8 08-orchestrator/verify-demo.py
 python -X utf8 08-orchestrator/verify-owner-journey.py
 python -X utf8 08-orchestrator/verify-sources.py
 python -X utf8 08-orchestrator/verify-p1.py
@@ -202,7 +202,9 @@ python -X utf8 08-orchestrator/verify-p3.py
 python -X utf8 08-orchestrator/verify-p4.py
 ~~~
 
-舊版完整巡檢 `python -X utf8 08-orchestrator/verify-mobile-ui.py` 仍依賴舊控制台的選擇器，需另行遷移。保留原檢查和供上述測試使用的共用環境。
+新版工作區由 `verify-demo.py` 在隔離示範資料上巡檢。320、390 px 使用 WebKit 手機觸控模式，檢查橫向溢出、輸入字級、44 px 操作高度、段落點選與採用後重新載入。另測 768、1280 px 版面。設定環境變數 `OMNI_DEMO_THEME=dark` 可重跑深色模式。
+
+舊版完整巡檢 `python -X utf8 08-orchestrator/verify-mobile-ui.py` 仍依賴舊控制台的選擇器。原檢查和共用環境均保留，邀請、互借及授權查閱的跨成員流程仍待遷移，示範測試未涵蓋這些操作。
 
 ## 去 Paperclip 原生協定（階段 N1）
 
