@@ -546,6 +546,21 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   const x = await claim(a);
   const y = await claim(b);
   assert.equal((await omi.cmd('task.complete', { ...root, summary: '已完成' })).json.error, 'unfinished-step');
+  // Optional WebKit inspection against this same isolated owner server.
+  const checkpoint = async (phase, status) => {
+    const { tasks } = (await owner('tasks')).json;
+    const family = tasks.filter(t => t.taskId === taskId || t.teamRoot === taskId);
+    assert.equal(family.length, 3);
+    const parent = family.find(t => t.taskId === taskId);
+    assert.equal(parent.team.comparison.status, status);
+    if (process.env.OMNI_VERIFY_TEAM_UI === '1') {
+      const {stdout} = await promisify(execFile)('python', ['-B', '-X', 'utf8',
+        join(import.meta.dirname, 'verify-team.py'), phase, String(srv.privatePort)], {timeout: 60000});
+      assert.equal(stdout.trim().split(/\r?\n/).length, 3);
+      t.diagnostic(stdout.trim());
+    }
+    return parent;
+  };
   assert.deepEqual((await a.cmd('task.complete', { ...x, summary: '月費 500 元' })).json.missing, ['來源']);
   assert.equal((await a.cmd('task.complete', { ...x, summary: '月費 500 元\n來源：舊版價目' })).json.error, 'check-value-required');
   assert.equal((await a.cmd('task.complete', { ...x, summary: '月費 500 元，來源待查\n核對值：500' })).status, 409);
@@ -563,6 +578,7 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   assert.equal((await b.cmd('task.complete', { ...y, summary: '僅限一人使用\n來源：訂閱頁\n原文：基本版 520 元\n核對值：520' })).status, 200);
   assert.equal((await omi.poll()).delegatedResults.length, 2);
   const conflict = (await omi.poll()).team.jobs[0].comparison;
+  await checkpoint('conflict', 'conflict');
   assert.equal(conflict.status, 'conflict');
   assert.deepEqual(conflict.values, ['500', '520']);
   assert.equal(conflict.distinctWorkers, true);
@@ -571,12 +587,15 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   const revise = { ...root, childTaskId: x.taskId, childAttemptId: x.attemptId, feedback: '補上價目表來源' };
   assert.equal((await omi.cmd('team.revise', revise)).status, 200);
   assert.equal((await omi.cmd('team.revise', revise)).status, 409);
+  await checkpoint('revision', 'pending');
   const x2 = await claim(a);
   assert.equal((await a.cmd('task.complete', { ...x2, summary: '來源：官網價目表\n原文：月費 520 元\n核對值：520' })).status, 200);
   assert.equal((await omi.poll()).team.jobs[0].comparison.status, 'unverified');
+  await checkpoint('unverified', 'unverified');
   assert.equal((await omi.cmd('task.complete', { ...root, summary: '月費 520 元' })).json.error, 'cross-check-failed');
   const reference = value => owner('tasks/' + taskId + '/reference', { attemptId, reference: '私人文件，基本版每月 ' + value + ' 元' });
   assert.equal((await reference(550)).status, 200);
+  await checkpoint('contradicted', 'contradicted');
   assert.equal((await omi.poll()).team.jobs[0].comparison.status, 'contradicted');
   const ambiguous = await owner('tasks/' + taskId + '/reference', {
     attemptId, reference: '基本版每月 550 元；進階版每月 520 元',
@@ -597,6 +616,9 @@ test('Omi chat and web share a plan, enforce evidence, wake for corrections and 
   evidence[0].quote = '月費 520 元';
   assert.equal((await omi.cmd('task.complete', { ...root, evidence, summary: '月費 500 元' })).json.error, 'final-value-missing');
   assert.equal((await finish()).status, 200);
+  const final = await checkpoint('final', 'match');
+  assert.deepEqual(final.attempts.find(a => a.attemptId === final.currentAttemptId).review.map(r => r.attemptId),
+    [x2.attemptId, y.attemptId]);
   assert.equal((await omi.poll()).team.recent[0].taskId, taskId);
   assert.equal((await owner('tasks/' + x.taskId + '/revise', { feedback: '改價' })).status, 409);
   const web = await owner('tasks', { title: '整理', prompt: '整理會議記錄', teamMode: 'smart' });

@@ -1241,6 +1241,10 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
 .max-220 { max-width: 220px; }
 .max-240 { max-width: 240px; }
 .team-progress { margin: 16px 0; overflow-wrap: anywhere; }
+.team-check { margin-top: 12px; padding: 12px 14px 2px; border-radius: 12px; background: var(--surface-sub,var(--glass-track)); }
+.team-check p { margin-top: 4px; }
+.team-progress .team-reference { padding-bottom: 10px; margin-top: 8px; }
+.team-reference textarea { display: block; width: 100%; resize: vertical; font: inherit; font-size: 16px; color: inherit; background: var(--input-bg); border: 1px solid var(--sea-solid); padding: 10px; border-radius: 10px; margin: 8px 0; }
 .team-lead, .team-outcome { text-align: center; margin-top: 12px; font-weight: 600; }
 .team-branches { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,195px),1fr)); gap: 10px; position: relative; margin: 18px 0; }
 .team-branches::before, .team-branches::after { content: ""; position: absolute; left: 50%; height: 18px; border-left: 1px solid var(--sea-solid); }

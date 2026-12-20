@@ -1842,21 +1842,46 @@ export function buildUiClientScript(labelsJson) {
     });
     const done = rows.filter(r => r?.child.status === 'done').length;
     const lead = root.attempts?.find(a => a.attemptId === root.currentAttemptId);
-    const complete = done === rows.length && root.status === 'done' && lead?.status === 'done' && !!lead.summary?.trim();
+    const comparison = rows.includes(null) ? null : root.team.comparison;
+    const checks = {
+      pending: '等待核對交件', conflict: '核對結果不一致，需釐清差異',
+      contradicted: '原件與核對值不符，請核對方案與條件',
+      unverified: '數值一致，尚缺原件佐證', incomplete: '缺少來源或引文',
+      unknown: '尚未取得可核對的數值', 'same-worker': '需由不同助理獨立核對',
+      match: '核對通過'
+    };
+    const verified = !root.team.check || comparison?.status === 'match';
+    const retry = root.status === 'blocked' && lead?.stopState === 'stop_confirmed';
+    const canSupply = comparison && ['unverified','contradicted'].includes(comparison.status) &&
+      root.team.mode==='project' && !root.pendingQuestion && !state.summary?.paused?.active &&
+      (retry || (root.status==='in_progress' && lead?.stopState==='none'));
+    const complete = verified && done === rows.length && root.status === 'done' && lead?.status === 'done' && !!lead.summary?.trim();
     const outcome = complete ? '查看彙整成果' : root.status !== 'in_progress' ? taskStatusLabel(root) :
+      !verified && done === rows.length ? '等待核對通過後再彙整' :
       done === rows.length ? '等待主助理彙整' : rows.includes(null) ? '分工資料不完整' : '等待分工交件';
     const html = '<section class="team-progress" aria-label="本次分工"><strong>本次分工</strong> · 已交件 '+done+' / '+rows.length+
+      (comparison ? '<div class="team-check" role="status"><strong>'+esc(checks[comparison.status] || '核對中')+
+        '</strong><p>'+esc(comparison.question)+'</p></div>' : '')+
+      (canSupply ? '<details class="team-reference"><summary>補充核對原件</summary>'+
+        '<label>貼上含方案、金額和適用條件的一行原文（4 至 500 字）'+
+        '<textarea maxlength="500" rows="3" autocomplete="off" spellcheck="false"></textarea></label>'+
+        '<p>原文會存入這件任務，用來核對交件。'+(retry?'送出會重新排入主助理的工作佇列。':'送出會通知主助理重新核對。')+'</p>'+
+        '<p role="alert"></p><button class="btn-primary" data-act="supply-reference" data-task="'+esc(root.taskId)+
+        '" data-attempt="'+esc(lead.attemptId)+'">'+(retry?'補充並重新排入':'補充並通知主助理')+'</button></details>' : '')+
       '<div class="team-lead">'+esc(workerLabel(lead?.worker || primaryId()))+' · 統籌</div><div class="team-branches">'+
-      rows.map(row => {
+      rows.map((row,index) => {
         if (!row) return '<p>暫無可顯示的分工資料</p>';
         const {step, child, attempt} = row;
-        const summary = child.status === 'done' ? attempt.summary : '';
+        const summary = child.status === 'done' ? attempt.summary || '' : '';
+        const version = child.attempts.indexOf(attempt)+1;
+        const value = index<2 && summary && comparison?.values?.[index];
         const cited = complete && Array.isArray(lead.review) && lead.review.find(r =>
           r.attemptId === attempt.attemptId && typeof r.quote === 'string' && r.quote && summary.includes(r.quote));
         const question = child.status === 'waiting_input' && activeDecisions().some(q =>
           q.taskId === child.taskId && q.attemptId === attempt.attemptId);
         return '<details><summary><strong>'+esc(workerLabel(step.workerId))+'</strong><span>'+
-          esc(taskStatusLabel(child))+'</span><b>'+esc(step.criterion)+'</b></summary>'+
+          (version>1?'第 '+version+' 版 · ':'')+esc(taskStatusLabel(child))+'</span><b>'+esc(step.criterion)+'</b>'+
+          (value ? '<small>核對值 · '+esc(value)+'</small>' : '')+'</summary>'+
           (step.skill ? '<small>使用能力 · '+esc(step.skill)+'</small>' : '')+
           (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' : '')+
           (question ? '<button class="btn-primary" data-act="focus-question" data-task="'+esc(child.taskId)+'">前往回答</button>' : '')+
@@ -4321,6 +4346,31 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'resume-all') {
       try { await api('/resume', { method: 'POST', body: {} }); showToast('已恢復全域派工'); await refreshAll(); }
       catch (err) { pushAlert('恢復失敗', err.message, 'danger'); }
+    } else if (act === 'supply-reference') {
+      const box=el.closest('.team-reference');
+      const input=box.querySelector('textarea');
+      const error=box.querySelector('[role=alert]');
+      const reference=input.value.trim();
+      if (reference.length<4 || reference.length>500 || /[\\r\\n]/.test(reference)) {
+        error.textContent='請貼上 4 至 500 字的一行原文。';
+        input.focus();
+        return;
+      }
+      el.disabled=true;
+      input.readOnly=true;
+      try {
+        await api('/tasks/'+encodeURIComponent(el.dataset.task)+'/reference',{
+          method:'POST',body:{attemptId:el.dataset.attempt,reference}
+        });
+        input.value='';
+        await refreshAll();
+        showToast('已補充核對原件');
+      } catch (err) {
+        error.textContent=err.message;
+      } finally {
+        el.disabled=false;
+        input.readOnly=false;
+      }
     } else if (act === 'focus-question') {
       state.tab='home';
       state.mobileDetail=null;

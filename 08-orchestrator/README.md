@@ -195,6 +195,7 @@ foreach ($id in (@('02') + (21..43))) {
 node --test 08-orchestrator/*.test.mjs 08-orchestrator/native/*.test.mjs 08-orchestrator/eval/*.test.mjs
 python -X utf8 08-orchestrator/verify-demo.py
 python -X utf8 08-orchestrator/verify-friend.py
+python -X utf8 08-orchestrator/verify-team.py
 python -X utf8 08-orchestrator/verify-owner-journey.py
 python -X utf8 08-orchestrator/verify-sources.py
 python -X utf8 08-orchestrator/verify-p1.py
@@ -208,6 +209,10 @@ python -X utf8 08-orchestrator/verify-p4.py
 在「助理與連線」的「朋友邀請與成員」中開啟「出借與查閱」。出借邀請預設 7 天、每日最多 2 件，朋友同意且通過隔離檢查後才能使用。查閱須選定單一任務並提供理由。朋友同意後授權 30 分鐘，每次開啟都會記錄，畫面最多顯示 60 秒。等待朋友回應後可按「更新狀態」。朋友可在「授權與 Muse」提前中止查閱。
 
 `verify-friend.py` 用兩個獨立 WebKit 工作階段測試本人端 320、390、1280 px 與朋友手機。雙方透過介面完成邀請、借用、交辦、查閱及撤權。另核對同意前與撤回後遮蔽、讀取次數、稽核鏈，以及查閱時失去授權連線會收起內容。使用合成隔離狀態，未驗證實機出借或外部傳送。
+
+雙助理核對時，「本次分工」會分別顯示交件數與核對結果。兩份答案一致但缺少佐證時，展開「補充核對原件」，貼上含適用條件和核對值的一行原文。送出會將原文存入任務並通知主助理；若工作已受阻且確認停止，送出會重新排入佇列。
+
+`verify-team.py` 在隔離的原生協定測試中開啟同一個本人工作區，以 WebKit 核對 320、390、1280 px 的分歧、修訂、缺少原件、原件不符及彙整結果，並檢查手機採用後重新載入。測試使用合成助理與範例文件，不連接實帳。
 
 舊版完整巡檢 `python -X utf8 08-orchestrator/verify-mobile-ui.py` 仍依賴舊控制台的選擇器。原檢查和共用環境均保留。
 
