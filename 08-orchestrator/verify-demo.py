@@ -182,6 +182,29 @@ try:
                 expect(page.locator(".decision-spotlight")).to_contain_text("是否先以未稅金額比較？")
                 capture("team-question")
             page.close()
+        # Fresh sessions keep first-use checks independent of saved drafts.
+        for width in (390, 1280):
+            page = browser.new_page(viewport={"width": width, "height": 844}, reduced_motion="reduce")
+            page.set_default_timeout(6000)
+            page.goto(url, wait_until="networkidle")
+            page.click('.nav-btn:visible[data-tab="artifacts"]')
+            expect(page.locator('[data-act="select-artifact"]:visible').first).to_be_visible()
+            page.click('[data-act="open-composer"]:visible')
+            prompt = f"整理報價缺漏清單 {width}"
+            page.fill("#main-composer-input", prompt)
+            with page.expect_response(lambda r: r.url == origin + "/operator/api/tasks"
+                                      and r.request.method == "POST") as created:
+                page.click("#composer-submit-btn")
+            assert created.value.status == 201, created.value.status
+            expect(page.locator("#main-composer-input")).not_to_be_visible()
+            start = "muse" if width < 700 else "brain"
+            page.click(f'.nav-btn:visible[data-tab="{start}"]')
+            page.click('.nav-btn:visible[data-tab="home"]')
+            expect(page.locator(".decision-spotlight").first).to_contain_text("14 天報價有效期限")
+            page.locator('[data-act="pick-q-opt"]:visible').first.click()
+            expect(page.locator(".reply-input:visible").first).to_have_value("同意鎖定報價（不下單）")
+            print("first-use preflight", width, "created and found decision")
+            page.close()
         browser.close()
 finally:
     server.terminate()

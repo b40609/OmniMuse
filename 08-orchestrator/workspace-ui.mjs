@@ -7,7 +7,7 @@ export const welcome = `
     <p class="hint">首次只建立連線，不匯入歷史、作品或附件。原生名稱與能力未同步，使用工作區的稱呼。</p>
     <button class="primary full" type="button" id="connect-own">連接我正在使用的 Muse</button>
     <details><summary>使用朋友提供的 Muse</summary>
-      請從朋友給你的邀請連結進入成員工作區。借用須雙方同意，無法存取主機工具。
+      請從朋友給你的邀請連結進入成員工作區。本版僅開放借用授權，無法借用接單，無法存取主機工具。
     </details>
     <details><summary>先看看 OmniMuse</summary>
       <p>流程示例 · 不連線、不建單</p>

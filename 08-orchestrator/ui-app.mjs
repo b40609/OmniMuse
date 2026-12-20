@@ -929,7 +929,7 @@ export function buildUiClientScript(labelsJson) {
         body += '<p class="start-note">想開始交辦時，從首頁選「連接助理」。</p>' +
           '<button class="btn-primary" data-act="dismiss-onboarding">進入空白工作區</button>';
       } else {
-        body += '<p class="start-note">請在這台裝置開啟朋友傳給你的邀請連結。若已有邀請碼，請前往朋友入口輸入。借用助理需雙方同意。</p>' +
+        body += '<p class="start-note">請在這台裝置開啟朋友傳給你的邀請連結。若已有邀請碼，請前往朋友入口輸入。本版僅開放借用授權，無法借用接單。</p>' +
           '<div class="decision-facts">朋友入口 <code>'+esc(state.membersData?.memberPortalUrl || '/app')+'</code></div>';
       }
     } else if (step === 2) {
@@ -1312,7 +1312,7 @@ export function buildUiClientScript(labelsJson) {
     }
 
     if (grantApprovals.length) {
-      leftCol += '<h2>待核准借用申請</h2><div class="flat-list">' +
+      leftCol += '<h2>待核准借用申請</h2><p>同意只會建立授權，本版無法借用接單。</p><div class="flat-list">' +
         grantApprovals.map(g =>
           '<div class="flat-row row-wrap">' +
             '<div class="row-main"><strong>' + esc(workerLabel(g.workerId)) + ' 借用申請</strong><small>每日上限 ' + esc(g.dailyTaskCap) + ' 次 · ' + esc(g.note || '須雙方同意') + '</small></div>' +
@@ -1522,7 +1522,7 @@ export function buildUiClientScript(labelsJson) {
       targetOptions.push({ key: 'team:project', title: '拆解與驗證（雙助理核對）', desc: '需要至少兩位在線自有助手，各自獨立核對原件' });
     }
     for (const lw of lentWorkers()) {
-      targetOptions.push({ key: 'to:' + lw.id, title: '借用：' + workerLabel(lw.id), desc: '外部借用預設關閉（待驗證原生雙向記憶隔離）' });
+      targetOptions.push({ key: 'to:' + lw.id, title: '借用：' + workerLabel(lw.id), desc: '本版未接入雙向隔離驗證器，無法借用接單' });
     }
 
     const sendBlocked = state.composer.verb === 'dispatch' && (
@@ -2595,7 +2595,7 @@ export function buildUiClientScript(labelsJson) {
         (lents.length ? '<h2 class="asst-subhead">朋友借用助手</h2>' + lents.map(w =>
           '<section class="glass-card asst-card"><div class="asst-head">' + portrait(w.id, true) +
             '<div class="asst-title-wrap"><div class="asst-name-row"><strong>' + esc(workerLabel(w.id)) + '</strong><span class="status-tag neutral">借用</span></div>' +
-            '<p class="muted">正式接單關閉 · 待驗證記憶隔離</p></div></div></section>'
+            '<p class="muted">正式接單關閉 · 未接入雙向隔離驗證器</p></div></div></section>'
         ).join('') : '') +
         '<section class="glass-card asst-timeline-card">' +
           '<div class="asst-tl-head"><strong>今日回報紀錄</strong><span class="muted">僅標記最近一次</span></div>' +
@@ -2696,7 +2696,7 @@ export function buildUiClientScript(labelsJson) {
         '<div class="flat-row row-wrap">' +
           '<div class="inline-row-sm">' +
             portrait(w.id, false) +
-            '<div class="row-main"><strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag neutral">朋友借用 · 正式接單關閉</span></strong><small>待驗證原生雙向記憶隔離後才開放</small></div>' +
+            '<div class="row-main"><strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag neutral">朋友借用 · 正式接單關閉</span></strong><small>本版未接入雙向隔離驗證器</small></div>' +
           '</div>' +
         '</div>'
       ).join('') +
@@ -2759,13 +2759,13 @@ export function buildUiClientScript(labelsJson) {
       '<button class="btn-ghost" data-act="close-sheet">關閉</button></div></div>'+
       '<section class="glass-card"><h3>出借助理</h3>'+
       (friends.length && workers.length ?
-        '<p>朋友同意後才能交辦。每天最多 2 件，期限 7 天。實際接單仍須通過隔離檢查。</p>'+
+        '<p>本版未接入雙向隔離驗證器，雙方同意後仍不能借用接單。授權期限 7 天，每天上限 2 件。</p>'+
         '<fieldset><legend>朋友</legend>'+friends.map(m=>option('loan-member',m.memberId,m.displayName+' · '+m.memberId.slice(-6))).join('')+'</fieldset>'+
         '<fieldset><legend>助理</legend>'+workers.map(w=>option('loan-worker',w.id,workerLabel(w.id)+' · '+w.id)).join('')+'</fieldset>'+
         '<button class="btn-primary" data-act="offer-loan">送出借用邀請</button>' :
         '<p>'+(friends.length?'目前沒有可出借的非主力助理。':'朋友接受加入邀請後，就能在這裡選擇對象。')+'</p>')+
       active.map(g=>'<div class="flat-row row-wrap"><div class="row-main"><strong>'+esc(g.borrowerName)+' · '+esc(workerLabel(g.workerId))+
-        '</strong><small>'+(g.effectiveActive?(g.usable?'借用中':'等待隔離確認'):'等待朋友同意')+' · 每日 '+esc(g.dailyTaskCap)+' 件 · 至 '+fmtTime(g.expiresAt)+
+        '</strong><small>'+(g.effectiveActive?(g.usable?'借用中':'已同意，借用接單關閉'):'等待朋友同意')+' · 每日 '+esc(g.dailyTaskCap)+' 件 · 至 '+fmtTime(g.expiresAt)+
         '</small></div><button class="btn-danger" data-act="end-loan" data-id="'+esc(g.grantId)+'">撤銷出借</button></div>').join('')+
       '</section><section class="glass-card"><h3>限時查閱</h3><p>只查閱一件任務。朋友會看到理由，同意後開放 30 分鐘，可隨時中止。每次讀取都會留下紀錄。</p>'+
       (available.length ? '<fieldset><legend>受保護的任務</legend>'+

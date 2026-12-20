@@ -560,7 +560,7 @@ const js = `
     }
     $('welcome-note').textContent = me.paused?.active ? '主機已暫停派工。' : ready ?
       '進度、追問和成果都在「任務」。' : pending.length || me.lendableDirectory.length ?
-      '借用要經雙方同意並驗證隔離。你的任務與筆記預設只有你能看見。' : '連接後由你決定是否開放借用。';
+      '本版僅開放借用授權，無法借用接單。你的任務與筆記預設只有你能看見。' : '連接後由你決定是否開放借用。';
   }
 
   function renderAll() {
@@ -653,7 +653,7 @@ const js = `
       top.className = 'row-top';
       const t = document.createElement('div');
       t.className = 'row-title';
-      t.textContent = '雙向借用確認：' + museName(g.workerId, g.workerLabel) + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
+      t.textContent = '本版無法借用接單。確認雙向授權：' + museName(g.workerId, g.workerLabel) + '（' + g.lenderName + ' → ' + g.borrowerName + '）';
       const p = document.createElement('span');
       p.className = 'pill accent';
       p.textContent = '待你同意';
@@ -670,7 +670,7 @@ const js = `
       appBtn.addEventListener('click', async () => {
         try {
           await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
-          showToast('已同意借用，接單前仍會核對隔離與連線');
+          showToast('已同意借用，授權不代表可接單');
           await refresh();
         } catch (err) { pushAlert(err.message); }
       });
@@ -1375,7 +1375,7 @@ const js = `
         const pill = document.createElement('span');
         pill.className = pillClass(g.status);
         pill.textContent = g.status === 'active' && !g.usable
-          ? (g.effectiveActive ? '已同意，隔離或連線待驗' : '已到期') : statusLabel(g.status);
+          ? (g.effectiveActive ? '已同意，借用接單關閉' : '已到期') : statusLabel(g.status);
         if (!g.usable && g.status === 'active') pill.className = 'pill warn';
         top.append(title, pill);
 
@@ -1401,7 +1401,7 @@ const js = `
             ab.textContent = '處理中…';
             try {
               await api('/grants/' + encodeURIComponent(g.grantId) + '/approve', 'POST', {});
-              showToast('已同意授權，接單前仍會核對隔離與連線');
+              showToast('已同意授權，授權不代表可接單');
               await refresh();
             } catch (err) {
               pushAlert(err.message);
@@ -1679,7 +1679,7 @@ const js = `
       f.reset();
       await refresh();
       switchTab('inbox');
-      showToast('已送出借用申請，待對方同意後生效');
+      showToast('已送出借用申請，等待對方確認授權');
     } catch (err) { pushAlert('送出失敗：' + err.message); }
     finally { if (btn) { btn.disabled = false; btn.textContent = '送出借用申請'; } }
   });
@@ -1799,7 +1799,7 @@ ${portraits}
 
     <section id="panel-dispatch" class="panel" role="tabpanel" hidden>
       <div class="section">
-        <div class="sec-head"><h2 class="sec-title">派發任務</h2><span class="sec-sub">選自己的 Muse，或朋友已同意借用的 Muse。</span></div>
+        <div class="sec-head"><h2 class="sec-title">派發任務</h2><span class="sec-sub">請選擇可接單的自有 Muse。</span></div>
         <div class="sec-body">
           <div id="no-worker-hint" class="banner warn hidden"><span>目前沒有能接單的 Muse。若已連接，請確認背景測試、最近連線和額度。也可以向朋友申請借用。</span><button type="button" id="find-muse">連接或借用 Muse</button></div>
           <form id="dispatch-form" class="form-stack">
@@ -1905,7 +1905,7 @@ ${portraits}
           </div>
 
           <div class="section">
-            <div class="sec-head"><h2 class="sec-title">向朋友借用 Muse</h2><span class="sec-sub">雙方點同意才生效 · 隨時一鍵撤銷停工</span></div>
+            <div class="sec-head"><h2 class="sec-title">向朋友借用 Muse</h2><span class="sec-sub">本版未接入雙向隔離驗證器，雙方同意後仍不能借用接單。可隨時撤銷授權。</span></div>
             <div id="grants-list" class="row-list"></div>
             <div class="sec-body">
               <div id="borrow-empty" class="row-meta">目前沒有朋友開放借用。</div>
