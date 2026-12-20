@@ -3194,12 +3194,13 @@ export function buildUiClientScript(labelsJson) {
         '<span class="agent-name">' + esc(workerLabel(id)) + '<br><span class="agent-sub' + (isLiveBinding(activeBinding(id)) ? ' connected' : '') + '">' +
         (id === pid ? '主助理 · ' : '') + connectionLabel(activeBinding(id)) + '</span></span></button>'
       ).join('') + '</div></aside>';
-    const toolbar = '<header class="workspace-bar"><div class="workspace-tools" role="group" aria-label="工作區工具">' +
-      '<button class="icon-btn" data-act="toggle-search" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋" title="全域搜尋">' + ICONS.search + '<span class="studio-search">搜尋任務、成果與助理</span></button>' +
+    const toolbar = '<header class="workspace-bar">' +
+      '<button class="icon-btn" data-act="toggle-search" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋" title="全域搜尋">' + ICONS.search + '<span class="studio-search">搜尋任務、成果與助理</span><kbd aria-hidden="true">/</kbd></button>' +
+      '<div class="toolbar" role="group" aria-label="工作區工具">' +
       '<button class="icon-btn" data-act="open-sheet" data-sheet="desk" aria-label="工作資料與設定" title="工作資料與設定">' + ICONS.sliders + '</button>' +
-      '<button class="icon-btn desk-only" data-act="refresh" aria-label="重新整理" title="重新整理">' + ICONS.refresh + '</button></div>' +
-      '<div class="toolbar" role="group" aria-label="常用操作">' +
-      '<button class="icon-btn" data-act="open-sheet" data-sheet="notif" aria-label="分級通知" title="分級通知">' + ICONS.bell + noticesCount + '</button>' +
+      '<button class="icon-btn desk-only" data-act="refresh" aria-label="重新整理" title="重新整理">' + ICONS.refresh + '</button>' +
+      '<button class="icon-btn" data-act="open-sheet" data-sheet="notif" aria-label="分級通知" title="分級通知"' + (noticesCount ? ' aria-describedby="notice-count"' : '') + '>' + ICONS.bell +
+        (noticesCount ? '<span class="notice-count" id="notice-count">' + esc(noticesCount) + '</span>' : '') + '</button>' +
       '<button class="icon-btn" data-act="toggle-theme" aria-label="切換主題" title="切換主題">' + ICONS.theme + '</button>' +
       '<button class="btn-primary create-work" data-act="open-composer" aria-label="新增交辦"><span aria-hidden="true">＋</span>新增</button></div></header>';
 

@@ -2386,15 +2386,39 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .brand { font-size: 19px; padding-bottom: 24px; }
   .sidebar .nav-btn { min-height: 48px; font-size: 15px; }
   :root[data-theme="warm"] .sidebar .nav-btn.active { background: #e8edfa; color: #193e9a; }
-  .workspace-bar .icon-btn, .workspace-bar .create-work { border-radius: 50px; }
+  .workspace-bar .toolbar { gap: 2px; }
+  .workspace-bar .toolbar .icon-btn {
+    border: 1px solid transparent; border-radius: 12px; background: transparent;
+    color: var(--ink-2); box-shadow: none;
+  }
+  .workspace-bar .toolbar .icon-btn:hover:not(:disabled),
+  .workspace-bar .toolbar .icon-btn[aria-expanded="true"] {
+    color: var(--sea); background: var(--surface-raised); border-color: var(--hair);
+  }
+  .workspace-bar .icon-btn svg { width: 19px; height: 19px; }
+  .workspace-bar .notice-count {
+    position: absolute; top: 1px; right: 0; min-width: 17px; padding: 0 3px;
+    font-size: 11px; line-height: 17px; font-weight: 700; border-radius: 10px;
+    color: white; background: #2146b5;
+  }
+  .workspace-bar .create-work { margin-left: 12px; padding-inline: 18px; gap: 6px; }
+  .workspace-bar [data-act="toggle-search"] {
+    border-radius: 13px; box-shadow: none; background: var(--glass-leaf);
+    color: var(--ink-3); border-color: var(--hair-strong); font-weight: 400;
+  }
+  .workspace-bar kbd { display: none; }
+  .brand-logo { width: 32px; height: 32px; }
   .workspace-bar { margin: 2px 0 18px; }
 }
 @media (min-width: 1040px) {
   .layout { grid-template-columns: clamp(210px, 17vw, 244px) minmax(0,1fr); gap: 22px; }
-  .studio-search { display: inline; font-size: 14px; color: var(--ink-3); }
+  .studio-search { display: inline; font-size: 14px; }
   .workspace-bar [data-act="toggle-search"] {
-    width: clamp(255px, 25vw, 370px); padding: 0 16px; gap: 12px; justify-content: start;
-    background: var(--glass-leaf); border: 1px solid var(--hair);
+    width: clamp(300px, 29vw, 430px); padding: 0 12px 0 16px; gap: 10px; justify-content: start;
+  }
+  .workspace-bar kbd {
+    display: grid; place-items: center; margin-left: auto; width: 23px; height: 23px;
+    border: 1px solid var(--hair-strong); border-radius: 6px; font: 13px system-ui;
   }
   .studio-layout { grid-template-columns: minmax(290px, 0.83fr) minmax(0, 1.5fr); align-items: start; }
   .studio-list, .studio-detail { min-height: calc(100dvh - 102px); }
