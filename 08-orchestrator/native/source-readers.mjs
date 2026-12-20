@@ -275,6 +275,7 @@ export function createMuseGadgetSourceReader({
     if (signal?.aborted) throw new Error('aborted');
 
     if (!ownerVmMatches(scope,vmRes.vm.vmId)) throw new Error('identity-changed');
+    if (vmRes.vm.suspended) throw new Error('muse-history-suspended');
     const noiseUrl = buildNoiseUrl(vmRes.vm, cred.noise_host, allowLoopback);
     const ws = await openHistorySocket(
       remaining => openWs(noiseUrl, { Authorization: `Bearer ${vmRes.vm.vmAuthToken}` }, { timeoutMs: remaining }),

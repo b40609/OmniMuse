@@ -291,6 +291,14 @@ def verify(browser, device, origin):
     before = calls()
     panel.locator("summary").click()
     assert calls() == before
+    assert not errors, errors
+    page.route("**/native/conversation", lambda route: route.fulfill(
+        status=503, json={"error":"muse-history-suspended"}), times=1)
+    panel.locator('[data-mode="locate"]').click()
+    expect(panel).to_contain_text("Muse 正在休眠")
+    assert errors == [503, "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"], errors
+    errors.clear()
+    assert calls() == before
     panel.locator('[data-mode="locate"]').click()
     expect(panel).to_contain_text("未核對全文")
     assert calls() == before + ["history"]
@@ -313,7 +321,7 @@ def verify(browser, device, origin):
     print(
         "WebKit",
         browser.version,
-        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, resume zero/one/many, no duplicate, blank, previous version, rebind, 0 errors, source lineage v1/v2",
+        "4 widths, no preload, scoped list, text only, clear, draft isolation, cancel, explicit submission, resume zero/one/many, no duplicate, blank, previous version, rebind, suspended 503 then recovery, 0 unexpected errors, source lineage v1/v2",
     )
 
 

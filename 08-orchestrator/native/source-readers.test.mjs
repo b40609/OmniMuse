@@ -346,3 +346,20 @@ test('history abort and revocation prevent reconnect or use of a late socket', a
   }, () => active, undefined, 5000), /unauthorized/);
   assert.ok(closed);
 });
+
+test('suspended owner VM skips all upgrades and rechecks state on the next request', async () => {
+  const identityKey = createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget','vm1'])).digest('hex');
+  const scope = { source:'muse', kind:'history', bindingId:'b', workerId:'w', identityKey };
+  let state = 'SUSPENDED', upgrades = 0;
+  const reader = createMuseGadgetSourceReader({
+    nativeStore: { getActiveBindingForWorker: () => ({ ...scope, status:'ready', ownerMemberId:'owner' }) },
+    credentialStore: { getWorker: () => ({ access_token:'fixture', noise_host:'api.muse.ai' }) },
+    fetchImpl: async () => Response.json({ vm_list:[{ vm_id:'vm1', vm_state:state, vm_auth_token:'fixture' }] }),
+    openWs: async () => { upgrades++; throw new Error('upgrade attempted'); },
+  });
+  for (const action of ['list','read']) await assert.rejects(reader[action](scope), /muse-history-suspended/);
+  assert.equal(upgrades, 0);
+  state = 'RUNNING';
+  await assert.rejects(reader.list(scope), /upgrade attempted/);
+  assert.equal(upgrades, 1);
+});

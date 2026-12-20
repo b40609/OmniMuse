@@ -73,6 +73,7 @@ async function readJsonBody(req, limit=MAX_BODY_BYTES) {
 }
 
 function errorStatus(err) {
+  if (err instanceof PolicyError && err.code==='muse-history-suspended') return 503;
   if (!(err instanceof PolicyError)) return 500;
   if (err.code === 'payload-too-large') return 413;
   if (err.code === 'rate-limited') return 429;
@@ -246,6 +247,9 @@ export function createOrchestratorHandler({
       return {items:items.slice(0,50),more:items.length>50 || response.more===true};
     } catch (err) {
       // Never relay provider exception text or request details to the client.
+      if (source==='muse' && err?.message==='muse-history-suspended') {
+        throw new PolicyError('muse-history-suspended','Muse 正在休眠，請在 Muse App 喚醒後再試。');
+      }
       if (source==='muse' && (signal.aborted || err?.message==='muse-history-invalid-response' || [502,503,504].includes(err?.httpStatus) ||
           /^muse-history-http-50[234]$/.test(err?.message || ''))) {
         throw new PolicyError('gadget-vm-unavailable','Muse 歷史服務暫時無法連線，請稍後重試。');

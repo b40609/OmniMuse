@@ -336,6 +336,7 @@ export async function fetchMuseVms({
       ok: true,
       vm: {
         vmId: pick.vm_id,
+        ...(pick.vm_state === 'SUSPENDED' ? { suspended: true } : {}),
         vmName: typeof pick.vm_name === 'string' && pick.vm_name.trim() ? pick.vm_name.trim() : null,
         vmAuthToken: pick.vm_auth_token,
         vmWsUrl: pick.vm_ws_url || pick.vm_url || null,

@@ -320,7 +320,7 @@ export function buildUiClientScript(labelsJson) {
         }
       }
     } catch (err) {
-      if (current()) result.textContent=err.code==='gadget-vm-unavailable'?'Muse 歷史服務暫時無法連線，請稍後重試。':'無法取得這個版本。請重新選擇來源並核對連線、專案與授權。';
+      if (current()) result.textContent=err.code==='muse-history-suspended'?'Muse 正在休眠，請在 Muse App 喚醒後再試。':err.code==='gadget-vm-unavailable'?'Muse 歷史服務暫時無法連線，請稍後重試。':'無法取得這個版本。請重新選擇來源並核對連線、專案與授權。';
     }
   }
 
@@ -3562,7 +3562,7 @@ export function buildUiClientScript(labelsJson) {
         close.textContent='收起原訊息';
         close.addEventListener('click',()=>box.replaceChildren());
         box.append(close);
-      } catch (err) { if (box.request===request) box.textContent=err.code==='gadget-vm-unavailable'?
+      } catch (err) { if (box.request===request) box.textContent=err.code==='muse-history-suspended'?'Muse 正在休眠，請在 Muse App 喚醒後再試。':err.code==='gadget-vm-unavailable'?
           'Muse 歷史服務暫時無法連線，請稍後重試。':'未能核對，請回原來源確認。任務討論仍可使用。'; }
       return;
     }

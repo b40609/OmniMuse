@@ -2113,6 +2113,7 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   const reader={
     authorized:()=>allowed,
     list:scope=>{
+      if (unavailable==='sleep') throw new Error('muse-history-suspended');
       if (unavailable) throw Object.assign(new Error('private provider error'),{httpStatus:502});
       return {...scope,items};
     },
@@ -2152,6 +2153,10 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   const error=await check('locate');
   assert.equal(error.status,502);
   assert.ok(!JSON.stringify(error.json).includes('private provider error'));
+  unavailable='sleep';
+  const asleep=await check('locate');
+  assert.equal(asleep.status,503);
+  assert.equal(asleep.json.error,'muse-history-suspended');
   unavailable=false;
   allowed=false;
   assert.equal((await check('locate')).status,409);
