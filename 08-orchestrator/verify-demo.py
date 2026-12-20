@@ -22,7 +22,12 @@ try:
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("response", lambda r: errors.append(r.status) if r.status >= 400 else None)
+            theme = os.environ.get("OMNI_DEMO_THEME", "warm")
+            assert theme in ("warm", "dark", "glass", "light")
+            page.add_init_script(f"localStorage.setItem('omnimuse_owner_theme', '{theme}')")
             page.goto(origin + "/operator/orchestrator", wait_until="networkidle")
+
+            expect(page.locator("html")).to_have_attribute("data-theme", theme)
 
             def capture(name):
                 page.evaluate("document.fonts.ready")
@@ -34,6 +39,27 @@ try:
 
             expect(page.get_by_text("是否先為方案甲鎖定 14 天報價有效期限？", exact=False).first).to_be_visible()
             capture("home")
+            if theme == "dark":
+                # Verify the actual foreground and fill of each accent on the primary action.
+                contrast = page.evaluate("""() => {
+                    const root = document.documentElement, prior = root.getAttribute('data-accent');
+                    const action = [...document.querySelectorAll('button.btn-primary')].find(b => b.offsetWidth);
+                    const lum = rgb => rgb.match(/[0-9]+/g).slice(0,3).map(n => n/255)
+                        .map(v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4)
+                        .reduce((sum,v,i) => sum+v*[.2126,.7152,.0722][i],0);
+                    const ratios = [];
+                    for (const accent of ['blue','mint','iris']) {
+                        root.dataset.accent = accent;
+                        const css = getComputedStyle(action);
+                        const a = lum(css.color), b = lum(css.backgroundColor);
+                        ratios.push((Math.max(a,b)+.05)/(Math.min(a,b)+.05));
+                    }
+                    if (prior === null) root.removeAttribute('data-accent');
+                    else root.dataset.accent = prior;
+                    return ratios;
+                }""")
+                assert min(contrast) >= 4.5, contrast
+                print("primary contrast", contrast)
             page.locator('[data-act="pick-q-opt"]:visible').first.click()
             expect(page.locator(".reply-input:visible").first).to_have_value("同意鎖定報價（不下單）")
             capture("decision")

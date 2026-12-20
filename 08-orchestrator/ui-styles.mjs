@@ -161,68 +161,68 @@ export const UI_CSS = `
   --hue-shift: 0deg;
 }
 
-/* Theme 3: 深邃夜幕 — iOS OLED Pure Dark Mode */
+/* Theme 3: 深邃夜幕 — Midnight studio */
 :root[data-theme="dark"] {
   color-scheme: dark;
   --paper: #000000;
-  --bg-base: #000000;
-  --ink: #f5f5f7;
-  --ink-2: rgba(235, 235, 245, 0.72);
-  --ink-3: rgba(235, 235, 245, 0.52);
+  --bg-base: #10141e;
+  --ink: #f0f2fa;
+  --ink-2: #c5ccdc;
+  --ink-3: #a4aec4;
 
-  --sidebar: rgba(24, 24, 26, 0.94);
-  --tabbar-bg: rgba(22, 22, 24, 0.96);
-  --glass-leaf: #1c1c1e;
-  --glass-leaf-hover: #262629;
-  --glass-track: #141416;
-  --glass-pill-on: #2c2c2e;
-  --glass-btn-bg: #2c2c2e;
-  --glass-btn-shadow: 0 1px 4px rgba(0, 0, 0, 0.40);
-  --glass-shadow: 0 4px 18px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --sidebar: #161c29;
+  --tabbar-bg: #171d2b;
+  --glass-leaf: #1b2231;
+  --glass-leaf-hover: #242e42;
+  --glass-track: #121825;
+  --glass-pill-on: #313d56;
+  --glass-btn-bg: #283249;
+  --glass-btn-shadow: none;
+  --glass-shadow: 0 8px 26px #05091226;
   --blur: blur(18px) saturate(140%);
-  --input-bg: #121214;
-  --surface-raised: #2c2c2e;
-  --surface-sub: #252528;
+  --input-bg: #131a28;
+  --surface-raised: #2a354b;
+  --surface-sub: #222c40;
 
-  /* 100% Opaque Solid OLED Elevated Sheet */
-  --drawer-bg: #1c1c1e;
-  --drawer-sub: #2c2c2e;
+  /* Opaque elevated sheet */
+  --drawer-bg: #1b2231;
+  --drawer-sub: #242e42;
   --scrim-bg: rgba(0, 0, 0, 0.74);
   --sheet-shadow: 0 28px 64px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.12);
   --grabber: rgba(235, 235, 245, 0.30);
 
-  --sea: #0a84ff;
-  --sea-bright: #66b2ff;
-  --sea-solid: #0a84ff;
-  --sea-solid-fg: #ffffff;
-  --sea-hover: #2c94ff;
-  --amber: #ffd60a;
-  --ok: #30d158;
-  --danger: #ff453a;
-  --info: #64d2ff;
+  --sea: #a1bbff;
+  --sea-bright: #bdd0ff;
+  --sea-solid: #9cb8ff;
+  --sea-solid-fg: #0e2046;
+  --sea-hover: #b6cbff;
+  --amber: #f4c88f;
+  --ok: #81dbba;
+  --danger: #ff9eaa;
+  --info: #99cff9;
 
   --wash: rgba(255, 255, 255, 0.08);
-  --wash-gold: rgba(10, 132, 255, 0.20);
-  --wash-warm: rgba(255, 159, 10, 0.18);
-  --wash-danger: rgba(255, 69, 58, 0.18);
-  --wash-ok: rgba(48, 209, 88, 0.18);
+  --wash-gold: #2a3958;
+  --wash-warm: #403329;
+  --wash-danger: #452837;
+  --wash-ok: #1c3a38;
 
-  --hair: rgba(255, 255, 255, 0.10);
-  --hair-strong: rgba(255, 255, 255, 0.18);
-  --divider: rgba(255, 255, 255, 0.10);
-  --nav-hover: rgba(255, 255, 255, 0.08);
-  --nav-active-bg: rgba(10, 132, 255, 0.22);
-  --nav-active-fg: #66b2ff;
+  --hair: #a2b9ed24;
+  --hair-strong: #a2b9ed47;
+  --divider: #a2b9ed24;
+  --nav-hover: #ffffff0a;
+  --nav-active-bg: #293958;
+  --nav-active-fg: #c3d4ff;
   --nav-active-shadow: none;
 
   --meter-track: rgba(255, 255, 255, 0.12);
   --meter-fill: linear-gradient(90deg, #ff9f0a, #ff6b4a);
-  --diff-bg: #141416;
+  --diff-bg: #131a28;
   --diff-add-bg: rgba(48, 209, 88, 0.16);
   --diff-add-fg: #7ce895;
 
-  --glow1: rgba(0, 0, 0, 0);
-  --glow2: rgba(0, 0, 0, 0);
+  --glow1: #3e579321;
+  --glow2: #8360450e;
   --glow3: rgba(0, 0, 0, 0);
   --ribbon-op: 0;
   --hue-shift: 0deg;
@@ -1467,9 +1467,9 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     --glass-leaf: #ffffff;
   }
   :root[data-theme="dark"] {
-    --sidebar: #18181a;
-    --tabbar-bg: #161618;
-    --glass-leaf: #1c1c1e;
+    --sidebar: #161c29;
+    --tabbar-bg: #171d2b;
+    --glass-leaf: #1b2231;
   }
 }
 
@@ -2626,4 +2626,38 @@ main > .artifact-workspace .composer-textarea { min-height: 104px; line-height: 
   .settings-index button:hover, .settings-index button:focus-visible { background: var(--glass-leaf); color: var(--sea); }
   .settings-block { grid-column: 2; margin: 0; }
 }
+
+/* Midnight studio. Keep the dark canvas behind the safe area and sheets. */
+:root[data-theme="dark"] {
+  --nav-active: var(--nav-active-bg);
+  --r-btn: 12px;
+}
+:root[data-theme="dark"][data-accent="mint"] {
+  --sea: #86dfc8; --sea-bright: #a7f1dc; --sea-solid: #86dfc8; --sea-solid-fg: #10332c;
+  --sea-hover: #a7f1dc; --nav-active-bg: #203e40; --nav-active-fg: #a7f1dc; --wash-gold: #203e40;
+}
+:root[data-theme="dark"][data-accent="iris"] {
+  --sea: #c6b2ff; --sea-bright: #e1d3ff; --sea-solid: #c6b2ff; --sea-solid-fg: #291951;
+  --sea-hover: #dbccff; --nav-active-bg: #393253; --nav-active-fg: #e1d3ff; --wash-gold: #393253;
+}
+:root[data-theme="dark"] .studio-scene { filter: brightness(.76) saturate(.87); }
+:root[data-theme="dark"] .brand-logo { filter: brightness(1.55) saturate(.78); }
+:root[data-theme="dark"] .workspace-bar .notice-count,
+:root[data-theme="dark"] .btn-primary {
+  background: var(--sea-solid); color: var(--sea-solid-fg); box-shadow: none;
+}
+:root[data-theme="dark"] .btn-primary:hover:not(:disabled) { background: var(--sea-hover); }
+:root[data-theme="dark"] :is(.btn-primary,.btn-secondary) { border-radius: 12px; }
+:root[data-theme="dark"] .studio-detail .decision-facts {
+  background: var(--surface-sub); border: 0; border-radius: 12px;
+  font-size: 14px; color: var(--ink-2);
+}
+:root[data-theme="dark"] .studio-detail .decision-facts strong { color: var(--ink); }
+:root[data-theme="dark"] .sidebar .nav-count { background: var(--glass-btn-bg); color: var(--ink-2); }
+:root[data-theme="dark"] .sidebar .active .nav-count { background: #405781; color: #eff4ff; }
+:root[data-theme="dark"] .studio-list .queue-row[aria-current="true"] {
+  background: var(--nav-active-bg); box-shadow: none;
+}
+:root[data-theme="dark"] .studio-list .queue-row small { color: var(--ink-2); }
+:root[data-theme="dark"] :is(input,textarea)::placeholder { color: var(--ink-3); opacity: 1; }
 `;
