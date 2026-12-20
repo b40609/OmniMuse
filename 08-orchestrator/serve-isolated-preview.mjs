@@ -19,7 +19,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-preview-'));
 let handler;
 const server = http.createServer((req, res) => handler(req, res));
 server.listen(PORT, '127.0.0.1', () => {
-  const origin = `http://127.0.0.1:${PORT}`;
+  const origin = `http://127.0.0.1:${server.address().port}`;
   handler = createOrchestratorHandler({
     dataDir,
     publicOrigin: origin,
@@ -51,7 +51,7 @@ server.listen(PORT, '127.0.0.1', () => {
   handler.ledger.registerWorker?.({ id: 'mochi', label: '麻糬', specialty: '會議與文書助理', ownerMemberId: 'owner' });
   const loadAvatar = name => {
     try {
-      const buf = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'assets', name));
+      const buf = fs.readFileSync(path.join(import.meta.dirname, 'assets', name));
       return 'data:image/jpeg;base64,' + buf.toString('base64');
     } catch { return ''; }
   };
@@ -129,7 +129,7 @@ server.listen(PORT, '127.0.0.1', () => {
   }, ctx);
   handler.ledger.recordAttemptUpdate(t1.task.taskId, t1.attempt.attemptId, {
     status: 'done',
-    summary: '結論：建議選方案甲，年省 USD 240。\n方案甲：USD 50 / 月（年繳九折，已含基礎支援）\n方案乙：TWD 2,100 / 月（未列稅額，且缺少備份空間報價）\n缺漏提醒：兩家皆未明列超額流量費率，建議簽約前補確認。',
+    summary: '結論：建議先保留甲的折扣，等乙補齊費用再決定。\n方案甲：年繳 USD 648（原價每月 USD 60，九折後每月 USD 54，含基礎支援）\n方案乙：每月 TWD 2,100，全年 TWD 25,200（未列稅額與備份費）\n缺漏提醒：匯率與超額流量費率尚未確認，暫時無法判斷哪個方案較省。',
   });
 
   const t2 = handler.ledger.submitTask({

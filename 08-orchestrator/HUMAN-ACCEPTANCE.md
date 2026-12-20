@@ -64,3 +64,13 @@
 ## 結果
 
 （測完逐行填入；前端待辦依 cause_tag／backlog_action 彙整。）
+
+## 本機計分
+
+先取得受測者同意，再錄影或收音。使用合成任務，勿把錄影、逐字稿或個人資料放進公開倉庫。每人分配不同的 U 編號，三題共用同一個 session_id。計分檔放在專案外，另存為 UTF-8 JSON 陣列。單筆格式如下，這一筆僅示意，無法單獨通過。
+
+~~~json
+{"session_id":"U01-20261220","task_id":"human.first","elapsed_sec":37.2,"verdict":"PASS","target_component":""}
+~~~
+
+從根目錄執行 `node 08-orchestrator/score-first-use.mjs <計分檔路徑>`。以實際檔案路徑取代角括號及其內容。受測者是否首次使用由主持人確認。首派需提示或任一題超時、放棄，請填相同命名方式的 target_component。計分時將 FAIL_ASSISTED 和 FAIL_TIMEOUT 算作卡關，單純超過 5 秒但自行完成不算卡死。輸出各題通過人數與重複卡關元件。退出碼 0 表示達標，1 表示未達標，2 表示資料不完整或格式錯誤。
