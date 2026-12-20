@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -2185,4 +2187,64 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   allowed=true;
   await pair({workerId:'omi'});
   assert.equal((await check('locate')).status,409);
+});
+
+test('Python worker CLI preserves claim, command key and unverified receipt across retries', async t => {
+  const summary='報價已整理，等待確認';
+  let createdAt;
+  const reader={
+    authorized:()=>true, list:()=>({}),
+    read:scope=>({...scope,item:{...scope,createdAt,title:summary,text:summary,
+      role:'assistant',complete:true,readable:true}})
+  };
+  const {owner,pair,srv}=await teamFixture(t,{muse:reader});
+  const w=await pair({workerId:'omi'});
+  srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
+    includeMemory:false,allowSharing:false,title:'報價',prompt:'核對',kind:'background',requireContact:true,requireReady:true});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  // Substitute only the local profile, vault and transport. Pairing stays in the Node fixture.
+  const received=[];
+  const relay=http.createServer(async (req,res)=>{
+    const chunks=[];
+    for await (const part of req) chunks.push(part);
+    const payload=JSON.parse(Buffer.concat(chunks));
+    received.push(payload);
+    const result=await w.cmd(payload.command,payload,payload.commandKey);
+    res.writeHead(result.status,{'content-type':'application/json'});
+    res.end(JSON.stringify(result.json));
+  });
+  await new Promise(resolve=>relay.listen(0,'127.0.0.1',resolve));
+  t.after(()=>relay.close());
+  const script=String.raw`
+import io, json, sys, urllib.request
+from types import SimpleNamespace
+from native.client import omnimuse_client as client
+port, body = sys.argv[1:3]
+sys.argv = [sys.argv[0], *sys.argv[3:]]
+sys.stdin = io.StringIO(body)
+client.load_profile = lambda bid: dict(bindingId=bid, origin='https://muse.example.test', credentialName='fixture')
+client.load_authd = lambda: SimpleNamespace(add_surrogate_to_request=lambda *a, **kw: None, read_json_response=json.load)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def local(req, timeout):
+    assert req.full_url == 'https://muse.example.test/api/omnimuse/v1/commands'
+    return opener.open('http://127.0.0.1:'+port, data=req.data, timeout=timeout)
+client.HTTP.open = local
+client.main()
+`;
+  async function cli(key,body) {
+    const {stdout}=await promisify(execFile)('python',['-B','-X','utf8','-c',script,
+      String(relay.address().port),JSON.stringify({...ids,...body,bindingId:'stale',commandKey:'stale',clientVersion:'stale'}),
+      '--binding',w.bindingId,'command','--key',key],{cwd:new URL('.',import.meta.url),timeout:15000});
+    return JSON.parse(stdout);
+  }
+  const claim=await cli('cli-claim',{command:'task.claim'});
+  assert.match(claim.deliveryOptions.nativeMessage,/claimedAt/);
+  createdAt=Date.parse(claim.deliveryOptions.claimedAt);
+  assert.ok(Number.isFinite(createdAt));
+  const body={command:'task.complete',summary,nativeMessage:{id:'reply',version:'v1'}};
+  for(let i=0;i<2;i++) assert.equal((await cli('cli-done',body)).nativeMessageStatus,'recorded-unverified');
+  assert.deepEqual(received.map(x=>x.commandKey),['cli-claim','cli-done','cli-done']);
+  assert.ok(received.every(x=>x.bindingId===w.bindingId && x.clientVersion!=='stale'));
+  assert.equal((await owner('native/conversation',{...ids,mode:'receipt'})).json.text,summary);
 });

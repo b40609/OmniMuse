@@ -9,7 +9,6 @@ Design invariants inherited from verified Muse transport practices:
 """
 
 import argparse
-import fcntl
 import importlib.util
 import json
 import os
@@ -195,6 +194,8 @@ def cmd_preflight(args):
 
 
 def cmd_configure(args):
+    import fcntl  # Only the on-device configuration step needs POSIX locking.
+
     bid = validate_uuid(args.binding)
     base = validate_origin(args.origin)
     bdir = binding_dir(bid)
@@ -254,11 +255,12 @@ def cmd_command(args):
     body = json.loads(raw)
     if not isinstance(body, dict):
         raise TypeError("Command stdin must be a JSON object")
+    # The selected profile and CLI key must survive replay of a saved payload.
     envelope = {
+        **body,
         "bindingId": profile["bindingId"],
         "commandKey": key,
         "clientVersion": VERSION,
-        **body,
     }
     res = authed_post(profile, "/commands", envelope)
     print(json.dumps(res, ensure_ascii=False))
