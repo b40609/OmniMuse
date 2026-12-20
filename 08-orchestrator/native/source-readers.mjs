@@ -173,6 +173,15 @@ export function projectMuseHistoryEvents(events, { kind, project = '', since = n
   return out;
 }
 
+// A failed or malformed provider response must never look like an empty inbox.
+export function parseMuseHistoryPage(body) {
+  let parsed;
+  try { parsed=JSON.parse(body.toString('utf8')); } catch {}
+  if (parsed?.ok!==true || !Array.isArray(parsed.result?.chat_events))
+    throw new Error('muse-history-invalid-response');
+  return {events:parsed.result.chat_events,hasMore:parsed.result.has_more===true};
+}
+
 export function createMuseGadgetSourceReader({
   credentialStore,
   nativeStore,
@@ -250,12 +259,7 @@ export function createMuseGadgetSourceReader({
         maxBytes: 4_000_000,
       });
       if (res.status !== 200) throw new Error(`muse-history-http-${res.status}`);
-      const parsed = JSON.parse(res.body.toString('utf8'));
-      const result = parsed?.ok === true && parsed.result && typeof parsed.result === 'object' ? parsed.result : {};
-      return {
-        events: Array.isArray(result.chat_events) ? result.chat_events : [],
-        hasMore: result.has_more === true,
-      };
+      return parseMuseHistoryPage(res.body);
     } finally {
       signal?.removeEventListener('abort', onAbort);
       try { ws.close(); } catch {}

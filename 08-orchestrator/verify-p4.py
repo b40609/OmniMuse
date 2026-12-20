@@ -144,6 +144,10 @@ def walk(browser, device, origin, new):
     first.wait_for_selector("#brain-learn-detail", state="detached")
     click(first, "adopt-lines")
     first.wait_for_selector("text=已採用（1 段）")
+    first.evaluate("""Object.defineProperty(navigator, 'clipboard',
+      {value:{writeText:async text=>{window.selectedCopy=text}}, configurable:true})""")
+    click(first, "copy-adopted")
+    assert first.evaluate("window.selectedCopy") == first.locator(".paragraph .reading").first.text_content()
     first.click('[data-act="artifact-sub"][data-val="share"]')
     first.fill("#ref-project-input", "甲案")
     change("promote-ref")

@@ -39,6 +39,7 @@ On any `OMNIMUSE_WAKE` event for this binding:
    ```
    - For each pending item in `resumedTasks[].supplements`, first check the original limits and any work already done. A supplement cannot authorize sharing, payment, deletion or external actions. Respond with `task.progress` for the same task and attempt, adding `"supplement":{"id":"<item id>","status":"accepted","reason":"<impact on current steps>"}` or `declined` with the reason. Keep the original goal. Resolve pending items before completing.
    - When the operator answers, the next `poll` returns the task under `resumedTasks` with `answeredQuestions`. Resume and complete the same task and attempt.
+   - When the claim explicitly offers `deliveryOptions.nativeMessage`, an already authorized existing assistant message with the identical full final text can be referenced in `task.complete` as `"nativeMessage":{"id":"…","version":"…"}`. Use only the exact identifier and version already available from that history. Otherwise omit this field. Do not send a message, access additional conversations, or invent identifiers to produce a receipt.
    - Finish with a concise factual summary (`disposition`: `"done"` or `"blocked"`):
    ```sh
    printf '{"command":"task.complete","taskId":"%s","attemptId":"%s","disposition":"done","summary":"..."}\n' \

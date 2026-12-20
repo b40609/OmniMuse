@@ -259,6 +259,7 @@ export function buildUiClientScript(labelsJson) {
     panel.querySelector('.source-results').replaceChildren();
   }
   document.addEventListener('toggle',e=>{
+    if (e.target.matches('.conversation-check') && !e.target.open) clearConversation(e.target);
     if (e.target.matches('.source-panel') && !e.target.open) clearSource(e.target);
   },true);
   document.addEventListener('input',e=>{
@@ -318,8 +319,8 @@ export function buildUiClientScript(labelsJson) {
           result.insertAdjacentHTML('beforeend','<p>此來源僅開放預覽，或超過 8,000 字的交辦上限。</p>');
         }
       }
-    } catch {
-      if (current()) result.textContent='無法取得這個版本。請重新選擇來源並核對連線、專案與授權。';
+    } catch (err) {
+      if (current()) result.textContent=err.code==='gadget-vm-unavailable'?'Muse 歷史服務暫時無法連線，請稍後重試。':'無法取得這個版本。請重新選擇來源並核對連線、專案與授權。';
     }
   }
 
@@ -329,7 +330,7 @@ export function buildUiClientScript(labelsJson) {
     const attempts = b ? ownRootTasks().flatMap(t => t.attempts).filter(a => a.bindingId === b.bindingId) : [];
     const checks = [['身分驗證', !!b?.identityKey],['背景回應', !!b?.backgroundReplyVerified],
       ['實際接單',attempts.some(a => a.externalRef?.claimedAt)],['原生名稱與頭像',false],
-      ['原對話接續',!b?.profileDisabled && !!state.verifiedMessages?.has(b?.bindingId)],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
+      ['原生交件訊息核對',!b?.profileDisabled && !!state.verifiedMessages?.has(b?.bindingId)],['成果回傳',attempts.some(a => a.status === 'done' && a.externalRef?.claimedAt && a.summary)]];
     const profileState = b?.profileDisabled ? '已停止同步' : !b?.identityKey ? '尚未驗證原生身分'
       : !p?.syncedAt ? '尚未同步' : !p.name ? '未取得原生名稱' : !p.avatar ? '未取得原生頭像' : '';
     const restored=b?.identityKey && !b.profileDisabled && state.summary.desk.mode!=='fresh' &&
@@ -769,7 +770,7 @@ export function buildUiClientScript(labelsJson) {
       const oldPrimary=primaryId();
       const oldBinding=activeBinding(oldPrimary)?.bindingId;
       const priorRecipients = state.sheet === 'new-room' ? roomRecipients() : '';
-      if (document.querySelector('.source-panel[open]') &&
+      if (document.querySelector('.source-panel[open], .conversation-check[open]') &&
           (state.summary?.desk?.mode!==status.desk?.mode || JSON.stringify(state.summary?.sourceReaders)!==JSON.stringify(status.sourceReaders)))
         silent=false;
       state.summary = status;
@@ -782,6 +783,13 @@ export function buildUiClientScript(labelsJson) {
         const b=activeBinding(panel.dataset.worker);
         if (!isReadyBinding(b) || b.bindingId!==panel.dataset.bid || b.profileDisabled) {
           clearSource(panel);
+          silent=false;
+        }
+      }
+      for (const panel of document.querySelectorAll('.conversation-check[open]')) {
+        const b=activeBinding(panel.dataset.worker);
+        if (!isReadyBinding(b) || b.bindingId!==panel.dataset.bid || b.profileDisabled || !b.identityKey) {
+          clearConversation(panel);
           silent=false;
         }
       }
@@ -1705,16 +1713,34 @@ export function buildUiClientScript(labelsJson) {
     }));
   }
 
+  function clearConversation(panel) {
+    const box=panel.querySelector('[role=status]');
+    box.request=null;
+    box.replaceChildren();
+  }
+  window.addEventListener('pagehide',()=>document.querySelectorAll('.conversation-check').forEach(clearConversation));
+
   function conversationPanel(task,attempt) {
     const pin=task.sourcePin;
     const origin=pin?.source==='muse' && pin.kind==='history' && pin.bindingId===attempt?.bindingId;
     const receipt=attempt?.nativeMessage;
-    if (!origin && !receipt) return '<p class="muted">任務討論 · 原對話未連接，可複製全文回原對話。</p>';
+    const binding=activeBinding(attempt?.worker);
+    const canCompare=!receipt && attempt?.status==='done' && attempt.summary && task.allowSharing===false &&
+      !task.team && !task.teamRoot && !task.roomId && !task.grantId && !task.project && !attempt.grantId &&
+      attempt.externalRef?.claimedAt && binding?.bindingId===attempt.bindingId && binding?.identityKey &&
+      !binding.profileDisabled && state.summary.sourceReaders?.includes('muse') &&
+      !['fresh','project'].includes(state.summary.desk?.mode);
+    if (!origin && !receipt && !canCompare) return '<p class="muted">任務討論 · 原對話未連接，可複製全文回原對話。</p>';
     const button=(mode,label)=>'<button class="btn-ghost" data-act="check-message" data-task="'+esc(task.taskId)+
       '" data-attempt="'+esc(attempt.attemptId)+'" data-mode="'+mode+'">'+label+'</button>';
-    return '<div class="decision-facts conversation-check"><p>按需核對原生訊息，不會自動發送。</p>'+
-      (origin?button('origin','重讀交辦來源'):'')+(receipt?button('receipt','核對原對話交件'):'')+
-      '<div role="status" class="reading"></div></div>';
+    return '<details class="inline-details conversation-check" data-worker="' + esc(attempt.worker) +
+      '" data-bid="' + esc(attempt.bindingId) + '"><summary>' +
+      (origin?'交辦來源與交件核對':receipt?'核對原生交件':'沒有回執 · 比對 Muse 訊息') + '</summary>' +
+      '<p class="muted">只讀取原助理的資料，不會發送訊息。</p>' +
+      (origin?button('origin','重讀交辦來源'):'')+(receipt?button('receipt','核對原生交件'):'')+
+      (canCompare?'<p>先在近期索引找接單後首行相同的助理訊息。選定後才核對全文。</p>' +
+        button('locate','尋找相同首行'):'') +
+      '<div role="status" class="reading"></div></details>';
   }
 
   function renderSourceLinks(task) {
@@ -2163,6 +2189,8 @@ export function buildUiClientScript(labelsJson) {
           (sel.meta?.id ? '<button type="button" class="btn-primary" data-act="adopt-lines" data-attempt="' + esc(sel.attempt.attemptId) +
             '" data-version="' + esc(sel.meta.id) + '" data-current="' + esc(sel.task.currentAttemptId) +
             '" data-approval="' + esc(sel.meta.adoptionKey) + '">採用勾選段落</button>' : '') +
+          (sel.meta?.adopted?.length ? '<button type="button" class="btn-secondary" data-act="copy-adopted" data-attempt="' +
+            esc(sel.attempt.attemptId) + '">複製已採用段落</button>' : '') +
           (sel.meta?.id ? '<button type="button" class="btn-secondary" data-act="pin-artifact" data-ver="' + esc(sel.meta.id) + '" data-next="' + (!sel.meta.pinned ? '1' : '0') + '">' + (sel.meta.pinned ? '取消釘選' : '釘選') + '</button>' : '') +
           '<button type="button" class="btn-secondary" data-act="learn-from-artifact" data-attempt="' + esc(sel.attempt.attemptId) + '">讓 Muse 學習（記成方法）</button>' +
           '<button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(sel.attempt.summary) + '">複製全文</button>' +
@@ -3492,24 +3520,50 @@ export function buildUiClientScript(labelsJson) {
       }
       return;
     }
+    if (act==='copy-adopted') {
+      const d=allDeliveries().find(x=>x.attempt.attemptId===el.dataset.attempt);
+      if (!d?.meta?.adopted?.length) return pushAlert('請先核對採用版本','','warn');
+      const lines=d.attempt.summary.split(/\\r?\\n/);
+      const text=d.meta.adopted.map(i=>lines[i]).join('\\n');
+      return showToast(await copyText(text)?'已複製採用段落，尚未發送':'瀏覽器限制剪貼簿，請手動選取複製');
+    }
     if (act==='check-message') {
       const box=el.closest('.conversation-check').querySelector('[role=status]');
       const request=box.request={};
       box.textContent='正在核對原連線與版本…';
       try {
         const item=await api('/native/conversation',{method:'POST',body:{
-          taskId:el.dataset.task,attemptId:el.dataset.attempt,mode:el.dataset.mode}});
+          taskId:el.dataset.task,attemptId:el.dataset.attempt,mode:el.dataset.mode,candidate:el.candidate}});
         if (!box.isConnected || box.request!==request) return;
+        if (item.mode==='locate') {
+          if (!item.candidate) {
+            box.textContent=item.count?'有多則相同首行，無法判定是哪一則。':'近期索引找不到符合的訊息。';
+            if (item.more) box.textContent+='還有更早的紀錄未查。';
+            return;
+          }
+          const compare=el.cloneNode(false);
+          compare.dataset.mode='compare';
+          compare.candidate=item.candidate;
+          compare.textContent='核對這一則的全文';
+          box.textContent='首行相符 · ' + fmtTime(item.candidate.createdAt) + ' · 未核對全文 ';
+          box.append(compare);
+          return;
+        }
+        if (item.mode==='compare') {
+          box.textContent=item.matched?'助理訊息與交件全文相符。無法確認是否送達原對話。':'首行相同，全文不同。未確認送達。';
+          return;
+        }
         const verified=allDeliveries().find(d=>d.attempt.attemptId===el.dataset.attempt)?.attempt;
         if (item.mode==='receipt' && verified && activeBinding(verified.worker)?.bindingId===verified.bindingId) (state.verifiedMessages??=new Set()).add(verified.bindingId);
-        box.textContent=(item.mode==='origin'?'交辦來源':'已核對原對話交件')+' · '+item.version+'\\n'+item.text;
+        box.textContent=(item.mode==='origin'?'交辦來源':'已核對助理訊息與交件全文')+' · '+item.version+'\\n'+item.text;
         const close=document.createElement('button');
         close.type='button';
         close.className='btn-ghost';
         close.textContent='收起原訊息';
         close.addEventListener('click',()=>box.replaceChildren());
         box.append(close);
-      } catch { if (box.request===request) box.textContent='未能核對，請回原來源確認。任務討論仍可使用。'; }
+      } catch (err) { if (box.request===request) box.textContent=err.code==='gadget-vm-unavailable'?
+          'Muse 歷史服務暫時無法連線，請稍後重試。':'未能核對，請回原來源確認。任務討論仍可使用。'; }
       return;
     }
     if (act==='source-draft') {

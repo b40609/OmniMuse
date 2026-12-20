@@ -11,6 +11,7 @@ import {
   createMuseGadgetSourceReader,
   createOmniKeepReadOnlyReader,
   projectMuseHistoryEvents,
+  parseMuseHistoryPage,
 } from './source-readers.mjs';
 import { ServiceType } from './gadget-noise.mjs';
 import { versionOf } from '../library.mjs';
@@ -297,4 +298,12 @@ test('D14.11 D07.05 routine bound to sourceVersion tracks upstream updates and p
   assert.equal(lib.routineUpdates[rtRes.data.routine.routineId].number, 1);
   assert.equal(lib.routineUpdates[rtRes.data.routine.routineId].latestNumber, 2);
   assert.ok(lib.notices.some(n => n.routineId === rtRes.data.routine.routineId && n.sourceUpdate === true));
+});
+
+test('歷史來源區分空清單、錯誤回應與缺少欄位，不回傳上游錯誤內容', () => {
+  const decode=value=>parseMuseHistoryPage(Buffer.from(value));
+  assert.deepEqual(decode('{"ok":true,"result":{"chat_events":[]}}'),{events:[],hasMore:false});
+  for (const bad of ['invalid','{"ok":false,"error":"private"}','{"ok":true,"result":{}}','null']) {
+    assert.throws(()=>decode(bad),{message:'muse-history-invalid-response'});
+  }
 });

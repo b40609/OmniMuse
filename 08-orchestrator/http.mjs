@@ -167,7 +167,7 @@ export function createOrchestratorHandler({
   };
 
   // Query projections only. Neither source text nor item names enter the task ledger.
-  async function sourceView(body, dispatch=false, needAssistant=false) {
+  async function sourceView(body, dispatch=false, needAssistant=false, match=null) {
     const {workerId,bindingId,source,kind,days,action,id,version}=body;
     const reader=readerFor(source);
     const reject=()=>{throw new PolicyError('revision-refused','來源、版本或授權已變更，請重新核對。');};
@@ -212,6 +212,7 @@ export function createOrchestratorHandler({
             !item.text.trim() || item.text.length>80000) reject();
         // Only a provider with explicit dispatch support may authorize a reference.
         if (needAssistant && (item.role!=='assistant' || item.complete!==true)) reject();
+        if (match && (item.createdAt!==match.createdAt || item.createdAt<match.since)) reject();
         const result={text:item.text};
         if (item.dispatchable===true && item.text.length<=8000) {
           result.fingerprint=createHash('sha256').update(JSON.stringify([identityKey,bindingId,
@@ -220,6 +221,18 @@ export function createOrchestratorHandler({
         return result;
       }
       if (!Array.isArray(response.items)) reject();
+      // Keep unrelated titles and bodies off the wire. A title is only a hint.
+      if (match) {
+        const first=match.summary.split(/[\r\n]/).map(line=>line.trim()).find(Boolean)?.slice(0,180);
+        const candidates=response.items.filter(item=>valid(item) && item.role==='assistant' &&
+          item.complete===true && item.readable===true && item.createdAt>=match.since && item.title===first);
+        const result={count:candidates.length,more:response.more===true};
+        if (candidates.length===1) {
+          const {id,version,createdAt}=candidates[0];
+          result.candidate={id,version,createdAt};
+        }
+        return result;
+      }
       const items=[], seen=new Set();
       for (const item of response.items.filter(valid).sort((a,b)=>b.createdAt-a.createdAt)) {
         const key=JSON.stringify([item.id,item.version]);
@@ -231,8 +244,12 @@ export function createOrchestratorHandler({
         if (items.length===51) break;
       }
       return {items:items.slice(0,50),more:items.length>50 || response.more===true};
-    } catch {
+    } catch (err) {
       // Never relay provider exception text or request details to the client.
+      if (source==='muse' && (signal.aborted || err?.message==='muse-history-invalid-response' || [502,503,504].includes(err?.httpStatus) ||
+          /^muse-history-http-50[234]$/.test(err?.message || ''))) {
+        throw new PolicyError('gadget-vm-unavailable','Muse 歷史服務暫時無法連線，請稍後重試。');
+      }
       reject();
     } finally { clearTimeout(timer); }
   }
@@ -825,7 +842,7 @@ export function createOrchestratorHandler({
       // A worker-supplied message id is only a hint. Verify with the authenticated
       // history provider on every open. Never persist the returned conversation.
       if (req.method==='POST' && sub==='/native/conversation') {
-        const {taskId,attemptId,mode}=await readJsonBody(req);
+        const {taskId,attemptId,mode,candidate}=await readJsonBody(req);
         const reject=()=>{throw new PolicyError('revision-refused','無法核對原訊息，請使用任務討論或重新選取原對話。');};
         function lookup() {
           const task=ledger.load().tasks.find(t=>t.taskId===taskId);
@@ -836,12 +853,34 @@ export function createOrchestratorHandler({
           const pin=task.sourcePin;
           if (mode==='origin' && pin?.source==='muse' && pin.kind==='history' &&
               a.bindingId===pin.bindingId && a.worker===pin.workerId) return {pin};
+          if (['locate','compare'].includes(mode) && !task.project && task.allowSharing===false &&
+              !a.nativeMessage && a.status==='done' && a.summary?.trim() && a.bindingId &&
+              a.externalRef?.bindingId===a.bindingId && Number.isFinite(Date.parse(a.externalRef.claimedAt)))
+            return {pin:{source:'muse',kind:'history',days:null,project:'',bindingId:a.bindingId,workerId:a.worker},
+              summary:a.summary,since:Date.parse(a.externalRef.claimedAt)};
           if (mode==='receipt' && !task.project && a.status==='done' && a.nativeMessage && a.summary)
             return {pin:{...a.nativeMessage,source:'muse',kind:'history',days:null,project:'',
               bindingId:a.bindingId,workerId:a.worker},summary:a.summary};
           reject();
         }
         const seed=lookup();
+        const unchanged=()=>{ if (JSON.stringify(lookup())!==JSON.stringify(seed)) reject(); };
+        if (mode==='locate' || mode==='compare') {
+          const found=await sourceView({...seed.pin,action:'list'},false,false,seed);
+          unchanged();
+          if (mode==='locate') {
+            sendJson(res,200,{mode,...found});
+            return true;
+          }
+          const hit=found.candidate;
+          if (!hit || hit.id!==candidate?.id || hit.version!==candidate.version || hit.createdAt!==candidate.createdAt) reject();
+          const item=await sourceView({...seed.pin,action:'read',id:hit.id,version:hit.version},
+            false,true,{since:seed.since,createdAt:hit.createdAt});
+          unchanged();
+          // A content match is not proof of delivery to a particular conversation.
+          sendJson(res,200,{mode,matched:item.text.trim()===seed.summary.trim()});
+          return true;
+        }
         const item=await sourceView({...seed.pin,action:'read'},false,mode==='receipt');
         if (JSON.stringify(lookup())!==JSON.stringify(seed) ||
             (mode==='origin' ? !item.fingerprint || item.fingerprint!==seed.pin.fingerprint :

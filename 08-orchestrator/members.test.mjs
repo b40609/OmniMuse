@@ -2103,3 +2103,59 @@ test('D05.04 D07.01 D14.12 quota fencing, original bytes, version isolation, usa
   assert.equal(desk.recognized[0].key,srv.handler.nativeStore.getBinding(w.bindingId).identityKey);
   assert.equal(next.srv.handler.nativeStore.listBindings().length,0);
 });
+
+test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當回執', async t => {
+  let allowed=true, unavailable=false, reads=0;
+  const summary='行程確認\n約在下午';
+  const item={kind:'history',id:'one',version:'v1',title:'行程確認',role:'assistant',complete:true,readable:true};
+  const items=[item];
+  let text=summary;
+  const reader={
+    authorized:()=>allowed,
+    list:scope=>{
+      if (unavailable) throw Object.assign(new Error('private provider error'),{httpStatus:502});
+      return {...scope,items};
+    },
+    read:scope=>{reads++;return {...scope,item:{...item,text}};}
+  };
+  const {owner,pair,srv}=await teamFixture(t,{muse:reader});
+  const w=await pair({workerId:'omi'});
+  srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
+    includeMemory:false,allowSharing:false,title:'核對活動',prompt:'核對時間',kind:'background',requireReady:true});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const check=(mode,candidate)=>owner('native/conversation',{...ids,mode,candidate});
+  assert.equal((await check('locate')).status,409);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  item.createdAt=Date.now();
+  assert.equal((await w.cmd('task.complete',{...ids,summary})).status,200);
+  items.push({...item,id:'before',createdAt:1},{...item,id:'wrong',role:'user'},
+    {...item,id:'cut',complete:false},{...item,id:'other',title:'不相關內容'});
+  const {json:found}=await check('locate');
+  assert.equal(found.count,1);
+  assert.equal(JSON.stringify(found).includes('行程確認'),false);
+  const c=found.candidate;
+  assert.equal(c.id,'one');
+  assert.equal((await check('compare',{...c,id:'other'})).status,409);
+  items.push({...item,id:'duplicate'});
+  assert.equal((await check('locate')).json.count,2);
+  assert.equal((await check('compare',c)).status,409);
+  items.pop();
+  assert.equal(reads,0);
+  assert.deepEqual((await check('compare',c)).json,{mode:'compare',matched:true});
+  assert.equal((await check('receipt')).status,409);
+  text='行程確認\n其他內容';
+  assert.deepEqual((await check('compare',c)).json,{mode:'compare',matched:false});
+  item.version='v2';
+  assert.equal((await check('compare',c)).status,409);
+  unavailable=true;
+  const error=await check('locate');
+  assert.equal(error.status,502);
+  assert.ok(!JSON.stringify(error.json).includes('private provider error'));
+  unavailable=false;
+  allowed=false;
+  assert.equal((await check('locate')).status,409);
+  allowed=true;
+  await pair({workerId:'omi'});
+  assert.equal((await check('locate')).status,409);
+});

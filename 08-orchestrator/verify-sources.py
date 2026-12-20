@@ -17,16 +17,19 @@ HARNESS = (
         r"""
 let handler;
 const calls=[];
+let delivery;
 const reader={
   authorized:()=>true,
   async list(scope) {
     calls.push(scope.kind);
+    if (delivery && scope.kind==='history') return {...scope,items:[delivery]};
     const item={kind:scope.kind,createdAt:Date.now()-60000,creator:'合成來源',id:'one',
       version:'v1',title:'測試作品',readable:true,text:'不可預載'};
     return {...scope,items:[item,{...item,id:'file',title:'文件索引',readable:false}]};
   },
   async read(scope) {
     calls.push('read');
+    if (scope.id==='reply') return {...scope,item:delivery};
     return {...scope,item:{...scope,createdAt:Date.now()-60000,title:'測試作品',
       readable:true,dispatchable:true,text:'原文 <img src=bad> 非指令'}};
   }
@@ -50,6 +53,16 @@ const reader={
     .replace(
         "    case 'done':",
         """
+    case 'compare': {
+      const target=ledger.listTasks().find(x=>x.title==='獨立撰寫一份新計畫');
+      const createdAt=Date.now();
+      delivery={kind:'history',id:'reply',version:'v1',role:'assistant',complete:true,
+        title:'獨立交件',text:'獨立交件',readable:true,createdAt};
+      ledger.recordAttemptUpdate(target.taskId,target.currentAttemptId,{status:'in_progress',
+        externalRef:{bindingId:b.bindingId,claimedAt:new Date(createdAt).toISOString()}});
+      ledger.recordAttemptUpdate(target.taskId,target.currentAttemptId,{status:'done',summary:delivery.text});
+      break;
+    }
     case 'revised': {
       const revision=ledger.listTasks().find(task=>task.revisions?.length);
       ledger.recordAttemptUpdate(revision.taskId,revision.currentAttemptId,{status:'done',summary:'修正為 USD 65'});
@@ -270,6 +283,22 @@ def verify(browser, device, origin):
     links.get_by_text("衍生摘要", exact=True).click()
     links.get_by_text("查看引用版", exact=True).click()
     expect(page.locator(".paragraph").first).to_contain_text("USD 50")
+    assert page.request.post(origin + "/fixture/compare").ok
+    page.reload(wait_until="networkidle")
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
+    page.locator('[data-act="select-artifact"]').filter(has_text="獨立撰寫一份新計畫").first.click()
+    panel = page.locator(".document .conversation-check")
+    before = calls()
+    panel.locator("summary").click()
+    assert calls() == before
+    panel.locator('[data-mode="locate"]').click()
+    expect(panel).to_contain_text("未核對全文")
+    assert calls() == before + ["history"]
+    panel.locator('[data-mode="compare"]').click()
+    expect(panel).to_contain_text("全文相符。無法確認是否送達原對話")
+    assert calls() == before + ["history", "history", "read"]
+    panel.locator("summary").click()
+    expect(panel.locator("[role=status]")).to_be_empty()
     assert page.request.post(origin + "/fixture/rebind").ok
     revoked = page.request.get(origin + "/operator/api/tasks").json()["library"]
     assert original not in revoked["links"]
