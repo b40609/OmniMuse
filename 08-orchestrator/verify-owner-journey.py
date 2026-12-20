@@ -847,11 +847,13 @@ def measure():
                         img.src === document.querySelector('link[rel="icon"]').href &&
                         img.src.startsWith('data:image/svg+xml;base64,') && img.alt === ''
                     """)
-                    fallback = page.locator("main img.avatar-illust")
-                    assert fallback.count() == 1 and fallback.evaluate("img => !!img.closest('.today-avatar-btn')")
+                    # Task rows repeat the same illustration. Check every copy, including the header.
+                    assert page.locator(".today-avatar-btn img.avatar-illust").count() == 1
                     bundled = (Path(__file__).parent / "assets" / "avatar-omi.jpg").read_bytes()
-                    assert fallback.get_attribute("src") == "data:image/jpeg;base64," + base64.b64encode(bundled).decode()
-                    assert "另一位" in fallback.get_attribute("alt")
+                    expected = "data:image/jpeg;base64," + base64.b64encode(bundled).decode()
+                    assert page.locator("main img.avatar-illust").evaluate_all(
+                        "(images, src) => images.every(img => img.src === src && img.alt.includes('另一位'))", expected
+                    )
                     assert (
                         "僅交給小禾的私人草稿"
                         in page.locator(

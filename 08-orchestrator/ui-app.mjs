@@ -591,6 +591,10 @@ export function buildUiClientScript(labelsJson) {
     const map = state.summary?.workers || {};
     return Object.values(map).filter(w => (w.ownerMemberId || 'owner') === 'owner' && w.channel !== 't3' && !w.revoked);
   }
+  function assistantIds() {
+    const pid = primaryId();
+    return [pid, ...ownWorkers().filter(w => w.id !== pid && activeBinding(w.id)).map(w => w.id)];
+  }
   function lentWorkers() {
     const map = state.summary?.workers || {};
     const accessible = new Set(state.summary?.accessibleWorkerIds || []);
@@ -1135,17 +1139,22 @@ export function buildUiClientScript(labelsJson) {
     const greetingWord = hour < 12 ? '早安' : hour < 18 ? '午安' : '晚上好';
     const settings = personalSettings();
     const userName = settings.name || '';
-    const avatarStrip = ownWorkers().filter(w => w.id === pid || activeBinding(w.id)).slice(0, 3).map(w => {
-      const b = activeBinding(w.id);
+    const assistants = phone ? assistantIds() : [];
+    const visible = assistants.length > 3 ? assistants.slice(0, 2) : assistants;
+    const extra = assistants.length - visible.length;
+    const avatarStrip = visible.map(id => {
+      const b = activeBinding(id);
       const live = isLiveBinding(b);
       const ready = isReadyBinding(b);
       const dotCls = live ? 'live' : ready ? 'idle' : 'off';
       const stLabel = connectionLabel(b);
-      return '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" title="' +
-        esc(workerLabel(w.id)) + ' · ' + stLabel + '" aria-label="' +
-        esc(workerLabel(w.id)) + ' · ' + stLabel + '">' +
-        portrait(w.id, false) + '<span class="avatar-dot ' + dotCls + '" aria-hidden="true"></span></button>';
-    }).join('');
+      const label = esc(workerLabel(id)) + ' · ' + stLabel;
+      return '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" data-assistant="' +
+        esc(id) + '" title="' + label + '" aria-label="' + label + '">' +
+        portrait(id, false) + '<span class="avatar-dot ' + dotCls + '" aria-hidden="true"></span></button>';
+    }).join('') + (extra ? '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" ' +
+      'data-section="roster" aria-label="另有 ' + extra + ' 位助理，查看我的團隊">' +
+      '<span class="avatar-svg avatar-more">' + (extra > 99 ? '99+' : '+' + extra) + '</span></button>' : '');
 
     const greeting = esc(greetingWord + (userName ? '，' + userName : ''));
     const art = state.preferences.art || 'studio';
@@ -2408,8 +2417,9 @@ export function buildUiClientScript(labelsJson) {
     const others = ownWorkers().filter(w => w.id !== pid);
     const lents = lentWorkers();
     const helpers = state.summary?.teamHelperIds || [];
-    const roster = '<details class="inline-details team-roster"><summary>我的團隊 · '+(1+others.length)+' 位</summary>'+
-      [pid,...others.map(w=>w.id)].map(id=>{
+    const rosterIds = isPhone() ? assistantIds() : [pid, ...others.map(w => w.id)];
+    const roster = '<details class="inline-details team-roster"><summary>我的團隊 · '+rosterIds.length+' 位</summary>'+
+      rosterIds.map(id=>{
         const binding=activeBinding(id);
         const count=state.tasks.filter(t=>!t.redacted && !t.grantId && !t.roomReview &&
           (t.ownerMemberId || 'owner')==='owner' && ['queued','dispatched','in_progress','waiting_input'].includes(t.status) &&
@@ -2536,7 +2546,8 @@ export function buildUiClientScript(labelsJson) {
           (!isPrimary && rdy ? '<button type="button" class="btn-ghost" data-act="set-primary" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">設為主助理</button>' : '') +
           (b && (b.paired || b.status !== 'pairing') ? '<button type="button" class="btn-danger" data-act="revoke-binding" data-bid="' + esc(b.bindingId) + '">解除連接</button>' : '');
 
-        return '<section class="glass-card asst-card ' + (isPrimary ? 'main-muse' : 'other-muse') + '">' +
+        return '<section class="glass-card asst-card ' + (isPrimary ? 'main-muse' : 'other-muse') +
+          '" data-assistant="' + esc(w.id) + '" tabindex="-1">' +
           '<div class="asst-head">' +
             portrait(w.id, true) +
             '<div class="asst-title-wrap">' +
@@ -3361,7 +3372,7 @@ export function buildUiClientScript(labelsJson) {
     const sidebar = '<aside class="sidebar"><div><div class="brand">' + BRAND_MARK +
       'OmniMuse</div><nav class="nav-list" aria-label="主要導覽">' + navigation + '</nav></div>' +
       '<div class="sidebar-foot"><div class="mini-label">主助理與夥伴</div>' +
-      [...new Set([pid, ...ownWorkers().filter(w => activeBinding(w.id)).map(w => w.id)])].filter(Boolean).map(id =>
+      assistantIds().map(id =>
         '<button class="agent-chip" data-act="go-tab" data-tab="muse">' + portrait(id,false) +
         '<span class="agent-name">' + esc(workerLabel(id)) + '<br><span class="agent-sub' + (isLiveBinding(activeBinding(id)) ? ' connected' : '') + '">' +
         (id === pid ? '主助理 · ' : '') + connectionLabel(activeBinding(id)) + '</span></span></button>'
@@ -4179,6 +4190,18 @@ export function buildUiClientScript(labelsJson) {
       render();
       window.scrollTo(0, 0);
       if (el.dataset.section==='schedule') document.getElementById('schedule-section')?.scrollIntoView();
+      if (el.dataset.section === 'roster') {
+        const roster = document.querySelector('.team-roster');
+        if (roster) {
+          roster.open = true;
+          roster.querySelector('summary').focus({preventScroll:true});
+          roster.scrollIntoView({block:'start'});
+        }
+      } else if (el.dataset.assistant) {
+        const card = [...document.querySelectorAll('.asst-card')].find(c => c.dataset.assistant === el.dataset.assistant);
+        card?.focus({preventScroll:true});
+        card?.scrollIntoView({block:'start'});
+      }
     } else if (act === 'open-sheet') {
       const next = el.getAttribute('data-sheet');
       if (next==='notif') state.noticeFilter='all';

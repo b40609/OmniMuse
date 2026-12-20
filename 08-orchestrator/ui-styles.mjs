@@ -1637,21 +1637,22 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   /* Today Header (calm context, zero greeting slop, zero extra buttons) */
   .today-hero-bar {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     justify-content: space-between;
-    gap: 12px;
-    margin: 0 0 20px;
+    gap: 8px;
+    margin: 0 0 12px;
   }
   .today-brand {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     gap: 6px;
     font-family: var(--font-ui);
     font-size: clamp(18px, 5.4vw, 22px);
     letter-spacing: -0.03em;
     font-weight: 700;
-    line-height: 1.15;
-    margin: 0;
+    line-height: 1;
+    margin: 0 0 2px;
+    white-space: nowrap;
     color: var(--ink);
   }
   .today-brand .brand-logo { width: 1.25em; height: 1.25em; }
@@ -1691,6 +1692,15 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     font-size: 15px;
     font-weight: 600;
   }
+  .today-avatar-btn .avatar-more {
+    display: grid;
+    place-items: center;
+    color: var(--ink-2);
+    background: var(--surface-sub);
+    font: 600 14px/1 var(--font-ui);
+    font-variant-numeric: tabular-nums;
+  }
+  .asst-card[data-assistant], .team-roster { scroll-margin-top: 12px; }
   .avatar-dot {
     position: absolute;
     right: 2px;
@@ -2406,7 +2416,6 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .studio-detail { grid-row: 1; }
 }
 @media (max-width: 699px) {
-  .today-hero-bar { gap: 8px; }
   .today-avatars { gap: clamp(0px, 10vw - 32px, 8px); }
   .studio-scene { aspect-ratio: 2.55; margin-bottom: 14px; }
   .studio-welcome, .today-focus-card { padding: 15px; border-radius: 16px; margin-bottom: 24px; }

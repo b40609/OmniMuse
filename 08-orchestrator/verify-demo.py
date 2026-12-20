@@ -43,6 +43,59 @@ def check_isolation(request, origin):
     print("preview isolated: local originals, no pairing, live sync or probe")
 
 
+def check_assistants(page, capture):
+    def project_team(route):
+        response = route.fetch()
+        data = response.json()
+        # Exercise the display only. No real pairing, profile or task changes.
+        for i, name in enumerate(("小禾", "青葉", "海鹽", "栗子", "小夏", "小北", "安安", "小春", "阿晴")):
+            key = f"demo-extra-{i}"
+            data["workers"][key] = dict(id=key, label=name, ownerMemberId="owner")
+            data["nativeBindings"].append(dict(workerId=key, bindingId=key, ownerMemberId="owner", status="ready",
+                                               backgroundReplyVerified=True, recentContact=True))
+        data["workers"]["omitted"] = dict(id="omitted", label="已撤銷", revoked=True)
+        data["nativeBindings"].append(dict(workerId="omitted", status="revoked"))
+        data["workers"]["visitor"] = dict(id="visitor", label="外部人員", ownerMemberId="guest")
+        data["nativeBindings"].append(dict(workerId="visitor", status="ready"))
+        # Primary must stay first even if the server returns workers in reverse order.
+        data["workers"] = dict(reversed(data["workers"].items()))
+        route.fulfill(response=response, json=data)
+
+    buttons = page.locator(".today-avatar-btn")
+    expect(buttons).to_have_count(3)
+    expect(buttons.locator(".avatar-dot")).to_have_count(3)
+    buttons.nth(1).tap()
+    expect(page.locator('.asst-card[data-assistant="mochi"]')).to_be_focused()
+    page.route("**/operator/api/status", project_team)
+    page.reload(wait_until="networkidle")
+    page.tap('.nav-btn:visible[data-tab="home"]')
+    expect(buttons).to_have_count(3)
+    expect(buttons.first).to_have_accessible_name("Omi · 在線")
+    expect(buttons.last).to_have_text("+10")
+    expect(buttons.last).to_have_accessible_name("另有 10 位助理，查看我的團隊")
+    assert page.locator(".today-hero-bar").evaluate("""bar => {
+        const box = selector => bar.querySelector(selector).getBoundingClientRect();
+        const name = box('.today-brand'), heads = box('.today-avatars');
+        return name.right <= heads.left && Math.abs(box('.brand-logo').bottom - box('.avatar-svg').bottom) <= 1 &&
+            [...bar.querySelectorAll('button')].every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44);
+    }""")
+    capture("assistants")
+    buttons.last.tap()
+    roster = page.locator(".team-roster[open]")
+    expect(roster.locator("summary")).to_be_focused()
+    expect(roster.locator("summary")).to_be_in_viewport()
+    expect(roster.locator("summary")).to_have_text("我的團隊 · 12 位")
+    expect(roster.locator(".flat-row")).to_have_count(12)
+    expect(roster).to_contain_text("小禾")
+    expect(roster).not_to_contain_text("外部人員")
+    expect(roster).not_to_contain_text("已撤銷")
+    capture("assistants-list")
+    page.unroute("**/operator/api/status", project_team)
+    page.reload(wait_until="networkidle")
+    page.tap('.nav-btn:visible[data-tab="home"]')
+    expect(buttons.locator(".avatar-dot")).to_have_count(3)
+
+
 with sync_playwright() as pw:
     # Chromium captures the page without injecting styles that would violate CSP.
     browser = (pw.chromium if out else pw.webkit).launch(headless=True)
@@ -93,6 +146,7 @@ with sync_playwright() as pw:
                     return r.bottom <= nav.top && last.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
                 }"""), (width, "last control hidden under navigation")
                 page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+                check_assistants(page, capture)
             if theme == "dark":
                 # Verify the actual foreground and fill of each accent on the primary action.
                 contrast = page.evaluate("""() => {
