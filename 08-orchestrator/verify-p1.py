@@ -34,6 +34,7 @@ const server = http.createServer(async (req,res) => {
       }));
       break;
     }
+    case 'paired': patch({paired:true,backgroundReplyVerified:false}); break;
     case 'ready': patch({paired:true,status:'ready',backgroundReplyVerified:true,lastSignalAt:new Date().toISOString()}); break;
     case 'pause': patch({intakePaused:true}); break;
     case 'resume': patch({intakePaused:false}); break;
@@ -140,15 +141,32 @@ def walk(browser, device, origin):
     page.goto(url, wait_until="networkidle")
     page.wait_for_selector('[data-act="start-primary-pair"]')
     assert all(x not in page.inner_text("body") for x in ("Omi", "麻糬"))
+    assert not errors, errors
+    page.click('[data-act="onboard-choice"][data-val="friend"]')
+    assert not page.locator('[data-act="start-primary-pair"]').count()
+    page.click('[data-act="onboard-choice"][data-val="explore"]')
+    page.click('[data-act="dismiss-onboarding"]')
+    page.click('.nav-btn:visible[data-tab="artifacts"]')
+    page.click('.empty-results [data-tab="muse"]')
+    page.reload(wait_until="networkidle")
+    page.wait_for_selector('[data-act="start-primary-pair"]')
     check("start")
     page.click('[data-act="start-primary-pair"]')
     page.wait_for_selector("#onboard-instr")
+    page.click('[data-act="onboard-back"]')
+    page.click('[data-act="resume-connection"]')
+    assert page.input_value("#onboard-instr") == "合成接入測試"
     page.reload(wait_until="networkidle")
     page.wait_for_selector('[data-act="renew-pair-instr"]')
     assert not page.locator("#onboard-instr").count()
     page.click('[data-act="renew-pair-instr"]')
     page.wait_for_selector("#onboard-instr")
+    fixture("paired")
+    page.wait_for_selector(".pair-progress")
+    assert "已授權" in page.inner_text(".pair-progress")
+    assert not page.locator('#onboard-instr,[data-act="renew-pair-instr"]').count()
     fixture("ready")
+    assert not errors, errors
     page.click('[data-act="finish-onboarding-sample"]')
     page.wait_for_selector("#main-composer-input")
     assert page.locator("#main-composer-input").evaluate(

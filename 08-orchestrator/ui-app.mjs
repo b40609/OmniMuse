@@ -911,53 +911,40 @@ export function buildUiClientScript(labelsJson) {
 
     let body = '';
     if (step === 1) {
-      body = '<h1 class="mt-md">接上你原本熟悉的 Muse</h1>' +
-        '<p class="muted my-md">連接後就能交辦第一件事。需要你決定時，問題和成果都會回到這裡。</p>' +
-        '<div role="group" aria-label="選擇開始方式">' +
-          '<button type="button" class="choice-option" data-act="onboard-choice" data-val="own" aria-pressed="' + (state.onboardChoice === 'own') + '">' +
-            '<strong>連接我正在使用的 Muse（建議）</strong>' +
-            '<span>成為工作區主助理。只建立必要連線，不匯入歷史對話、作品庫或附件。</span>' +
-          '</button>' +
-          '<button type="button" class="choice-option" data-act="onboard-choice" data-val="friend" aria-pressed="' + (state.onboardChoice === 'friend') + '">' +
-            '<strong>使用朋友提供的 Muse</strong>' +
-            '<span>從邀請連結進入朋友分享的工作區。</span>' +
-          '</button>' +
-          '<button type="button" class="choice-option" data-act="onboard-choice" data-val="explore" aria-pressed="' + (state.onboardChoice === 'explore') + '">' +
-            '<strong>先看看 OmniMuse 工作區</strong>' +
-            '<span>直接檢視空白工作區介面，不連線、不建單，隨時可從助理頁開始連接。</span>' +
-          '</button>' +
-        '</div>';
-
-      if (state.onboardChoice === 'own') {
-        body += '<div class="decision-facts mt-md">' +
-          '<div><strong>首次讀取範圍（尚未連線 · 未讀取任何帳號資料）：</strong></div>' +
-          '<div>· 不匯入過往聊天歷史、不預載原生作品與舊附件。</div>' +
-          '<div>· 有來源提供時，顯示原生名稱、頭像與簡介。未取得時使用工作區稱呼。</div>' +
-        '</div>' +
-        '<div class="action-cluster mt-lg">' +
-          '<button type="button" class="btn-primary" data-act="start-primary-pair">取得連接指令</button>' +
-        '</div>';
-      } else if (state.onboardChoice === 'explore') {
-        body += '<div class="action-cluster mt-lg">' +
-          '<button type="button" class="btn-primary" data-act="dismiss-onboarding">進入空白工作區</button>' +
-        '</div>';
+      const own = state.onboardChoice === 'own';
+      const explore = state.onboardChoice === 'explore';
+      body = '<h1>從哪裡開始？</h1>' +
+        '<div class="start-choices" role="group" aria-label="選擇開始方式">' +
+        [['own','連接自己的 Muse','把任務交給助理，在這裡看成果。'],
+         ['friend','我有朋友的邀請','使用朋友分享的工作區。'],
+         ['explore','先逛逛工作區','不配對、不建立任務。']].map(([key,label,note]) =>
+          '<button type="button" class="choice-option" data-act="onboard-choice" data-val="'+key+
+          '" aria-pressed="'+(state.onboardChoice===key)+'"><strong>'+label+'</strong><span>'+note+'</span></button>'
+        ).join('') + '</div>';
+      if (own) {
+        body += '<p class="start-note">在自己的 Muse 私人對話貼上一次性指令，再按 Connect 授權。配對不會匯入舊對話、作品或附件。</p>' +
+          (b || pair ? '<button class="btn-primary" data-act="resume-connection">繼續檢查連線</button>' :
+            '<button class="btn-primary" data-act="start-primary-pair">取得連接指令</button>');
+      } else if (explore) {
+        body += '<p class="start-note">想開始交辦時，從首頁選「連接助理」。</p>' +
+          '<button class="btn-primary" data-act="dismiss-onboarding">進入空白工作區</button>';
       } else {
-        body += '<div class="decision-facts mt-md">朋友入口位於 <code>' + esc(state.membersData?.memberPortalUrl || '/app') + '</code>。借用預設關閉且須雙方同意。</div>' +
-          '<div class="action-cluster mt-lg"><button type="button" class="btn-secondary" data-act="onboard-choice" data-val="own">改為連接我自己的 Muse</button></div>';
+        body += '<p class="start-note">請在這台裝置開啟朋友傳給你的邀請連結。若已有邀請碼，請前往朋友入口輸入。借用助理需雙方同意。</p>' +
+          '<div class="decision-facts">朋友入口 <code>'+esc(state.membersData?.memberPortalUrl || '/app')+'</code></div>';
       }
     } else if (step === 2) {
       const curB = b || bindings().find(x => x.bindingId === pair?.bindingId);
       const hasInstr = !!(pair && pair.setupInstruction && pair.bindingId === curB?.bindingId);
       const expired = pair?.expiresAt && Date.parse(pair.expiresAt) <= Date.now();
       body = '<div class="action-cluster my-sm"><button type="button" class="btn-ghost" data-act="onboard-back">' + ICONS.back + '返回選擇方式</button></div>' +
-        '<h1>等待原 Muse 回應配對指引</h1>' +
-        '<p class="muted my-md">將下方一次性指令貼到你本人的 Muse 私人對話，點擊 Connect 完成授權並等待背景回應驗證。切頁或重整會記住進度，但不會在瀏覽器保存密鑰。</p>' +
-        '<div class="decision-facts">' +
-          '<div><strong>身分授權：</strong><span class="status-tag ' + (curB?.paired ? 'ok' : 'neutral') + '">' + (curB?.paired ? '已完成' : '等待確認') + '</span></div>' +
-          '<div><strong>背景回應測試：</strong><span class="status-tag ' + (isReadyBinding(curB) ? 'ok' : 'neutral') + '">' + (isReadyBinding(curB) ? '已驗證' : '等待驗證') + '</span></div>' +
-          '<div><strong>目前來源資料：</strong>尚未取得原生名稱或作品（收到回應前不顯示假資料）</div>' +
-        '</div>' +
-        (hasInstr && !expired
+        '<h1>' + (curB?.paired ? '等待助理回應' : '連接自己的 Muse') + '</h1>' +
+        '<div class="pair-progress" role="status"><span>'+(curB?.paired?'✓ 已授權':'1　等待授權')+
+        '</span><span>'+(curB?.paired?'2　正在確認背景回應':'2　確認背景回應')+'</span></div>' +
+        (curB?.paired
+          ? '<p class="start-note">身分授權已完成，不用再貼指令。請確認 Muse 已開啟背景回應。收到訊號後，這裡會自動更新。</p>' +
+            '<button class="btn-primary" data-act="refresh">檢查連線進度</button>'
+          : '<p class="start-note">複製指令，貼到你本人的 Muse 私人對話，按 Connect 授權後回到這裡。請勿轉傳指令。</p>' +
+          (hasInstr && !expired
           ? '<label class="field-label mt-md">一次性連接指令（僅此頁面顯示）<textarea class="composer-textarea" readonly rows="5" id="onboard-instr">' + esc(pair.setupInstruction) + '</textarea></label>' +
             '<div class="action-cluster mt-md">' +
               '<button type="button" class="btn-primary" data-act="copy-pair-instr">複製連接指令</button>' +
@@ -967,23 +954,17 @@ export function buildUiClientScript(labelsJson) {
             '<div class="action-cluster mt-md">' +
               '<button type="button" class="btn-primary" data-act="renew-pair-instr">重新產生連接指令</button>' +
               '<button type="button" class="btn-secondary" data-act="refresh">檢查連線進度</button>' +
-            '</div>');
+            '</div>'));
     } else {
-      body = '<div class="inline-row my-md">' +
-          portrait(pid, true) +
-          '<div><h1>主助理已連線：' + esc(workerLabel(pid)) + '</h1><p class="muted">配對第 ' + esc(b?.generation || 1) + ' 代 · 已確認背景回應，接單另驗</p>' + profileDetails(pid) + '</div>' +
-        '</div>' +
+      body = '<div class="inline-row my-md">' + portrait(pid, true) +
+          '<div><h1>' + esc(workerLabel(pid)) + '已連線</h1><p class="muted">已收到背景回應</p></div></div>' +
         (profileFor(pid)?.introduction ? '<blockquote class="reading native-intro">' +
           esc(profileFor(pid).introduction) + '</blockquote>' : '') +
-        '<div class="capability-grid">' +
-          '<div class="cap-cell"><span class="status-tag ok">已驗證可用</span><h3 class="mt-sm">1. 配對與背景回應</h3><p class="muted">接單、追問與成果以每次工作回執為準。</p></div>' +
-          '<div class="cap-cell"><span class="status-tag">按需範圍</span><h3 class="mt-sm">2. 資料同步邊界</h3><p class="muted">未匯入過往歷史與附件，僅傳送你確認的任務內容。</p></div>' +
-          '<div class="cap-cell"><span class="status-tag warm">待驗證 · 替代路徑</span><h3 class="mt-sm">3. 原對話自動定位</h3><p class="muted">無穩定映射時標明「任務討論」，支援一鍵複製文字貼回原對話。</p></div>' +
-        '</div>' +
+        '<p class="start-note">先試寫一份交辦，確認內容後再送出。你可以在任務中查看接單與交件進度。</p>' +
         '<div class="action-cluster mt-lg">' +
-          '<button type="button" class="btn-primary" data-act="finish-onboarding">進入首頁開始使用</button>' +
-          '<button type="button" class="btn-secondary" data-act="finish-onboarding-sample">帶入範例草稿前往交辦</button>' +
-        '</div>';
+          '<button type="button" class="btn-primary" data-act="finish-onboarding">進入工作區</button>' +
+          '<button type="button" class="btn-secondary" data-act="finish-onboarding-sample">' + (getDraft().text.trim() ? '繼續編輯草稿' : '試寫第一份交辦') + '</button>' +
+        '</div><div class="connection-details"><h2>連線與用量</h2>' + profileDetails(pid) + '</div>';
     }
 
     return '<div class="onboarding-stage">' +
@@ -2111,6 +2092,11 @@ export function buildUiClientScript(labelsJson) {
     // A read receipt can remove the open result from the unread list.
     const sel = (state.mobileDetail==='artifact' ? dels : visible).find(d => d.attempt.attemptId === state.selectedAttemptId) || (!state.selectedAttemptId ? visible[0] : null);
 
+    const emptyResult = dels.length
+      ? ['這個分類還沒有成果','查看全部成果','artifact-filter','data-val="all"']
+      : ownRootTasks().length ? ['等待第一份交件','查看任務進度','go-tab','data-tab="tasks"']
+      : isReadyBinding(activeBinding(primaryId())) ? ['還沒有交件','交辦第一件工作','open-composer','']
+      : ['連上助理後就能交辦','連接助理','go-tab','data-tab="muse"'];
     const listPane = '<div class="collection result-collection">' +
       '<div class="section-bar mt-0"><h1>成果室</h1></div>' +
       '<div class="list-tools"><button class="btn-ghost" data-act="find-in-list" data-kind="artifacts">搜尋成果</button>' +
@@ -2127,7 +2113,7 @@ export function buildUiClientScript(labelsJson) {
             '</div>' +
             '<span class="list-chevron" aria-hidden="true">›</span>' +
           '</button>';
-        }).join('') : '<div class="flat-row"><div class="row-main"><small>目前條件下沒有文字交件。</small></div></div>') +
+        }).join('') : '<div class="empty-results"><strong>'+emptyResult[0]+'</strong><button class="btn-secondary" data-act="'+emptyResult[2]+'" '+emptyResult[3]+'>'+emptyResult[1]+'</button></div>') +
       '</div>' +
       '<section class="source-library"><h2>參考與來源</h2>' +
         '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button>' +
@@ -4080,11 +4066,13 @@ export function buildUiClientScript(labelsJson) {
     } else if (act === 'onboard-choice') {
       state.onboardChoice = el.getAttribute('data-val');
       render();
+    } else if (act === 'resume-connection') {
+      state.choosingConnection = false;
+      state.onboardStep = 2;
+      render();
     } else if (act === 'onboard-back') {
       state.onboardStep = 1;
       state.choosingConnection = true;
-      state.activePair = null;
-      try { sessionStorage.removeItem(PAIR_KEY); } catch {}
       render();
     } else if (act === 'dismiss-onboarding' || act === 'finish-onboarding') {
       state.onboardingDismissed = true;
@@ -4096,8 +4084,10 @@ export function buildUiClientScript(labelsJson) {
       state.activePair = null;
       state.tab = 'home';
       state.composerOpen = true;
-      getDraft().text = '幫我比較兩份方案報價，保留原幣並標出缺漏條款，明天再看。';
-      state.composer.lastNote = '已帶入範例草稿（尚未送出），確認後按送出交辦。';
+      const draft = getDraft();
+      const existing = draft.text.trim();
+      if (!existing) draft.text = '幫我比較兩份方案報價，保留原幣並標出缺漏條款，明天再看。';
+      state.composer.lastNote = existing ? '已保留原有草稿，尚未送出。' : '已帶入範例草稿（尚未送出），確認後按送出交辦。';
       render();
       document.getElementById('main-composer-input')?.focus();
     } else if (act === 'start-primary-pair') {

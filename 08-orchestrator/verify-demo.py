@@ -12,7 +12,9 @@ if out:
 server = subprocess.Popen(["node", "serve-isolated-preview.mjs"], cwd=root, stdout=subprocess.PIPE,
                           env={**os.environ, "OMNI_PREVIEW_PORT": "0"})
 try:
-    origin = server.stdout.readline().decode().split(" ")[0]
+    url = server.stdout.readline().decode().strip()
+    assert url.endswith("/operator/orchestrator")
+    origin = url.removesuffix("/operator/orchestrator")
     assert origin.startswith("http://127.0.0.1:") and int(origin.split(":")[-1]) > 0
     with sync_playwright() as pw:
         browser = pw.webkit.launch(headless=True)
@@ -25,7 +27,7 @@ try:
             theme = os.environ.get("OMNI_DEMO_THEME", "warm")
             assert theme in ("warm", "dark", "glass", "light")
             page.add_init_script(f"localStorage.setItem('omnimuse_owner_theme', '{theme}')")
-            page.goto(origin + "/operator/orchestrator", wait_until="networkidle")
+            page.goto(url, wait_until="networkidle")
 
             expect(page.locator("html")).to_have_attribute("data-theme", theme)
 

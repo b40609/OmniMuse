@@ -18,7 +18,9 @@ cd OmniMuse
 node 08-orchestrator/serve-isolated-preview.mjs
 ~~~
 
-Open the [demo workspace](http://127.0.0.1:55240/operator/orchestrator) on the same computer. Imagine you have two cloud service quotes. One discount expires soon, and the other quote is missing tax details.
+Open the URL printed in the terminal on the same computer. If port 55240 is busy, the demo picks an available port. For a ZIP download, extract it and run just the last command from the folder containing README.md.
+
+Imagine you have two cloud service quotes. One discount expires soon, and the other quote is missing tax details.
 
 1. **今日待決 (Decisions)** — Find the question about holding a quote for 14 days. Select an option to draft your reply. You can edit it before submitting.
 2. **成果室 (Results)** — Open **兩家雲端方案報價比較** to compare the USD and TWD prices and see which costs still need confirmation.

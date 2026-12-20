@@ -18,6 +18,13 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-preview-'));
 
 let handler;
 const server = http.createServer((req, res) => handler(req, res));
+// Never stop or reuse another process on the default port.
+if (!process.env.OMNI_PREVIEW_PORT) {
+  server.once('error', function retry(err) {
+    if (err.code !== 'EADDRINUSE') throw err;
+    server.listen(0, '127.0.0.1');
+  });
+}
 server.listen(PORT, '127.0.0.1', () => {
   const origin = `http://127.0.0.1:${server.address().port}`;
   handler = createOrchestratorHandler({
@@ -152,5 +159,6 @@ server.listen(PORT, '127.0.0.1', () => {
     options: ['同意鎖定報價（不下單）', '先等方案乙補齊稅額'],
   });
 
-  console.log(`${origin} · dataDir ${dataDir}`);
+  console.log(`${origin}/operator/orchestrator`);
+  console.log('OmniMuse 本機示範 · Open the URL above · Ctrl+C to stop');
 });
