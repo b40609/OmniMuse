@@ -134,7 +134,7 @@ function fixtureClients(srv, publicHost, publicOrigin) {
     const post = (path, payload) => reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/' + path, {
       host: publicHost, headers: { authorization: 'Bearer ' + auth.accessToken }, body: { bindingId, ...payload },
     });
-    return { bindingId, workerId, poll: async () => (await post('poll', {})).json,
+    return { bindingId, workerId, poll: async () => (await post('poll', {})).json, pollResponse: () => post('poll', {}),
       cmd: (command, payload = {}, commandKey = 'k' + ++seq) => post('commands', { command, commandKey, ...payload }) };
   }
   return { owner, pair, srv, publicHost };
@@ -2209,6 +2209,53 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   allowed=true;
   await pair({workerId:'omi'});
   assert.equal((await check('locate')).status,409);
+});
+
+test('原生回執讀取中失去權限或撤銷連線，晚到的內容不回傳，舊接單及交件不能重播', async t => {
+  let allowed=true, onRead, createdAt;
+  const summary='合成回執原文，不能在撤權後傳回';
+  const reader={
+    authorized:()=>allowed, list:()=>({}),
+    async read(scope) {
+      await onRead?.();
+      return {...scope,item:{...scope,createdAt,readable:true,complete:true,role:'assistant',title:summary,text:summary}};
+    }
+  };
+  const {owner,pair,srv,publicHost}=await teamFixture(t,{muse:reader});
+  const w=await pair({workerId:'omi'});
+  srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
+    includeMemory:false,allowSharing:false,title:'確認回執',prompt:'核對範例',kind:'background',requireReady:true});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const claim=()=>w.cmd('task.claim',ids,'one-claim');
+  createdAt=Date.parse((await claim()).json.deliveryOptions.claimedAt);
+  const complete=()=>w.cmd('task.complete',{...ids,summary,nativeMessage:{id:'reply',version:'one'}},'one-result');
+  assert.equal((await complete()).json.nativeMessageStatus,'recorded-unverified');
+  const open=()=>owner('native/conversation',{...ids,mode:'receipt'});
+  assert.equal((await open()).json.text,summary);
+  onRead=()=>{allowed=false;};
+  const denied=await open();
+  assert.equal(denied.status,409);
+  assert.ok(!denied.text.includes(summary));
+  allowed=true;
+  const revoked=[];
+  const revoke=()=>owner('native/bindings/'+w.bindingId+'/revoke',{});
+  onRead=async()=>revoked.push(...await Promise.all([revoke(),revoke()]));
+  const late=await open();
+  assert.deepEqual(revoked.map(r=>r.status),[200,200]);
+  assert.equal(late.status,409);
+  assert.ok(!late.text.includes(summary));
+  const signal=()=>reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}});
+  for (let i=0;i<3;i++) {
+    const results=await Promise.all([w.pollResponse(),signal(),claim(),complete(),open(),owner('status'),revoke()]);
+    assert.deepEqual(results.map(r=>r.status),[401,410,401,401,409,200,200]);
+    assert.ok(results.slice(0,5).every(r=>!r.text.includes(summary)));
+  }
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts[0].summary,summary);
+  const fresh=await pair({workerId:'omi'});
+  assert.equal((await fresh.pollResponse()).status,200);
+  assert.equal((await open()).status,409);
 });
 
 test('Python worker CLI preserves claim, command key and unverified receipt across retries', async t => {

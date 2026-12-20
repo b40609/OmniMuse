@@ -1,4 +1,5 @@
 """Exercise the synthetic demo only. Optional captures contain no real workspace data."""
+from contextlib import contextmanager
 import os
 import runpy
 import subprocess
@@ -11,14 +12,39 @@ check_mobile = runpy.run_path(str(root / "verify-mobile-ui.py"))["check_studio_m
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 if out:
     out.mkdir(parents=True, exist_ok=True)
-server = subprocess.Popen(["node", "serve-isolated-preview.mjs"], cwd=root, stdout=subprocess.PIPE,
-                          env={**os.environ, "OMNI_PREVIEW_PORT": "0"})
-try:
-    url = server.stdout.readline().decode().strip()
-    assert url.endswith("/operator/orchestrator")
-    origin = url.removesuffix("/operator/orchestrator")
-    assert origin.startswith("http://127.0.0.1:") and int(origin.split(":")[-1]) > 0
-    with sync_playwright() as pw:
+
+
+@contextmanager
+def preview():
+    server = subprocess.Popen(["node", "serve-isolated-preview.mjs"], cwd=root, stdout=subprocess.PIPE,
+                              env={**os.environ, "OMNI_PREVIEW_PORT": "0", "OMNIMUSE_ORIGINALS_DIR": "invalid-relative-path"})
+    try:
+        url = server.stdout.readline().decode().strip()
+        assert url.endswith("/operator/orchestrator")
+        origin = url.removesuffix("/operator/orchestrator")
+        assert origin.startswith("http://127.0.0.1:") and int(origin.split(":")[-1]) > 0
+        yield url, origin
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
+def check_isolation(request, origin):
+    api = origin + "/operator/api/"
+    for endpoint in ("sync", "native/gadget-pairing", "native/sync-profile", "native/brain-sync",
+                     "native/add", "native/pair"):
+        blocked = request.post(api + endpoint, data={})
+        assert blocked.status == 403 and blocked.json()["error"] == "preview-only", endpoint
+    assert request.get(api + "status?probe=1").status == 403
+    assert request.get(origin + "/app").status == 404
+    assert request.get(api + "status", headers={"Origin": "https://fixture.invalid"}).status == 403
+    usage = request.post(api + "originals", data={"action": "usage"}).json()
+    assert not usage["external"] and usage["count"] == 0
+    print("preview isolated: local originals, no pairing, live sync or probe")
+
+
+with sync_playwright() as pw:
+    with preview() as (url, origin):
         # Keep WebKit as the default. Chromium's native capture avoids injecting
         # screenshot styles into the page, which would violate its strict CSP.
         browser = (pw.chromium if out else pw.webkit).launch(headless=True)
@@ -182,30 +208,43 @@ try:
                 expect(page.locator(".decision-spotlight")).to_contain_text("是否先以未稅金額比較？")
                 capture("team-question")
             page.close()
-        # Fresh sessions keep first-use checks independent of saved drafts.
-        for width in (390, 1280):
-            page = browser.new_page(viewport={"width": width, "height": 844}, reduced_motion="reduce")
+    # Restart the preview as well as the browser context between participants.
+    for width in (320, 390, 1280):
+        with preview() as (url, origin):
+            mobile = width < 700
+            page = browser.new_page(viewport={"width": width, "height": 844}, reduced_motion="reduce",
+                                    is_mobile=mobile, has_touch=mobile)
             page.set_default_timeout(6000)
+            if width == 320:
+                check_isolation(page.request, origin)
             page.goto(url, wait_until="networkidle")
-            page.click('.nav-btn:visible[data-tab="artifacts"]')
+            tasks = origin + "/operator/api/tasks"
+            initial = page.request.get(tasks).json()["tasks"]
+            assert len(initial) == 4 and len([t for t in initial if t.get("teamRoot")]) == 2
+            press = page.tap if mobile else page.click
+            press('.nav-btn:visible[data-tab="artifacts"]')
             expect(page.locator('[data-act="select-artifact"]:visible').first).to_be_visible()
-            page.click('[data-act="open-composer"]:visible')
-            prompt = f"整理報價缺漏清單 {width}"
+            entry = '[data-act="open-composer"]:visible'
+            expect(page.locator(entry)).to_have_accessible_name("新增交辦")
+            press(entry)
+            expect(page.locator("#main-composer-input")).to_be_focused()
+            prompt = "幫我整理下週專案會議要確認的三個重點"
             page.fill("#main-composer-input", prompt)
-            with page.expect_response(lambda r: r.url == origin + "/operator/api/tasks"
-                                      and r.request.method == "POST") as created:
-                page.click("#composer-submit-btn")
+            with page.expect_response(lambda r: r.url == tasks and r.request.method == "POST") as created:
+                press("#composer-submit-btn")
             assert created.value.status == 201, created.value.status
+            expect(page.locator(".toast-live")).to_have_text("已送出交辦")
             expect(page.locator("#main-composer-input")).not_to_be_visible()
-            start = "muse" if width < 700 else "brain"
-            page.click(f'.nav-btn:visible[data-tab="{start}"]')
-            page.click('.nav-btn:visible[data-tab="home"]')
+            saved = page.request.get(tasks).json()["tasks"]
+            assert len(saved) == 5 and sum(t.get("prompt") == prompt for t in saved) == 1
+            start = "muse" if mobile else "brain"
+            press(f'.nav-btn:visible[data-tab="{start}"]')
+            expect(page.locator('.nav-btn:visible[aria-current="page"]')).to_contain_text("助理" if mobile else "大腦與學習")
+            press('.nav-btn:visible[data-tab="home"]')
             expect(page.locator(".decision-spotlight").first).to_contain_text("14 天報價有效期限")
+            expect(page.locator('[data-act="pick-q-opt"]:visible')).to_have_count(2)
             page.locator('[data-act="pick-q-opt"]:visible').first.click()
             expect(page.locator(".reply-input:visible").first).to_have_value("同意鎖定報價（不下單）")
-            print("first-use preflight", width, "created and found decision")
+            print("first-use preflight", width, "fresh workspace, one new task, confirmation, two decision options")
             page.close()
-        browser.close()
-finally:
-    server.terminate()
-    server.wait(timeout=5)
+    browser.close()

@@ -1,6 +1,6 @@
 // Isolated synthetic preview server for Scheme A human acceptance (ROADMAP human.* tests).
 // - Fresh temp data dir on every start; no live Muse, no dispatch, no doorbells.
-// - Seeds: 1 done task (成果室), 1 pending askQuestion (今日待決),
+// - Seeds: 1 completed team task with 2 branches, 1 pending askQuestion (今日待決),
 //   brain snapshots + 1 learned practice (大腦與學習), connected assistant (助理與連線).
 // - Reset between testers: restart this process (state lives in the temp dir only).
 //
@@ -18,7 +18,28 @@ const PORT = Number(process.env.OMNI_PREVIEW_PORT || 55240);
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-preview-'));
 
 let handler;
-const server = http.createServer((req, res) => handler(req, res));
+const connectedOnly = new Set([
+  '/operator/api/sync', '/operator/api/native/gadget-pairing', '/operator/api/native/sync-profile',
+  '/operator/api/native/brain-sync', '/operator/api/native/add', '/operator/api/native/pair',
+]);
+const server = http.createServer(async (req, res) => {
+  const host = '127.0.0.1:' + server.address().port;
+  const origin = 'http://' + host;
+  const url = URL.parse(req.url, origin);
+  if (!url || req.headers.host !== host || url.origin !== origin ||
+      (req.headers.origin && req.headers.origin !== origin) ||
+      connectedOnly.has(url.pathname) || url.searchParams.get('probe') === '1') {
+    res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, error: 'preview-only', message: '本機示範不開放外部連線或配對。' }));
+    return;
+  }
+  try {
+    if (!await handler(req, res)) res.writeHead(404).end();
+  } catch {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }
+});
 // Never stop or reuse another process on the default port.
 if (!process.env.OMNI_PREVIEW_PORT) {
   server.once('error', function retry(err) {
@@ -28,12 +49,17 @@ if (!process.env.OMNI_PREVIEW_PORT) {
 }
 server.listen(PORT, '127.0.0.1', () => {
   const origin = `http://127.0.0.1:${server.address().port}`;
+  const disabled = async () => { throw new Error('external operations disabled'); };
   handler = createOrchestratorHandler({
     dataDir,
     publicOrigin: origin,
     routineTickMs: 0,
-    dispatchLive: async () => { throw new Error('dispatch disabled'); },
-    doorbellSender: async () => { throw new Error('doorbells disabled'); },
+    originalOptions: {},
+    doorbellEnvFile: null,
+    dispatchLive: disabled,
+    probeLive: disabled,
+    syncLive: disabled,
+    doorbellSender: disabled,
   });
 
   const { binding } = handler.nativeStore.createPairing({ workerId: 'omi' });
@@ -102,7 +128,7 @@ server.listen(PORT, '127.0.0.1', () => {
     'MEMORY.md': demoFile('- 偏好繁體中文回覆，先講結論\n- 偏好繁體中文回覆，先講結論！\n- 報價比較一律標出原幣與稅額'),
     'AGENTS.md': demoFile('# 做事原則\n- 查證來源再回覆'),
     'IDENTITY.md': demoFile('# 身分\n- Name: 小禾'),
-    'USER.md': demoFile('# 關於你\n- 稱呼：Ryan'),
+    'USER.md': demoFile('# 關於你\n- 稱呼：小晴'),
     'TOOLS.md': demoFile('# 工具\n- 本機唯讀分析'),
     'HEARTBEAT.md': demoFile('# 巡檢\n- 每日確認待決項目'),
     'PROACTIVE_PREFERENCES.md': demoFile('# 主動提醒\n- 22:00-08:00 安靜'),
