@@ -44,11 +44,11 @@ def check_isolation(request, origin):
 
 
 with sync_playwright() as pw:
-    with preview() as (url, origin):
-        # Keep WebKit as the default. Chromium's native capture avoids injecting
-        # screenshot styles into the page, which would violate its strict CSP.
-        browser = (pw.chromium if out else pw.webkit).launch(headless=True)
-        for width, height in [(1280, 800), (768, 1024), (320, 740), (390, 844)]:
+    # Chromium captures the page without injecting styles that would violate CSP.
+    browser = (pw.chromium if out else pw.webkit).launch(headless=True)
+    for width, height in [(1280, 800), (768, 1024), (320, 740), (390, 844)]:
+        # A prior device's adoption must not make persistence checks pass.
+        with preview() as (url, origin):
             mobile = width < 700
             page = browser.new_page(viewport={"width": width, "height": height},
                                     is_mobile=mobile, has_touch=mobile, reduced_motion="reduce")
@@ -76,6 +76,20 @@ with sync_playwright() as pw:
 
             expect(page.get_by_text("是否先為方案甲鎖定 14 天報價有效期限？", exact=False).first).to_be_visible()
             capture("home")
+            if mobile:
+                brand = page.locator(".today-brand")
+                expect(brand).to_have_text("OmniMuse")
+                assert brand.locator("img").evaluate("img => img.complete && img.naturalWidth > 0")
+                assert brand.evaluate("el => el.getBoundingClientRect().right <= document.querySelector('.today-avatars').getBoundingClientRect().left")
+                page.evaluate("window.scrollTo({top:document.body.scrollHeight,behavior:'instant'})")
+                assert page.evaluate("""() => {
+                    const nav = document.querySelector('.mobile-nav').getBoundingClientRect();
+                    const last = [...document.querySelectorAll('main button,main summary')].filter(el =>
+                        el.offsetWidth && !el.closest('details:not([open]) > :not(summary)')).at(-1);
+                    const r = last.getBoundingClientRect();
+                    return r.bottom <= nav.top && last.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+                }"""), (width, "last control hidden under navigation")
+                page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
             if theme == "dark":
                 # Verify the actual foreground and fill of each accent on the primary action.
                 contrast = page.evaluate("""() => {
@@ -108,6 +122,7 @@ with sync_playwright() as pw:
             expect(page.locator(".paragraph.saved-position")).to_contain_text("讀到這裡")
             capture("result")
             if width < 700:
+                expect(page.locator('[data-act="copy-adopted"]')).to_have_count(0)
                 page.locator(".segment-choice").first.tap()
                 expect(page.locator(".seg-chk").first).to_be_checked()
                 capture("selection")

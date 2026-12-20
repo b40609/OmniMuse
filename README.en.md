@@ -30,7 +30,7 @@ Imagine you have two cloud service quotes. One discount expires soon, and the ot
 
 1. **今日待決 (Decisions)** — Find the question about holding a quote for 14 days. Select an option to draft your reply. You can edit it before submitting.
 2. **成果室 (Results)** — Open **兩家雲端方案報價比較** to compare the USD and TWD prices and see which costs still need confirmation.
-3. **新增 (New task)** — Ask which costs still need confirmation before signing. Check who would receive the request before you submit it.
+3. **新增 (New task)** — Tap the center plus on mobile or the upper-right button on desktop. Ask which costs still need confirmation before signing. Check who would receive the request before you submit it.
 
 The demo does not dispatch work or wake an assistant. New tasks will not receive live replies. Use sample text only. Press Ctrl+C to stop. Restarting creates a fresh temporary workspace.
 

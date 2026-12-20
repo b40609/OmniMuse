@@ -173,6 +173,7 @@ export function buildUiClientScript(labelsJson) {
   ${reminderTime.toString()}
   ${revisionLocation.toString()}
   const ICONS = {
+    checklist: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3" width="17" height="18" rx="3"/><path d="m6.5 8.7 1.6 1.6L11 7.4M14 9h3m-10.5 5.7 1.6 1.6 2.9-2.9m3 1.6h3"/></svg>',
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>',
     tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/></svg>',
     artifacts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8.5L19.5 8.5v11a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M14 3.5V9h5.5M8.5 13h7M8.5 16.5h5"/></svg>',
@@ -1152,7 +1153,7 @@ export function buildUiClientScript(labelsJson) {
       : (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '');
     const mobileHero = '<header class="today-hero-bar">' +
       '<div class="today-title-group">' +
-        '<h1 class="today-greeting">' + greeting + '</h1>' +
+        '<h1 class="today-brand"><img class="brand-logo" alt="" src="' + LABELS.logo + '">OmniMuse</h1>' +
         '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + esc(pName) + ' ' + connection + '</span>' +
       '</div>' +
       '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
@@ -1625,6 +1626,13 @@ export function buildUiClientScript(labelsJson) {
     '</section>';
 
     return composerHtml;
+  }
+
+  function closeComposer() {
+    state.composerOpen = false;
+    render();
+    const entry = document.querySelector('.mobile-create');
+    if (entry?.offsetWidth) entry.focus({preventScroll:true});
   }
 
   function renderComposerDrawer() {
@@ -3339,18 +3347,19 @@ export function buildUiClientScript(labelsJson) {
       '<button class="nav-btn' + (active===id ? ' active" aria-current="page' : '') +
       '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
       (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
-    const activeTasksCount = ownRootTasks().filter(t => ['queued','dispatched','in_progress','waiting_input'].includes(t.status)).length;
     const mobilePages = [
-      ['home','今天',attnCount,ICONS.home],
-      ['tasks','任務',activeTasksCount,ICONS.tasks],
-      ['artifacts','成果',unreadCount,ICONS.artifacts],
-      ['muse','助理',anyOfflineOwn ? '!' : '',ICONS.muse]
+      ['home','今天',ICONS.home],
+      ['tasks','任務',ICONS.checklist],
+      ['new','新增',ICONS.plus],
+      ['artifacts','成果',ICONS.artifacts],
+      ['muse','助理',ICONS.muse]
     ];
     const mobileActive = state.tab === 'brain' ? 'muse' : state.tab;
-    const mobileNavigation = mobilePages.map(([id,label,count,ico]) =>
+    const mobileNavigation = mobilePages.map(([id,label,ico]) => id==='new' ?
+      '<button type="button" class="mobile-create" data-act="open-composer" aria-label="新增交辦" aria-haspopup="dialog">' +
+      '<span class="nav-ico nav-plus">' + ico + '</span>' + label + '</button>' :
       '<button class="nav-btn' + (mobileActive===id ? ' active" aria-current="page' : '') +
-      '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
-      (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
+      '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span></button>').join('');
     const sidebar = '<aside class="sidebar"><div><div class="brand">' + BRAND_MARK +
       'OmniMuse</div><nav class="nav-list" aria-label="主要導覽">' + navigation + '</nav></div>' +
       '<div class="sidebar-foot"><div class="mini-label">主助理與夥伴</div>' +
@@ -3388,16 +3397,13 @@ export function buildUiClientScript(labelsJson) {
     const scroll = previousDetail?.dataset.key === detailKey ? previousDetail.scrollTop : 0;
     state.renderedDeskRevision = state.summary?.desk?.revision;
     const modalHtml = state.brainDrawer ? renderBrainDrawer() : (state.composerOpen ? renderComposerDrawer() : '');
-    const mobileFab = (!sheetContent && !state.mobileDetail && !modalHtml && ['home', 'tasks', 'artifacts'].includes(state.tab))
-      ? '<button type="button" class="btn-primary mobile-fab" data-act="open-composer" aria-label="新增交辦"><span aria-hidden="true">＋</span>交辦</button>'
-      : '';
     document.body.classList.toggle('modal-open', Boolean(modalHtml));
     root.innerHTML = '<div class="app-shell" data-theme="' + state.theme + '" data-tab="' + esc(state.tab) + '"' + (state.mobileDetail ? ' data-detail="1"' : '') + '>' +
       '<div class="ambient-bg" aria-hidden="true"><div class="ribbon-arc"></div><div class="ribbon-glow"></div></div>' +
       '<div class="glass-window-frame"><div class="layout">' + sidebar +
       '<div class="workspace">' + toolbar + renderSearchPanel() +
       '<main data-view="' + esc(sheetContent ? state.sheet : state.tab) + '">' + alertsHtml + stageContent + '</main></div></div></div>' +
-      '<nav class="mobile-nav" aria-label="手機導覽">' + mobileNavigation + mobileFab + '</nav></div>' +
+      '<nav class="mobile-nav" aria-label="手機導覽"' + (modalHtml ? ' inert' : '') + '>' + mobileNavigation + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       modalHtml;
     const detail = root.querySelector('.detail-drawer');
@@ -3787,8 +3793,7 @@ export function buildUiClientScript(labelsJson) {
       render();
       document.getElementById('main-composer-input')?.focus();
     } else if (act === 'close-composer') {
-      state.composerOpen = false;
-      render();
+      closeComposer();
     } else if (act === 'open-brain-drawer') {
       const kind = el.dataset.kind || 'soul';
       state.composerOpen = false;
@@ -5557,7 +5562,7 @@ export function buildUiClientScript(labelsJson) {
       if (inp) inp.focus();
     } else if (e.key === 'Escape') {
       if (state.brainDrawer) { state.brainDrawer = null; render(); }
-      else if (state.composerOpen) { state.composerOpen = false; render(); }
+      else if (state.composerOpen) closeComposer();
       else if (state.searchOpen) { state.searchOpen = false; render(); }
       else if (state.sheet) { state.sheet = null; render(); }
       else if (state.focusReading && state.tab==='artifacts') { document.querySelector('[data-act=reading-focus]')?.click(); }
