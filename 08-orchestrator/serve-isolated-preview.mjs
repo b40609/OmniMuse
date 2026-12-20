@@ -6,6 +6,7 @@
 //
 // Usage: node 08-orchestrator/serve-isolated-preview.mjs   (port 55240, override with OMNI_PREVIEW_PORT)
 import http from 'node:http';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -159,6 +160,23 @@ server.listen(PORT, '127.0.0.1', () => {
     options: ['同意鎖定報價（不下單）', '先等方案乙補齊稅額'],
   });
 
-  console.log(`${origin}/operator/orchestrator`);
-  console.log('OmniMuse 本機示範 · Open the URL above · Ctrl+C to stop');
+  const url = origin + '/operator/orchestrator';
+  console.log(url);
+  if (!process.argv.includes('--launch')) {
+    console.log('OmniMuse 本機示範 · Open the URL above · Ctrl+C to stop');
+    return;
+  }
+  console.log('OmniMuse 本機示範 · Sample data only · No live dispatch');
+  console.log('Keep this window open. Press Enter here to stop the demo.');
+  process.stdin.once('data', () => {
+    process.stdin.pause();
+    server.close();
+    server.closeAllConnections();
+  });
+  if (process.env.OMNI_PREVIEW_NO_OPEN === '1') return;
+  const opener = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'explorer.exe')
+    : process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open';
+  execFile(opener, [url], { windowsHide: true }, error => {
+    if (error) console.log('If no browser opened, copy the address above into your browser.');
+  });
 });

@@ -16,7 +16,15 @@ OmniMuse 是可自架的個人 AI 助理工作區。你可以在手機上回覆�
 
 想像你收到了兩份報價。一份以美元計價，另一份以新台幣計價，折扣即將到期，稅額卻還沒確認。助理已經整理好差異，現在需要你決定要不要先保留報價。
 
-在已安裝 **Node.js 26** 的電腦上，從終端機執行以下指令。
+### Windows 雙擊試用
+
+1. 安裝 [Node.js 26](https://nodejs.org/en/download)，已安裝可略過。
+2. [下載 ZIP](https://github.com/b40609/OmniMuse/archive/refs/heads/main.zip) 並完整解壓縮，雙擊 **Start-OmniMuse.cmd**。執行示範不需要 Git 或 Muse 帳號。
+3. 保持示範視窗開啟。若瀏覽器沒有自動開啟，複製視窗中的網址。結束時回到示範視窗按 Enter。
+
+### 從終端機試用
+
+已安裝 Git 和 Node.js 26 的使用者也可以執行以下指令。
 
 ```sh
 git clone https://github.com/b40609/OmniMuse.git

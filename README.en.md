@@ -10,7 +10,11 @@ Hand a task to your Muse assistant, answer a follow-up on your phone, and compar
 
 ## Try a local demo
 
-You need Git and Node.js 26. The demo uses sample data and runs on your computer. It requires no Muse account or API key.
+The demo runs on your computer with sample data. It requires no Muse account or API key.
+
+**Windows:** Install [Node.js 26](https://nodejs.org/en/download), [download the ZIP](https://github.com/b40609/OmniMuse/archive/refs/heads/main.zip), and extract it completely. Double-click **Start-OmniMuse.cmd**. Keep the console open. If your browser doesn't open, copy the printed URL. Press Enter in the console to stop.
+
+**Terminal:** With Git and Node.js 26 installed, run the following commands.
 
 ~~~sh
 git clone https://github.com/b40609/OmniMuse.git
