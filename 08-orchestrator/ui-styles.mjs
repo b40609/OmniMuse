@@ -2660,4 +2660,49 @@ main > .artifact-workspace .composer-textarea { min-height: 104px; line-height: 
 }
 :root[data-theme="dark"] .studio-list .queue-row small { color: var(--ink-2); }
 :root[data-theme="dark"] :is(input,textarea)::placeholder { color: var(--ink-3); opacity: 1; }
+
+/* Preference dimensions are independent choices, including on a narrow screen. */
+.preference-groups { display: grid; gap: 12px; margin: 8px 0 20px; }
+.preference-group { display: grid; grid-template-columns: 76px minmax(0,1fr); align-items: start; gap: 6px; }
+.preference-group > span { color: var(--ink-2); font-size: 14px; padding-block: 11px; }
+.preference-group .action-cluster { margin: 0; gap: 4px; }
+@media (max-width: 699px) {
+  .preference-group { grid-template-columns: minmax(0,1fr); }
+  .preference-group > span { padding-block: 0; }
+  .preference-group .pill-btn { padding-inline: 10px; }
+}
+:root[data-theme="dark"] .settings-block :is(.text-input,textarea) { background: var(--input-bg); }
+:root[data-theme="dark"] .settings-block .pill-btn[aria-pressed="true"] {
+  color: var(--nav-active-fg); background: var(--nav-active-bg);
+  box-shadow: inset 0 0 0 1px var(--sea);
+}
+:root[data-theme="dark"] .settings-block .field-grid { gap: 12px; }
+:root[data-theme="dark"] .settings-block .decision-facts { border-top-color: var(--hair); }
+:root[data-theme="dark"] .document .paragraph.saved-position:not(:has(input:checked)) {
+  background: var(--surface-sub); box-shadow: inset 3px 0 var(--amber);
+}
+:root[data-theme="dark"] .document .paragraph.saved-position .segment-choice span { color: var(--amber); }
+:root[data-theme="dark"] .document .paragraph:has(input:checked) {
+  background: var(--nav-active-bg); box-shadow: inset 3px 0 var(--sea);
+}
+:root[data-theme="dark"] .document .paragraph:has(input:checked) .segment-choice span { color: var(--nav-active-fg); }
+:root[data-theme="dark"] .seg-chk { accent-color: var(--sea-solid); }
+:root[data-theme="dark"] .document .reading-actions { border-bottom: 1px solid var(--hair); padding-bottom: 6px; }
+:root[data-theme="dark"] .document .reading-actions button { color: var(--ink-2); }
+:root[data-theme="dark"] .document .reading-actions button:hover { color: var(--sea); }
+:root[data-theme="dark"] .chat-bubble.user {
+  background: var(--nav-active-bg); color: var(--ink); border: 1px solid var(--hair);
+}
+:root[data-theme="dark"] .chat-bubble.assistant { background: var(--surface-sub); }
+:root[data-theme="dark"] .task-question {
+  background: var(--input-bg); border: 1px solid var(--hair-strong);
+  border-radius: 16px; padding: 18px;
+}
+:root[data-theme="dark"] .task-question > strong { color: var(--amber); font-size: 14px; }
+:root[data-theme="dark"] .task-question p { line-height: 1.65; margin: 8px 0; }
+@media (max-width: 699px) {
+  :root[data-theme="dark"] .settings-index { display: grid; grid-template-columns: 1fr 1fr; }
+  :root[data-theme="dark"] .settings-index button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  :root[data-theme="dark"] .task-question button { width: 100%; }
+}
 `;

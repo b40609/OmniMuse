@@ -2000,6 +2000,7 @@ export function buildUiClientScript(labelsJson) {
         const cur = (task.attempts || []).find(a => a.attemptId === task.currentAttemptId);
         const sIdx = stageIndexOf(task);
         const stages = ['1. 排隊中', '2. 已接單', '3. 執行中', '4. 等你回覆', '5. 已交件'];
+        const showQuestion = task.pendingQuestion && activeDecisions().some(q=>q.taskId===task.taskId);
         const doneVer = (task.attempts || []).filter(a => a.status === 'done' && a.summary?.trim());
         const isActive = ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(task.status);
         const needsStopConfirm = cur && (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown');
@@ -2019,6 +2020,7 @@ export function buildUiClientScript(labelsJson) {
                   '<div class="chat-bubble user">' + esc(aq.answer) + '</div>'
                 ).join('') +
                 (task.attempts || []).map((a, idx) =>
+                  a.attemptId===cur?.attemptId && showQuestion && !a.summary && !a.error ? '' :
                   '<div class="chat-bubble assistant">' +
                     '<div class="chat-bubble-meta">' + esc(workerLabel(a.worker)) + ' · 第 ' + (idx + 1) + ' 輪 · ' + fmtTimeShort(a.updatedAt) + '</div>' +
                     '<p class="reading">' + esc(a.summary || (a.error==='worker-blocked'?'助理暫時無法繼續':a.error) || taskStatusLabel({status:a.status})) + '</p>' +
@@ -2038,7 +2040,7 @@ export function buildUiClientScript(labelsJson) {
             : '') +
           conversationPanel(task,cur) +
           (isPhone() ? '' : '<div class="brief"><small>原始委託</small><p class="reading">' + esc(task.prompt) + '</p></div>')+
-          (activeDecisions().some(q=>q.taskId===task.taskId) && task.pendingQuestion ? '<div class="decision-facts task-question"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
+          (showQuestion ? '<div class="decision-facts task-question"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
             '</p><button class="btn-primary" data-act="focus-question" data-task="'+esc(task.taskId)+'">前往回答</button></div>':'')+
           (task.status==='blocked'?'<p class="task-warning">工作受阻。請先核對最後回報與外部結果，再決定下一步。</p>':'')+
           renderSourceLinks(task) +
@@ -2157,7 +2159,7 @@ export function buildUiClientScript(labelsJson) {
           lines.map((ln, idx) =>
             '<section class="diff-item paragraph' + (sel.meta?.position===idx ? ' saved-position' : '') + '" data-pos="' + idx + '">' +
               '<label class="segment-choice"><input type="checkbox" class="seg-chk" data-attempt="' + esc(sel.attempt.attemptId) + '" data-idx="' + idx + '" ' + (segSet.has(idx) ? 'checked' : '') + '>' +
-              '<span class="muted tabular">第 ' + (idx + 1) + ' 段' + (sel.meta?.adopted?.includes(idx) ? ' · 已採用' : '') + '</span></label>' +
+              '<span class="muted tabular">第 ' + (idx + 1) + ' 段' + (sel.meta?.position===idx ? ' · 讀到這裡' : '') + (sel.meta?.adopted?.includes(idx) ? ' · 已採用' : '') + '</span></label>' +
               '<div class="reading">' + esc(ln) + '</div>' +
               (sel.meta?.id ? '<button type="button" class="btn-ghost" data-act="mark-read-pos" data-ver="' + esc(sel.meta.id) + '" data-pos="' + idx + '">記住位置</button>' : '') +
             '</section>'
@@ -2889,10 +2891,16 @@ export function buildUiClientScript(labelsJson) {
 
         '</section><section class="settings-block" id="settings-rules-section"><h3>工作偏好與專案設定（' + (desk.rules?.length || 0) + '）</h3>' +
         '<div class="decision-facts">' +
-          '<div class="action-cluster mb-sm">' +
+          '<div class="preference-groups">' +
+          '<div class="preference-group" role="group" aria-label="助理"><span>助理</span><div class="action-cluster">' +
             readyOwn.map(w => '<button type="button" class="pill-btn" data-act="desk-rule-worker" data-val="' + esc(w.id) + '" aria-pressed="' + (df.ruleWorker === w.id) + '">' + esc(workerLabel(w.id)) + '</button>').join('') +
+          '</div></div>' +
+          '<div class="preference-group" role="group" aria-label="適用範圍"><span>適用範圍</span><div class="action-cluster">' +
             [['personal', '個人'], ['assistant', '助理'], ['project', '專案']].map(([s, l]) => '<button type="button" class="pill-btn" data-act="desk-rule-scope" data-val="' + s + '" aria-pressed="' + (df.ruleScope === s) + '">' + l + '</button>').join('') +
+          '</div></div>' +
+          '<div class="preference-group" role="group" aria-label="偏好類型"><span>偏好類型</span><div class="action-cluster">' +
             ['格式', '語言', '核對方式', '其他'].map(fld => '<button type="button" class="pill-btn" data-act="desk-rule-field" data-val="' + fld + '" aria-pressed="' + (df.ruleField === fld) + '">' + fld + '</button>').join('') +
+          '</div></div>' +
           '</div>' +
           '<div class="field-grid grid-2">' +
             (df.ruleScope === 'project' ? '<input type="text" id="desk-rule-proj" class="text-input" value="' + esc(df.ruleProject) + '" placeholder="適用專案名稱">' : '') +

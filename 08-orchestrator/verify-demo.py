@@ -16,7 +16,7 @@ try:
     assert origin.startswith("http://127.0.0.1:") and int(origin.split(":")[-1]) > 0
     with sync_playwright() as pw:
         browser = pw.webkit.launch(headless=True)
-        for width, height in [(1280, 800), (390, 844)]:
+        for width, height in [(1280, 800), (768, 1024), (320, 740), (390, 844)]:
             page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
             page.set_default_timeout(6000)
             errors = []
@@ -68,8 +68,9 @@ try:
             page.locator('[data-act="select-artifact"]').filter(has_text="兩家雲端方案報價比較").first.click()
             for amount in ("USD 54", "USD 648", "TWD 25,200"):
                 expect(page.locator(".document")).to_contain_text(amount)
+            expect(page.locator(".paragraph.saved-position")).to_contain_text("讀到這裡")
             capture("result")
-            if width == 390:
+            if width < 700:
                 page.locator(".seg-chk").first.check()
                 capture("selection")
                 page.click('[data-act="adopt-lines"]')
@@ -82,6 +83,26 @@ try:
                 expect(page.locator('[data-act="copy-adopted"]')).to_be_visible()
                 assert not errors, errors
                 print("adoption persisted after reload")
+            page.click('.nav-btn:visible[data-tab="home"]')
+            page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
+            page.locator('[data-act="select-task"]').filter(has_text="確認 Q1 採購授權範圍").first.click()
+            expect(page.locator(".detail-drawer")).to_contain_text("確認 Q1 採購授權範圍")
+            expect(page.locator(".task-question")).to_have_count(1)
+            expect(page.locator(".chat-bubble.assistant")).to_have_count(0)
+            capture("task")
+            if width < 700:
+                page.click('.nav-btn:visible[data-tab="muse"]')
+                page.click('.asst-head-menu > summary')
+            page.locator('[data-sheet="desk"]:visible').first.click()
+            expect(page.locator("#desk-rule-val")).to_be_attached()
+            capture("settings")
+            page.locator('.settings-index [data-section="settings-rules"]').click()
+            for label in ("助理", "適用範圍", "偏好類型"):
+                group = page.locator(f'.preference-group[aria-label="{label}"]')
+                expect(group.locator('[aria-pressed="true"]')).to_have_count(1)
+                assert group.evaluate("el => el.scrollWidth <= el.clientWidth")
+            page.locator("#settings-rules-section").evaluate("el=>el.scrollIntoView({behavior:'instant'})")
+            capture("preferences")
             page.close()
         browser.close()
 finally:
