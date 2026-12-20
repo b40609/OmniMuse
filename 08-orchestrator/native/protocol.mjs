@@ -561,7 +561,8 @@ export function createNativeMuseProtocol({
         ...(task.ownerMemberId===OWNER_MEMBER_ID && task.executorMemberId===OWNER_MEMBER_ID &&
           !task.teamRoot && !task.grantId && !task.roomId ? {deliveryOptions:{
             attachments:{fields:['id','name','mime','contentBase64'],maxCount:8,maxFileBytes:180000,maxCommandBytes:MAX_API_BODY},
-            ...(!task.team && !task.project ? {nativeMessage:'Optional existing assistant message only. Use {id,version} from authorized history for identical text. Never send a message for verification.'}:{})
+            ...(!task.team && !task.project ? {claimedAt:updated.attempt.externalRef.claimedAt,
+              nativeMessage:'Optional existing assistant message created at or after claimedAt only. Use {id,version} from authorized history for identical text. Never send a message for verification.'}:{})
           }}:{}),
         promptBody: delivery(updated.task, updated.attempt, nowMs),
         ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
@@ -621,6 +622,14 @@ export function createNativeMuseProtocol({
       let review;
       const privateResult=task.ownerMemberId===OWNER_MEMBER_ID && binding.ownerMemberId===OWNER_MEMBER_ID &&
         !task.grantId && !task.roomId && !task.teamRoot;
+      const receiptEligible=disposition==='done' && privateResult && !task.team && !task.project;
+      const reference=body.nativeMessage;
+      if (receiptEligible && reference!=null &&
+          (typeof body.summary!=='string' || !body.summary.trim() ||
+           ![reference.id,reference.version].every(v=>typeof v==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(v)))) {
+        return {status:409,payload:{error:'invalid-native-message',
+          message:'請提供本次接單後既有助理訊息的 id、version 與完整交件內容。沒有可核對的訊息請省略 nativeMessage，勿另發訊息。'}};
+      }
       const limit=privateResult ? 64000 : 4000;
       if (disposition==='done' && body.summary!=null && (typeof body.summary!=='string' || body.summary.length>limit))
         return {status:409,payload:{error:'summary-required-1-to-'+limit}};
@@ -663,10 +672,7 @@ export function createNativeMuseProtocol({
         review,
         sourceCheck,
         summary: disposition==='done' ? body.summary : String(body.summary||'').slice(0,4000) || null,
-        nativeMessage: disposition==='done' && privateResult && !task.team && !task.project &&
-          typeof body.nativeMessage?.id==='string' && typeof body.nativeMessage?.version==='string' &&
-          [body.nativeMessage.id,body.nativeMessage.version].every(v=>/^[a-zA-Z0-9_.:-]{1,160}$/.test(v))
-          ? {id:body.nativeMessage.id, version:body.nativeMessage.version} : undefined,
+        nativeMessage: receiptEligible && reference ? {id:reference.id,version:reference.version} : undefined,
         attachments: disposition==='done' && privateResult
           ? body.attachments : undefined,
         error: disposition === 'blocked' ? String(body.error || 'worker-blocked').slice(0, 400) : null,
@@ -678,6 +684,7 @@ export function createNativeMuseProtocol({
         taskId,
         attemptId,
         status: updated.task.status,
+        ...(receiptEligible ? {nativeMessageStatus:updated.attempt.nativeMessage ? 'recorded-unverified' : 'absent'} : {}),
         disposition: updated.task.status === 'blocked' ? 'blocked' : disposition,
       });
     }

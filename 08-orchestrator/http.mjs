@@ -213,7 +213,7 @@ export function createOrchestratorHandler({
             !item.text.trim() || item.text.length>80000) reject();
         // Only a provider with explicit dispatch support may authorize a reference.
         if (needAssistant && (item.role!=='assistant' || item.complete!==true)) reject();
-        if (match && (item.createdAt!==match.createdAt || item.createdAt<match.since)) reject();
+        if (match && ((match.createdAt!==undefined && item.createdAt!==match.createdAt) || item.createdAt<match.since)) reject();
         const result={text:item.text};
         if (item.dispatchable===true && item.text.length<=8000) {
           result.fingerprint=createHash('sha256').update(JSON.stringify([identityKey,bindingId,
@@ -865,8 +865,9 @@ export function createOrchestratorHandler({
               a.externalRef?.bindingId===a.bindingId && Number.isFinite(Date.parse(a.externalRef.claimedAt)))
             return {pin:{source:'muse',kind:'history',days:null,project:'',bindingId:a.bindingId,workerId:a.worker},
               summary:a.summary,since:Date.parse(a.externalRef.claimedAt)};
-          if (mode==='receipt' && !task.project && a.status==='done' && a.nativeMessage && a.summary)
-            return {pin:{...a.nativeMessage,source:'muse',kind:'history',days:null,project:'',
+          if (mode==='receipt' && !task.project && a.status==='done' && a.nativeMessage && a.summary &&
+              a.externalRef?.bindingId===a.bindingId && Number.isFinite(Date.parse(a.externalRef.claimedAt)))
+            return {since:Date.parse(a.externalRef.claimedAt),pin:{...a.nativeMessage,source:'muse',kind:'history',days:null,project:'',
               bindingId:a.bindingId,workerId:a.worker},summary:a.summary};
           reject();
         }
@@ -888,7 +889,8 @@ export function createOrchestratorHandler({
           sendJson(res,200,{mode,matched:item.text.trim()===seed.summary.trim()});
           return true;
         }
-        const item=await sourceView({...seed.pin,action:'read'},false,mode==='receipt');
+        const item=await sourceView({...seed.pin,action:'read'},false,mode==='receipt',
+          mode==='receipt' ? {since:seed.since} : null);
         if (JSON.stringify(lookup())!==JSON.stringify(seed) ||
             (mode==='origin' ? !item.fingerprint || item.fingerprint!==seed.pin.fingerprint :
               item.text.trim()!==seed.summary.trim())) reject();

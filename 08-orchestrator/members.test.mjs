@@ -2031,8 +2031,8 @@ test('D10.09 D14 paused intake fences claims, long native delivery keeps attachm
 });
 
 test('D03.01 D04.01 D10.06 history anchor and delivery require live permission, exact content, author and original binding',async t=>{
-  let allowed=true, role='assistant', original='交辦來源', answer='核對結果';
-  const reader={list:()=>({}),authorized:()=>allowed,read:scope=>({...scope,item:{...scope,createdAt:1,readable:true,
+  let sentAt=1, allowed=true, role='assistant', original='交辦來源', answer='核對結果';
+  const reader={list:()=>({}),authorized:()=>allowed,read:scope=>({...scope,item:{...scope,createdAt:scope.id==='initial'?1:sentAt,readable:true,
     complete:true,dispatchable:true,title:'來源',role,text:scope.id==='initial'?original:answer}})};
   const {owner,pair,srv}=await teamFixture(t,{muse:reader});
   const w=await pair({workerId:'omi'});
@@ -2045,8 +2045,22 @@ test('D03.01 D04.01 D10.06 history anchor and delivery require live permission, 
   const ids={taskId:task.taskId,attemptId:attempt.attemptId};
   const check=mode=>owner('native/conversation',{...ids,mode});
   assert.equal((await check('origin')).json.text,original);
-  assert.equal((await w.cmd('task.claim',ids)).status,200);
-  assert.equal((await w.cmd('task.complete',{...ids,summary:answer,nativeMessage:{id:'sent',version:'v2'}})).status,200);
+  const claim=await w.cmd('task.claim',ids);
+  assert.equal(claim.status,200);
+  const since=Date.parse(claim.json.deliveryOptions.claimedAt);
+  assert.ok(Number.isFinite(since));
+  const bad=await w.cmd('task.complete',{...ids,summary:answer,nativeMessage:{id:'sent'}});
+  assert.equal(bad.status,409);
+  assert.equal(bad.json.error,'invalid-native-message');
+  const payload={...ids,summary:answer,nativeMessage:{id:'sent',version:'v2'}};
+  for (let i=0;i<2;i++) {
+    const done=await w.cmd('task.complete',payload,'same-completion');
+    assert.equal(done.status,200);
+    assert.equal(done.json.nativeMessageStatus,'recorded-unverified');
+  }
+  sentAt=since-1;
+  assert.equal((await check('receipt')).status,409);
+  sentAt=since;
   assert.equal((await check('receipt')).json.text,answer);
   role='user';
   assert.equal((await check('receipt')).status,409);
@@ -2129,7 +2143,9 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   assert.equal((await check('locate')).status,409);
   assert.equal((await w.cmd('task.claim',ids)).status,200);
   item.createdAt=Date.now();
-  assert.equal((await w.cmd('task.complete',{...ids,summary})).status,200);
+  const done=await w.cmd('task.complete',{...ids,summary});
+  assert.equal(done.status,200);
+  assert.equal(done.json.nativeMessageStatus,'absent');
   const saved=items.pop();
   assert.equal((await check('locate')).json.beforeClaim,undefined);
   items.push({...saved,createdAt:1});
