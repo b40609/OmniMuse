@@ -485,7 +485,7 @@ code {
 
 /* Workspace & Top Toolbar */
 .workspace { min-width: 0; overflow-wrap: anywhere; }
-.workspace-bar, .workspace-tools, .toolbar, .create-options {
+.workspace-bar, .toolbar, .create-options {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2401,7 +2401,7 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     font-size: 11px; line-height: 17px; font-weight: 700; border-radius: 10px;
     color: white; background: #2146b5;
   }
-  .workspace-bar .create-work { margin-left: 12px; padding-inline: 18px; gap: 6px; }
+  .workspace-bar .create-work { margin-left: 12px; padding-inline: 16px; gap: 6px; }
   .workspace-bar [data-act="toggle-search"] {
     border-radius: 13px; box-shadow: none; background: var(--glass-leaf);
     color: var(--ink-3); border-color: var(--hair-strong); font-weight: 400;
