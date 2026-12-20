@@ -1102,6 +1102,14 @@ export function buildUiClientScript(labelsJson) {
     } catch {return {};}
   }
 
+  function resumeOptions(d, compact = false) {
+    if (!d.meta?.id) return '';
+    return '<details class="resume-more"><summary aria-label="更多閱讀選項">' + (compact ? ICONS.more : '更多') + '</summary><div>' +
+      '<button class="btn-ghost" data-act="later-artifact" data-ver="' + esc(d.meta.id) + '">明早再看</button>' +
+      '<button class="btn-ghost" data-act="complete-artifact" data-ver="' + esc(d.meta.id) + '">標記完成</button>' +
+      '<button class="btn-ghost" data-act="hide-artifact" data-ver="' + esc(d.meta.id) + '">隱藏</button></div></details>';
+  }
+
   function renderHome() {
     const phone = isPhone();
     const pid = primaryId();
@@ -1332,17 +1340,20 @@ export function buildUiClientScript(labelsJson) {
       leftCol += '<div class="flat-row"><div class="row-main"><small>交件後就能從這裡接著讀。</small></div></div>';
     } else if (phone) {
       for (const d of fallbackResume.filter((item, index) => index < 5 || item.meta?.pinned)) {
-        leftCol += '<button type="button" class="today-resume-card" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">' +
-          '<span class="resume-title">' + esc(d.task.title) +
-            (!d.meta?.read ? ' <span class="status-tag warm">未讀</span>' : '') +
-            (d.meta?.pinned ? ' <span class="status-tag">釘選</span>' : '') +
-          '</span>' +
-          '<span class="resume-meta">' +
-            portrait(d.attempt.worker, false) +
-            '<span class="resume-worker">' + esc(workerLabel(d.attempt.worker)) + '</span>' +
-            '<span class="resume-time tabular">' + fmtTimeShort(d.attempt.updatedAt) + '</span>' +
-          '</span>' +
-        '</button>';
+        leftCol += '<div class="today-resume-item">' +
+          '<button type="button" class="today-resume-card" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">' +
+            '<span class="resume-title">' + esc(d.task.title) +
+              (!d.meta?.read ? ' <span class="status-tag warm">未讀</span>' : '') +
+              (d.meta?.pinned ? ' <span class="status-tag">釘選</span>' : '') +
+            '</span>' +
+            '<span class="resume-meta">' +
+              portrait(d.attempt.worker, false) +
+              '<span class="resume-worker">' + esc(workerLabel(d.attempt.worker)) + '</span>' +
+              '<span>v' + d.versionNum + ' · 第 ' + ((d.meta?.position || 0) + 1) + ' 段</span>' +
+              '<span class="resume-time tabular">' + fmtTimeShort(d.attempt.updatedAt) + '</span>' +
+            '</span>' +
+          '</button>' + resumeOptions(d, true) +
+        '</div>';
       }
     } else {
       for (const d of fallbackResume.filter((item, index) => index < 5 || item.meta?.pinned)) {
@@ -1359,10 +1370,7 @@ export function buildUiClientScript(labelsJson) {
           '<div class="resume-actions">' +
             '<button type="button" class="btn-secondary" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">' +
               (d.meta?.read?'繼續閱讀':'閱讀成果')+'</button>' +
-            (d.meta?.id ? '<details class="resume-more"><summary aria-label="更多閱讀選項">更多</summary><div>' +
-              '<button class="btn-ghost" data-act="later-artifact" data-ver="' + esc(d.meta.id) + '">明早再看</button>' +
-              '<button class="btn-ghost" data-act="complete-artifact" data-ver="' + esc(d.meta.id) + '">標記完成</button>' +
-              '<button class="btn-ghost" data-act="hide-artifact" data-ver="' + esc(d.meta.id) + '">隱藏</button></div></details>' : '') +
+            resumeOptions(d) +
           '</div>' +
         '</div>';
       }

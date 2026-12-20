@@ -111,7 +111,7 @@ def verify(browser, device, origin):
         panel.locator(".source-project").fill("")
     assert not page.request.get(origin + "/operator/api/tasks").json()["tasks"]
     page.click('.nav-btn:visible[data-tab="home"]')
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     page.fill("#main-composer-input", "原先私人草稿")
     page.click('[data-act="close-composer"]')
     page.click('.nav-btn:visible[data-tab="artifacts"]')
@@ -143,7 +143,7 @@ def verify(browser, device, origin):
     created = req.value.json()["task"]
     assert created["sourcePin"]["source"] == "omnikeep" and not created["allowSharing"]
     assert "原文" not in req.value.text()
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     compose = page.locator("#main-composer-input")
     expect(compose).to_have_value("原先私人草稿")
     box = page.locator("#local-suggestion")
@@ -162,7 +162,7 @@ def verify(browser, device, origin):
         page.click("#composer-submit-btn")
     assert second.value.ok
     page.wait_for_selector(".drawer-scrim", state="detached")
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     expect(compose).to_have_value("")
     for width in (320, 390, 768, 1280):
         page.set_viewport_size({"width": width, "height": 844})
@@ -181,7 +181,7 @@ def verify(browser, device, origin):
             page.click('[data-act="close-composer"]')
         expect(page.locator(".artifact-workspace")).to_contain_text(created["taskId"])
         page.click('.nav-btn:visible[data-tab="home"]')
-        page.click('[data-act="open-composer"]')
+        page.click('[data-act="open-composer"]:visible')
         expect(compose).to_have_value("繼續上次的工作")
     page.click('[data-act="close-composer"]')
     assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 2
@@ -210,7 +210,7 @@ def verify(browser, device, origin):
     independent = blank.value.json()["task"]
     assert independent["prompt"] == payload["prompt"]
     assert not independent.get("parentTaskId")
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     expect(compose).to_have_value("")
     page.click('[data-act="close-composer"]')
     page.click('.nav-btn:visible[data-tab="artifacts"]')
@@ -220,7 +220,7 @@ def verify(browser, device, origin):
     page.click('[data-act="submit-revise"]')
     expect(page.locator('[data-act="submit-revise"]')).to_be_disabled()
     page.click('.nav-btn:visible[data-tab="home"]')
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     compose.fill("繼續上次的工作")
     expect(box.locator('[data-act="resume-pick"]')).to_have_count(3)
     box.locator('[data-act="resume-pick"]').filter(has_text="新計畫").click()
@@ -250,7 +250,7 @@ def verify(browser, device, origin):
     page.wait_for_selector(".drawer-scrim", state="detached")
     child = derived.value.json()["task"]
     assert child["sourceVersion"]
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     expect(compose).to_have_value("繼續上次的工作")
     page.click('[data-act="close-composer"]')
     assert page.request.post(origin + "/fixture/revised").ok
@@ -276,7 +276,7 @@ def verify(browser, device, origin):
     assert revoked["links"][child["taskId"]]["unavailable"]
     assert not any(n.get("sourceUpdate") for n in revoked["notices"])
     page.reload(wait_until="networkidle")
-    page.click('[data-act="open-composer"]')
+    page.click('[data-act="open-composer"]:visible')
     compose.fill("繼續上次的工作")
     expect(box).to_contain_text("沒有符合")
     assert len(page.request.get(origin + "/operator/api/tasks").json()["tasks"]) == 4

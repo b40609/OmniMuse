@@ -1814,11 +1814,25 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     flex-direction: column;
     gap: 8px;
   }
+  .today-resume-item { position: relative; }
+  .today-resume-item .resume-more > summary {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    list-style: none;
+  }
+  .today-resume-item .resume-more > summary::-webkit-details-marker { display: none; }
+  .today-resume-item .resume-more > summary svg { width: 20px; height: 20px; }
+  .today-resume-item .resume-more > div { margin-top: 4px; }
   .today-resume-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
     width: 100%;
     min-height: 56px;
     padding: 12px 16px;
@@ -1835,6 +1849,8 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .today-resume-card:active {
     background: var(--glass-leaf-hover);
   }
+  .today-resume-item:has(.resume-more) .resume-title { padding-right: 36px; }
+  .today-resume-item .resume-meta { min-width: 0; flex-wrap: wrap; }
   .resume-title {
     flex: 1 1 auto;
     min-width: 0;

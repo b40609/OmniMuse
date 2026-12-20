@@ -74,7 +74,7 @@ def walk(browser, device, origin):
 
     def ensure_composer(page):
         if not page.locator("#main-composer-input").count():
-            page.click('[data-act="open-composer"]')
+            page.click('[data-act="open-composer"]:visible')
 
     def post(page):
         ensure_composer(page)
@@ -114,8 +114,13 @@ def walk(browser, device, origin):
     assert len(data()["tasks"]) == 1 and receipt["deduplicated"]
     fixture("yesterday")
     phone.reload(wait_until="networkidle")
-    phone.locator(".flat-row").filter(has_text="未讀").first.wait_for()
-    phone.click('header [data-sheet="notif"]')
+    phone.locator(".today-resume-card").filter(has_text="未讀").first.wait_for()
+    def open_phone_sheet(name):
+        phone.click('.nav-btn:visible[data-tab="muse"]')
+        phone.click(".asst-head-menu > summary")
+        phone.click(f'.asst-head-menu [data-sheet="{name}"]')
+
+    open_phone_sheet("notif")
     phone.click('[data-act="notice-filter"][data-key="action"]')
     assert not phone.locator('[data-act="open-notice-ver"]').count()
     assert data()["library"]["notices"]
@@ -127,24 +132,24 @@ def walk(browser, device, origin):
     phone.wait_for_selector('.saved-position[data-pos="1"]')
     assert not data()["library"]["notices"]
     phone.click('.nav-btn:visible[data-tab="home"]')
-    row = phone.locator(".resume-row").first
+    row = phone.locator(".today-resume-item").first
     for width in (320, 393, 430):
         phone.set_viewport_size({"width": width, "height": 740})
         # Resizing replaces the entire client tree. Measure the currently attached row.
         measured = phone.wait_for_function(
-            """w=>innerWidth===w && document.querySelector('.resume-row .row-main')?.clientWidth""",
+            """w=>innerWidth===w && document.querySelector('.today-resume-card')?.clientWidth""",
             arg=width,
         ).json_value()
         assert measured >= width - 48, (width, measured)
+        assert "第 2 段" in row.inner_text() and "釘選" in row.inner_text()
         assert not row.locator('[data-act="hide-artifact"]').is_visible()
-        phone.click('.nav-btn:visible[data-tab="muse"]')
-        phone.locator('[data-sheet="add-muse"]').first.click()
+        open_phone_sheet("add-muse")
         assert not phone.locator("#new-muse-mail").is_visible()
         phone.fill("#new-muse-name", "保留名稱")
         phone.locator(".add-options summary").click()
         phone.fill("#new-muse-spec", "報價核對")
         phone.click(".add-muse-form [data-act=close-sheet]")
-        phone.locator('[data-sheet="add-muse"]').first.click()
+        open_phone_sheet("add-muse")
         assert phone.input_value("#new-muse-name") == "保留名稱"
         assert phone.input_value("#new-muse-spec") == "報價核對"
         phone.fill("#new-muse-spec", "")
@@ -208,7 +213,7 @@ def walk(browser, device, origin):
     assert "USD 50" in t["revisions"][0]["feedback"]
     fixture("done")
     phone.reload(wait_until="networkidle")
-    row = phone.locator(".flat-row").filter(has_text="v2")
+    row = phone.locator(".today-resume-item").filter(has_text="v2")
     assert "未讀" in row.inner_text()
     phone.click('.nav-btn:visible[data-tab="artifacts"]')
     phone.click('[data-act="artifact-filter"][data-val="unread"]')
@@ -242,6 +247,7 @@ def walk(browser, device, origin):
     phone.wait_for_selector("text=取消略過")
     layout(phone)
     phone.click('.nav-btn:visible[data-tab="home"]')
+    phone.click(".today-more-section > summary")
     assert "每週合成摘要" in phone.inner_text(
         "main"
     ) and "Asia/Taipei" in phone.inner_text("main")

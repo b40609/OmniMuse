@@ -78,6 +78,11 @@ def walk(browser, device, origin, new):
             ),
         )
 
+    def assistant_tool(page, selector):
+        page.click('.nav-btn:visible[data-tab="muse"]')
+        page.click(".asst-head-menu > summary")
+        page.click(".asst-head-menu " + selector)
+
     def layout(page):
         for width in [320, 393, 728, 1280]:
             page.set_viewport_size({"width": width, "height": 800})
@@ -101,7 +106,7 @@ def walk(browser, device, origin, new):
 
     def submit(text):
         if not first.locator("#main-composer-input").count():
-            first.click('[data-act="open-composer"]')
+            first.click('[data-act="open-composer"]:visible')
         first.fill("#main-composer-input", text)
         with first.expect_response(
             lambda r: r.url.endswith("/api/tasks") and r.request.method == "POST"
@@ -114,12 +119,16 @@ def walk(browser, device, origin, new):
     assert first.request.post(origin + "/fixture/ready").ok
     first.goto(origin + "/operator/orchestrator", wait_until="networkidle")
     first.click('.nav-btn:visible[data-tab="muse"]')
-    limits=first.locator('.main-muse details').filter(has=first.locator('[data-act="save-limit"]'))
+    first.click(".main-muse .asst-more > summary")
+    limits=first.locator('.main-muse .inline-details').filter(has=first.locator('[data-act="save-limit"]'))
     limits.locator('summary').click()
     limits.locator('input[type="number"]').fill("35")
     with first.expect_response("**/api/native/limit") as quota:
         click(first, "save-limit")
     assert quota.value.ok
+    first.locator('.main-muse summary:has-text("/ 35 件")').wait_for(state="attached")
+    if not first.locator(".main-muse .asst-more").evaluate("el => el.open"):
+        first.click(".main-muse .asst-more > summary")
     first.wait_for_selector('.main-muse summary:has-text("/ 35 件")')
     first.click('.nav-btn:visible[data-tab="home"]')
     submit("核對合成報價")
@@ -138,7 +147,7 @@ def walk(browser, device, origin, new):
     first.click('[data-act="artifact-sub"][data-val="share"]')
     first.fill("#ref-project-input", "甲案")
     change("promote-ref")
-    first.click("header [data-sheet=desk]")
+    assistant_tool(first, "[data-sheet=desk]")
     ref = first.locator(".flat-row").filter(
         has=first.locator('[data-act="desk-track-ref"]')
     )
@@ -159,7 +168,7 @@ def walk(browser, device, origin, new):
     click(first, "close-sheet")
     first.click(".nav-btn:visible[data-tab=home]")
     if not first.locator("#main-composer-input").count():
-        first.click('[data-act="open-composer"]')
+        first.click('[data-act="open-composer"]:visible')
     first.click("#composer-preview-details > summary")
     first.fill("#composer-project", "甲案")
     click(first, "preview-desk")
@@ -168,7 +177,7 @@ def walk(browser, device, origin, new):
     assert "先列結論" in preview and "USD 50" in preview and "未列稅額" not in preview
     layout(first)
     submit("檢查第二項")
-    first.click("header [data-sheet=desk]")
+    assistant_tool(first, "[data-sheet=desk]")
     change("desk-pause-ref")
     assert "已暫停" in ref.inner_text()
     assert "影響 1 件工作、1 個計畫" in ref.inner_text()
@@ -205,7 +214,7 @@ def walk(browser, device, origin, new):
     second.goto(new + "/operator/orchestrator", wait_until="networkidle")
     second.click('[data-act="onboard-choice"][data-val="explore"]')
     click(second, "dismiss-onboarding")
-    second.click("header [data-sheet=desk]")
+    assistant_tool(second, "[data-sheet=desk]")
     second.set_input_files("#desk-restore-file", path)
     second.fill("#desk-restore-secret", secret)
     second.once("dialog", lambda d: d.accept())
@@ -221,7 +230,7 @@ def walk(browser, device, origin, new):
     layout(second)
     assert second.request.post(new + "/fixture/rebind").ok
     second.reload(wait_until="networkidle")
-    second.click("header [data-sheet=desk]")
+    assistant_tool(second, "[data-sheet=desk]")
     restore = '[data-act="desk-accept"][data-sole="1"]'
     second.once("dialog", lambda d: d.accept())
     with second.expect_response("**/api/transfer") as req:
@@ -232,7 +241,7 @@ def walk(browser, device, origin, new):
     assert len(copied) == 1 and not copied[0]["enabled"]
     assert copied[0]["expectedBindingId"] != old[0]["expectedBindingId"]
     assert not second.request.get(new + "/operator/api/tasks").json()["tasks"]
-    first.click('.nav-btn:visible[data-tab="brain"]')
+    assistant_tool(first, "[data-tab=brain]")
     assert picked in first.inner_text("main")
     first.click('[data-kind="identity"]')
     first.fill("#identity-name", "小禾")
@@ -259,7 +268,7 @@ def walk(browser, device, origin, new):
         first.click("#composer-submit-btn")
     assert practice_task.value.ok, practice_task.value.text()
     first.wait_for_selector(".drawer-scrim", state="detached")
-    first.click('.nav-btn:visible[data-tab="brain"]')
+    assistant_tool(first, "[data-tab=brain]")
     first.wait_for_selector("text=已使用 1 次")
     first.click('[data-kind="agents"]')
     first.wait_for_selector('[data-kind="skill-dedupe"]')
