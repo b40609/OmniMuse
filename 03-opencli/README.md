@@ -24,3 +24,9 @@ session 在你自己的 Chrome profile 裡持久，登入一次之後 agent 直�
 - 登入 session 是用戶的，外部寫入/送出/刪除前先確認（動作、對象、影響）
 - 社群平台自動化用小號、唯讀、低頻；主帳號自動化有封號風險（X 明文永久停權）
 - 密碼/OTP 不進聊天、不進檔案；登入由用戶在瀏覽器完成
+
+## 第三方來源
+
+本目錄的 opencli-usage、opencli-browser、opencli-adapter-author、opencli-autofix 四組技能與參考文件共 22 份，內容與 [OpenCLI 上游快照](https://github.com/jackwener/OpenCLI/tree/249b403e4ba5f3fd899fa94f8571237e4b9afcbf/skills) 的同名檔案一致。比對版本為 249b403e4ba5f3fd899fa94f8571237e4b9afcbf。
+
+上述 22 份檔案依 [Apache License 2.0](LICENSE) 散布，保留上游原有聲明。這份說明僅涵蓋列出的 OpenCLI 檔案。OmniMuse 其他內容的授權另行確認。
