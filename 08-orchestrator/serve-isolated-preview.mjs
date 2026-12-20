@@ -140,6 +140,34 @@ server.listen(PORT, '127.0.0.1', () => {
     summary: '結論：建議先保留甲的折扣，等乙補齊費用再決定。\n方案甲：年繳 USD 648（原價每月 USD 60，九折後每月 USD 54，含基礎支援）\n方案乙：每月 TWD 2,100，全年 TWD 25,200（未列稅額與備份費）\n缺漏提醒：匯率與超額流量費率尚未確認，暫時無法判斷哪個方案較省。',
   });
 
+  // Seed completed work locally, without queuing any live commands.
+  handler.ledger.registerWorker({ id: 'demo-cost', label: '松子', specialty: '費用試算', ownerMemberId: 'owner' });
+  const cost = handler.nativeStore.createPairing({ workerId: 'demo-cost' }).binding;
+  handler.nativeStore.mutate(s => Object.assign(s.bindings[cost.bindingId], {
+    paired: true, status: 'ready', backgroundReplyVerified: true, lastSignalAt: new Date().toISOString(),
+  }));
+  const branches = [
+    ['demo-cost', cost, '核算方案甲年費', '費用試算', '每月 USD 54，全年 USD 648。'],
+    ['mochi', mochiBinding, '核對方案乙缺漏', '文件核對', '全年 TWD 25,200，未列稅額與備份費。'],
+  ].map(([workerId, target, criterion, skill, quote]) => {
+    const { task, attempt } = handler.ledger.submitTask({
+      title: criterion, prompt: criterion, requestedTarget: workerId, expectedBindingId: target.bindingId,
+      allowSharing: false, includeMemory: false, live: false, kind: 'background',
+    }, { ...ctx, allowedWorkerIds: [workerId] });
+    handler.ledger.recordAttemptUpdate(task.taskId, attempt.attemptId, { status: 'done', summary: quote });
+    return { step: { taskId: task.taskId, workerId, criterion, skill },
+      evidence: { criterion, attemptId: attempt.attemptId, quote } };
+  });
+  const snapshot = handler.ledger.load();
+  const root = snapshot.tasks.find(t => t.taskId === t1.task.taskId);
+  root.team = { mode: 'smart', bindingId: binding.bindingId, steps: branches.map(b => b.step) };
+  root.attempts.find(a => a.attemptId === root.currentAttemptId).review = branches.map(b => b.evidence);
+  for (const { step } of branches) {
+    const child = snapshot.tasks.find(t => t.taskId === step.taskId);
+    child.teamRoot = child.parentTaskId = root.taskId;
+  }
+  handler.ledger.save(snapshot);
+
   const t2 = handler.ledger.submitTask({
     title: '確認 Q1 採購授權範圍',
     prompt: '確認是否允許先保留方案甲年度折扣',

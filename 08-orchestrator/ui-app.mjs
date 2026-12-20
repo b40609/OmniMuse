@@ -1841,17 +1841,30 @@ export function buildUiClientScript(labelsJson) {
       return {step, child, attempt};
     });
     const done = rows.filter(r => r?.child.status === 'done').length;
+    const lead = root.attempts?.find(a => a.attemptId === root.currentAttemptId);
+    const complete = done === rows.length && root.status === 'done' && lead?.summary;
+    const outcome = complete ? '查看彙整成果' : root.status !== 'in_progress' ? taskStatusLabel(root) :
+      done === rows.length ? '等待主助理彙整' : rows.includes(null) ? '分工資料不完整' : '等待分工交件';
     return '<section class="team-progress" aria-label="本次分工"><strong>本次分工</strong> · 已交件 '+done+' / '+rows.length+
+      '<div class="team-lead">'+esc(workerLabel(lead?.worker || primaryId()))+' · 統籌</div><div class="team-branches">'+
       rows.map(row => {
         if (!row) return '<p>暫無可顯示的分工資料</p>';
         const {step, child, attempt} = row;
         const summary = child.status === 'done' ? attempt.summary : '';
+        const cited = complete && Array.isArray(lead.review) && lead.review.find(r =>
+          r.attemptId === attempt.attemptId && typeof r.quote === 'string' && r.quote && summary.includes(r.quote));
+        const question = child.status === 'waiting_input' && activeDecisions().some(q =>
+          q.taskId === child.taskId && q.attemptId === attempt.attemptId);
         return '<details><summary><strong>'+esc(workerLabel(step.workerId))+'</strong><span>'+
-          esc(taskStatusLabel(child))+'</span></summary><p>'+esc(step.criterion)+'</p>'+
+          esc(taskStatusLabel(child))+'</span><b>'+esc(step.criterion)+'</b></summary>'+
           (step.skill ? '<small>使用能力 · '+esc(step.skill)+'</small>' : '')+
           (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' : '')+
-          (summary ? '<p class="reading">'+esc(summary)+'</p>' : '')+'</details>';
-      }).join('')+'</section>';
+          (question ? '<button class="btn-primary" data-act="focus-question" data-task="'+esc(child.taskId)+'">前往回答</button>' : '')+
+          (cited ? '<small>彙整引用 · '+esc(cited.quote)+'</small>' : '')+
+          (summary && summary !== cited?.quote ? '<p class="reading">'+esc(summary)+'</p>' : '')+'</details>';
+      }).join('')+'</div><div class="team-outcome">'+
+      (complete ? '<button class="btn-secondary" data-act="open-artifact" data-attempt="'+esc(lead.attemptId)+'">'+outcome+'</button>' : esc(outcome))+
+      '</div></section>';
   }
 
   function renderTasks() {
@@ -2362,6 +2375,17 @@ export function buildUiClientScript(labelsJson) {
     const others = ownWorkers().filter(w => w.id !== pid);
     const lents = lentWorkers();
     const helpers = state.summary?.teamHelperIds || [];
+    const roster = '<details class="inline-details team-roster"><summary>我的團隊 · '+(1+others.length)+' 位</summary>'+
+      [pid,...others.map(w=>w.id)].map(id=>{
+        const binding=activeBinding(id);
+        const count=state.tasks.filter(t=>!t.redacted && !t.grantId && !t.roomReview &&
+          (t.ownerMemberId || 'owner')==='owner' && ['queued','dispatched','in_progress','waiting_input'].includes(t.status) &&
+          t.attempts?.some(a=>a.attemptId===t.currentAttemptId && a.worker===id && !a.grantId)).length;
+        const role=id===pid?'主助理':helpers.includes(id)?'可自動分工':'未列入自動分工';
+        return '<div class="flat-row">'+portrait(id,false)+'<div class="row-main"><strong>'+esc(workerLabel(id))+
+          '</strong><small>'+role+' · '+connectionLabel(binding)+' · 進行中 '+count+' 件</small><small>'+
+          esc(state.summary?.workers?.[id]?.specialty || '')+'</small></div></div>';
+      }).join('')+'</details>';
 
     const brain = state.brainData || state.summary?.brain || null;
     const analysis = brain?.analysis || null;
@@ -2552,7 +2576,7 @@ export function buildUiClientScript(labelsJson) {
           '<div class="asst-tl-axis tabular"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>' +
           '<p class="asst-tl-note muted">完整 24 小時在線區間待後端累積歷史紀錄。</p>' +
         '</section>' +
-        '<details class="inline-details mt-sm"><summary>朋友邀請與成員（/app）</summary>' +
+        roster + '<details class="inline-details mt-sm"><summary>朋友邀請與成員（/app）</summary>' +
           '<div class="action-cluster mb-sm"><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button><button class="btn-secondary" data-act="open-sheet" data-sheet="friends">出借與查閱</button></div>' +
           '<div class="flat-list">' +
             ((state.membersData?.invites || []).filter(i => i.usable).slice(0, 5).map(inv =>
@@ -2650,7 +2674,7 @@ export function buildUiClientScript(labelsJson) {
         '</div>'
       ).join('') +
     '</div>' +
-    '<div class="section-bar"><h2>朋友邀請與成員（/app）</h2><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button><button class="btn-secondary" data-act="open-sheet" data-sheet="friends">出借與查閱</button></div>' +
+    roster + '<div class="section-bar"><h2>朋友邀請與成員（/app）</h2><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button><button class="btn-secondary" data-act="open-sheet" data-sheet="friends">出借與查閱</button></div>' +
     '<div class="flat-list">' +
       ((state.membersData?.invites || []).filter(i => i.usable).slice(0, 5).map(inv =>
         '<div class="flat-row row-wrap">' +

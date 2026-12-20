@@ -95,6 +95,21 @@ try:
                 print("adoption persisted after reload")
             page.click('.nav-btn:visible[data-tab="home"]')
             page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
+            page.locator('[data-act="select-task"]').filter(has_text="兩家雲端方案報價比較").first.click()
+            flow = page.locator('.team-progress')
+            expect(flow).to_contain_text("已交件 2 / 2")
+            expect(flow.locator("summary")).to_have_count(2)
+            flow.locator("summary").first.click()
+            expect(flow.get_by_text("彙整引用 · 每月 USD 54，全年 USD 648。")).to_be_visible()
+            capture("branches")
+            flow.get_by_text("查看彙整成果").click()
+            expect(page.locator(".document")).to_contain_text("TWD 25,200")
+            page.click('.nav-btn:visible[data-tab="muse"]')
+            page.locator(".team-roster summary").click()
+            expect(page.locator(".team-roster")).to_contain_text("費用試算")
+            capture("roster")
+            page.click('.nav-btn:visible[data-tab="home"]')
+            page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
             page.locator('[data-act="select-task"]').filter(has_text="確認 Q1 採購授權範圍").first.click()
             expect(page.locator(".detail-drawer")).to_contain_text("確認 Q1 採購授權範圍")
             expect(page.locator(".task-question")).to_have_count(1)
@@ -129,20 +144,37 @@ try:
                                           currentAttemptId=key, attempts=[
                                               dict(attemptId="old", worker="omi", summary="過期交件"),
                                               dict(attemptId=key, worker="omi", summary="年費 <648>" if key == "visible" else "私人交件")]))
+                    steps.append(dict(taskId="ask", workerId="mochi", criterion="釐清稅額"))
+                    tasks.append(dict(taskId="ask", teamRoot=root_task["taskId"], status="waiting_input",
+                                      ownerMemberId="owner", currentAttemptId="ask-1",
+                                      attempts=[dict(attemptId="ask-1", worker="mochi")]))
                     route.fulfill(response=response, json=data)
 
+                def question_response(route):
+                    response = route.fetch()
+                    data = response.json()
+                    questions = data["attention"]["questions"]
+                    questions.append({**questions[0], "taskId": "ask", "attemptId": "ask-1",
+                                      "requestId": "tax", "question": "是否先以未稅金額比較？"})
+                    route.fulfill(response=response, json=data)
+
+                page.route("**/operator/api/status", question_response)
                 page.route("**/operator/api/tasks", team_response)
                 page.reload(wait_until="networkidle")
                 page.click('.nav-btn:visible[data-tab="home"]')
                 page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
                 page.locator('[data-act="select-task"]').filter(has_text="確認 Q1 採購授權範圍").first.click()
                 team = page.locator(".team-progress")
-                expect(team).to_contain_text("已交件 1 / 3")
-                team.locator("summary").click()
+                expect(team).to_contain_text("已交件 1 / 4")
+                team.locator("summary").first.click()
                 expect(team).to_contain_text("年費 <648>")
                 for private in ("過期交件", "不可顯示", "私人交件"):
                     expect(team).not_to_contain_text(private)
                 capture("team")
+                team.locator("summary").filter(has_text="釐清稅額").click()
+                team.get_by_text("前往回答").click()
+                expect(page.locator(".decision-spotlight")).to_contain_text("是否先以未稅金額比較？")
+                capture("team-question")
             page.close()
         browser.close()
 finally:

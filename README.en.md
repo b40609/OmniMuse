@@ -12,6 +12,8 @@ Hand a task to your Muse assistant, answer a follow-up on your phone, and compar
 
 The demo runs on your computer with sample data. It requires no Muse account or API key.
 
+Open the quote comparison under Tasks (任務). Expand each assistant under 本次分工 to inspect the figures cited in the final report, then choose 查看彙整成果. The team overview (我的團隊) shows specialties, connection status and active work. The demo uses seeded examples and sends no live assignments.
+
 **Windows:** Install [Node.js 26](https://nodejs.org/en/download), [download the ZIP](https://github.com/b40609/OmniMuse/archive/refs/heads/main.zip), and extract it completely. Double-click **Start-OmniMuse.cmd**. Keep the console open. If your browser doesn't open, copy the printed URL. Press Enter in the console to stop.
 
 **Terminal:** With Git and Node.js 26 installed, run the following commands.

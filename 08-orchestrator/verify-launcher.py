@@ -24,7 +24,11 @@ def run_demo(command, env):
             with client.open(url, timeout=5) as response:
                 assert response.status == 200
             with client.open(url.replace("/orchestrator", "/api/tasks"), timeout=5) as response:
-                assert len(json.load(response)["tasks"]) == 2
+                tasks = json.load(response)["tasks"]
+                assert len([t for t in tasks if not t.get("teamRoot")]) == 2
+                team = next(t for t in tasks if t.get("team"))
+                children = [t for t in tasks if t.get("teamRoot") == team["taskId"]]
+                assert len(children) == 2 and all(t["status"] == "done" for t in children)
         finally:
             try:
                 remaining = demo.communicate(b"\r\n", timeout=10)[0]

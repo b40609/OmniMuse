@@ -1241,8 +1241,17 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
 .max-220 { max-width: 220px; }
 .max-240 { max-width: 240px; }
 .team-progress { margin: 16px 0; overflow-wrap: anywhere; }
-.team-progress details { margin-left: 6px; padding-left: 14px; border-left: 2px solid var(--sea-solid); }
-.team-progress details:first-of-type { margin-top: 10px; }
+.team-lead, .team-outcome { text-align: center; margin-top: 12px; font-weight: 600; }
+.team-branches { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,195px),1fr)); gap: 10px; position: relative; margin: 18px 0; }
+.team-branches::before, .team-branches::after { content: ""; position: absolute; left: 50%; height: 18px; border-left: 1px solid var(--sea-solid); }
+.team-branches::before { bottom: 100%; }
+.team-branches::after { top: 100%; }
+.team-progress details { min-width: 0; padding: 0 14px; border-radius: 14px; background: var(--surface-sub,var(--glass-track)); }
+.team-progress details[open] { box-shadow: inset 0 0 0 1px var(--sea-solid); }
+.team-progress summary b, .team-progress small { display: block; font-size: 13px; margin-top: 6px; font-weight: 500; }
+.team-progress small { padding-bottom: 10px; }
+.team-roster { margin: 16px 0; }
+.team-roster summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .team-progress summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
 .team-progress summary span { margin-left: 10px; font-size: 13px; }
 .team-progress p { margin: 0; padding-bottom: 10px; }
