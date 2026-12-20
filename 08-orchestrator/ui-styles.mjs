@@ -1642,12 +1642,6 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     gap: 12px;
     margin: 0 0 20px;
   }
-  .today-title-group {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
   .today-brand {
     display: flex;
     align-items: center;
@@ -1661,14 +1655,6 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     color: var(--ink);
   }
   .today-brand .brand-logo { width: 1.25em; height: 1.25em; }
-  .today-date {
-    overflow-wrap: anywhere;
-    font-size: 13px;
-    font-weight: 400;
-    line-height: 1.3;
-    color: var(--ink-3);
-    letter-spacing: 0;
-  }
   .today-avatars {
     display: flex;
     align-items: center;
@@ -2420,7 +2406,6 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .studio-detail { grid-row: 1; }
 }
 @media (max-width: 699px) {
-  .today-title-group { min-width: 0; }
   .today-hero-bar { gap: 8px; }
   .today-avatars { gap: clamp(0px, 10vw - 32px, 8px); }
   .studio-scene { aspect-ratio: 2.55; margin-bottom: 14px; }

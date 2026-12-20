@@ -840,7 +840,18 @@ def measure():
                     previous.wait_for_element_state("hidden")
                     assert page.input_value("#main-composer-input") == ""
                     assert page.locator("#composer-submit-btn").is_disabled()
-                    assert not page.locator("main img:not(.avatar-illust)").count()
+                    # The re-bound fixture shows only the app mark and bundled fallback illustration.
+                    images = page.locator("main img:not(.avatar-illust)")
+                    assert images.count() == 1 and images.evaluate("""img =>
+                        img.matches('.today-brand > img.brand-logo') &&
+                        img.src === document.querySelector('link[rel="icon"]').href &&
+                        img.src.startsWith('data:image/svg+xml;base64,') && img.alt === ''
+                    """)
+                    fallback = page.locator("main img.avatar-illust")
+                    assert fallback.count() == 1 and fallback.evaluate("img => !!img.closest('.today-avatar-btn')")
+                    bundled = (Path(__file__).parent / "assets" / "avatar-omi.jpg").read_bytes()
+                    assert fallback.get_attribute("src") == "data:image/jpeg;base64," + base64.b64encode(bundled).decode()
+                    assert "另一位" in fallback.get_attribute("alt")
                     assert (
                         "僅交給小禾的私人草稿"
                         in page.locator(

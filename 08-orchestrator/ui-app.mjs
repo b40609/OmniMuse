@@ -1127,7 +1127,8 @@ export function buildUiClientScript(labelsJson) {
       blockers.length ? blockers.length + ' 件工作需要處理' :
       grantApprovals.length ? '有借用申請等你確認' :
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
-      (state.preferences.greeting || '目前沒有等你拍板的事。');
+      (state.preferences.greeting || (phone && isLiveBinding(pBind) && resolveComposerTarget().workerId===pid
+        ? '今天想請' + pName + '做什麼？' : '目前沒有等你拍板的事。'));
 
     const now = new Date();
     const hour = now.getHours();
@@ -1152,10 +1153,7 @@ export function buildUiClientScript(labelsJson) {
       ? '<img class="studio-scene" src="/operator/api/art/omi-studio.jpg" alt="">'
       : (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '');
     const mobileHero = '<header class="today-hero-bar">' +
-      '<div class="today-title-group">' +
-        '<h1 class="today-brand"><img class="brand-logo" alt="" src="' + LABELS.logo + '">OmniMuse</h1>' +
-        '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + esc(pName) + ' ' + connection + '</span>' +
-      '</div>' +
+      '<h1 class="today-brand"><img class="brand-logo" alt="" src="' + LABELS.logo + '">OmniMuse</h1>' +
       '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
       '</header>' +
       (paused ? '<div class="alert-banner danger"><div class="alert-body">' + esc(state.summary.paused.reason || '派工暫停') +

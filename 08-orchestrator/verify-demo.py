@@ -79,6 +79,9 @@ with sync_playwright() as pw:
             if mobile:
                 brand = page.locator(".today-brand")
                 expect(brand).to_have_text("OmniMuse")
+                expect(page.locator(".today-hero-bar")).not_to_contain_text("在線")
+                expect(page.locator(".today-date")).to_have_count(0)
+                expect(page.locator(".today-avatar-btn").first).to_have_accessible_name("Omi · 在線")
                 assert brand.locator("img").evaluate("img => img.complete && img.naturalWidth > 0")
                 assert brand.evaluate("el => el.getBoundingClientRect().right <= document.querySelector('.today-avatars').getBoundingClientRect().left")
                 page.evaluate("window.scrollTo({top:document.body.scrollHeight,behavior:'instant'})")
