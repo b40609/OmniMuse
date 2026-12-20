@@ -194,6 +194,7 @@ foreach ($id in (@('02') + (21..43))) {
 ~~~powershell
 node --test 08-orchestrator/*.test.mjs 08-orchestrator/native/*.test.mjs 08-orchestrator/eval/*.test.mjs
 python -X utf8 08-orchestrator/verify-demo.py
+python -X utf8 08-orchestrator/verify-mobile-ui.py
 python -X utf8 08-orchestrator/verify-friend.py
 python -X utf8 08-orchestrator/verify-team.py
 python -X utf8 08-orchestrator/verify-owner-journey.py
@@ -214,7 +215,9 @@ python -X utf8 08-orchestrator/verify-p4.py
 
 `verify-team.py` 在隔離的原生協定測試中開啟同一個本人工作區，以 WebKit 核對 320、390、1280 px 的分歧、修訂、缺少原件、原件不符及彙整結果，並檢查手機採用後重新載入。測試使用合成助理與範例文件，不連接實帳。
 
-舊版完整巡檢 `python -X utf8 08-orchestrator/verify-mobile-ui.py` 仍依賴舊控制台的選擇器。原檢查和共用環境均保留。
+行動版巡檢 `verify-mobile-ui.py` 在 320、390 px 走本人 4 個分頁和朋友 5 個分頁，驗證操作高度、輸入字級、私人筆記讀取權限、配對提示與正式借用拒絕。舊控制台腳本保留在 `legacy_main`，不計入新版驗收。
+
+`verify-p4.py` 用兩個隔離工作區驗證備份還原。錯誤密語須在瀏覽器擋下，正確密語只送一次還原請求。此測試未涵蓋跨實體裝置搬移。
 
 ## 去 Paperclip 原生協定（階段 N1）
 

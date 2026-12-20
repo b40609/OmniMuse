@@ -17,7 +17,7 @@ fixture = base['HARNESS'].replace('routineTickMs: 0,', '''
 ''')
 
 
-def exercise(browser, device, origin, synthetic):
+def exercise(browser, device, origin, synthetic, check_tabs):
     desktop = device['viewport']['width'] == 1280
     owner = browser.new_page(viewport=device['viewport'], has_touch=True) if desktop else browser.new_page(**device)
     if desktop:
@@ -57,6 +57,8 @@ def exercise(browser, device, origin, synthetic):
     friend.wait_for_selector('#app-shell:not(.hidden)')
     member = friend.request.get(public + '/me').json()['member']['memberId']
     print('invitation redeemed')
+    if check_tabs:
+        check_tabs(owner, friend)
 
     def update():
         with owner.expect_response(api + '/members') as response:
@@ -208,7 +210,7 @@ def exercise(browser, device, origin, synthetic):
     print('consent required, audited reads:', reads, 'revoked access blocked')
 
 
-def run(browser, device, synthetic=True):
+def run(browser, device, synthetic=True, check_tabs=None):
     script = fixture if synthetic else fixture.replace('handler.memberStore.verifyIsolation = () => true;', '')
     if not synthetic:
         assert 'verifyIsolation' not in script
@@ -217,7 +219,7 @@ def run(browser, device, synthetic=True):
                                 env={**os.environ, 'OMNIMUSE_TEST_DIR': tmp}, stdout=subprocess.PIPE)
         try:
             origin = json.loads(proc.stdout.readline())['origin']
-            exercise(browser, device, origin, synthetic)
+            exercise(browser, device, origin, synthetic, check_tabs)
         finally:
             for context in browser.contexts:
                 context.close()
