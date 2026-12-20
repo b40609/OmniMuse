@@ -1240,6 +1240,12 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
 .txt-amber { color: var(--amber); font-weight: 700; }
 .max-220 { max-width: 220px; }
 .max-240 { max-width: 240px; }
+.team-progress { margin: 16px 0; overflow-wrap: anywhere; }
+.team-progress details { margin-left: 6px; padding-left: 14px; border-left: 2px solid var(--sea-solid); }
+.team-progress details:first-of-type { margin-top: 10px; }
+.team-progress summary { min-height: 44px; padding: 12px 0; cursor: pointer; }
+.team-progress summary span { margin-left: 10px; font-size: 13px; }
+.team-progress p { margin: 0; padding-bottom: 10px; }
 .friend-panel .glass-card { padding: 18px; margin-bottom: 16px; overflow-wrap: anywhere; }
 .friend-panel label, #inspection-view:not([hidden]) { display: grid; gap: 8px; margin: 16px 0; }
 .friend-panel fieldset { border: 0; padding: 0; margin: 16px 0; min-width: 0; }

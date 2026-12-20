@@ -1828,6 +1828,32 @@ export function buildUiClientScript(labelsJson) {
     return state.detailReturn?.tab==='home'?'返回今日待決':fallback;
   }
 
+  function renderTeamProgress(root) {
+    const steps = root.team?.steps;
+    if (!Array.isArray(steps) || !steps.length || root.redacted || root.grantId || root.roomId ||
+        (root.ownerMemberId || 'owner') !== 'owner') return '';
+    const rows = steps.map(step => {
+      const child = state.tasks.find(t => t.taskId === step.taskId && t.teamRoot === root.taskId);
+      if (!child || child.redacted || child.grantId || child.roomId || child.roomReview ||
+          (child.ownerMemberId || 'owner') !== 'owner') return null;
+      const attempt = child.attempts?.find(a => a.attemptId === child.currentAttemptId);
+      if (!attempt || attempt.grantId || attempt.worker !== step.workerId) return null;
+      return {step, child, attempt};
+    });
+    const done = rows.filter(r => r?.child.status === 'done').length;
+    return '<section class="team-progress" aria-label="本次分工"><strong>本次分工</strong> · 已交件 '+done+' / '+rows.length+
+      rows.map(row => {
+        if (!row) return '<p>暫無可顯示的分工資料</p>';
+        const {step, child, attempt} = row;
+        const summary = child.status === 'done' ? attempt.summary : '';
+        return '<details><summary><strong>'+esc(workerLabel(step.workerId))+'</strong><span>'+
+          esc(taskStatusLabel(child))+'</span></summary><p>'+esc(step.criterion)+'</p>'+
+          (step.skill ? '<small>使用能力 · '+esc(step.skill)+'</small>' : '')+
+          (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' : '')+
+          (summary ? '<p class="reading">'+esc(summary)+'</p>' : '')+'</details>';
+      }).join('')+'</section>';
+  }
+
   function renderTasks() {
     const phone = isPhone();
     const roots = ownRootTasks().filter(t => {
@@ -2019,6 +2045,7 @@ export function buildUiClientScript(labelsJson) {
                   : '') +
               '</div>'
             : '') +
+          renderTeamProgress(task) +
           conversationPanel(task,cur) +
           (isPhone() ? '' : '<div class="brief"><small>原始委託</small><p class="reading">' + esc(task.prompt) + '</p></div>')+
           (showQuestion ? '<div class="decision-facts task-question"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+

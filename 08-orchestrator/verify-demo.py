@@ -113,6 +113,36 @@ try:
                 assert group.evaluate("el => el.scrollWidth <= el.clientWidth")
             page.locator("#settings-rules-section").evaluate("el=>el.scrollIntoView({behavior:'instant'})")
             capture("preferences")
+            if width in (320, 1280):
+                # A projected team response for UI checks only. Never dispatch a task.
+                def team_response(route):
+                    response = route.fetch()
+                    data = response.json()
+                    tasks = data["tasks"]
+                    root_task = next(t for t in tasks if t["title"] == "確認 Q1 採購授權範圍")
+                    steps = []
+                    root_task["team"] = {"steps": steps}
+                    for key in ("visible", "hidden", "foreign"):
+                        steps.append(dict(taskId=key, workerId="omi", criterion="核對費用" if key == "visible" else "不可顯示"))
+                        tasks.append(dict(taskId=key, teamRoot=root_task["taskId"], status="done",
+                                          redacted=key == "hidden", ownerMemberId="guest" if key == "foreign" else "owner",
+                                          currentAttemptId=key, attempts=[
+                                              dict(attemptId="old", worker="omi", summary="過期交件"),
+                                              dict(attemptId=key, worker="omi", summary="年費 <648>" if key == "visible" else "私人交件")]))
+                    route.fulfill(response=response, json=data)
+
+                page.route("**/operator/api/tasks", team_response)
+                page.reload(wait_until="networkidle")
+                page.click('.nav-btn:visible[data-tab="home"]')
+                page.click('[data-act="go-tab"][data-tab="tasks"]:visible')
+                page.locator('[data-act="select-task"]').filter(has_text="確認 Q1 採購授權範圍").first.click()
+                team = page.locator(".team-progress")
+                expect(team).to_contain_text("已交件 1 / 3")
+                team.locator("summary").click()
+                expect(team).to_contain_text("年費 <648>")
+                for private in ("過期交件", "不可顯示", "私人交件"):
+                    expect(team).not_to_contain_text(private)
+                capture("team")
             page.close()
         browser.close()
 finally:
