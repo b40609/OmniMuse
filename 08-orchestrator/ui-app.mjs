@@ -388,7 +388,7 @@ export function buildUiClientScript(labelsJson) {
     for (const panel of root.querySelectorAll('.profile-check')) {
       const status = panel.querySelector('.profile-state[data-decode]');
       if (!status) continue;
-      const image = panel.closest('.main-muse,.other-muse,.inline-row')?.querySelector('img.avatar-svg:not(.avatar-illust)');
+      const image = panel.closest('.main-muse,.other-muse,.inline-row,.onboarding-stage')?.querySelector('img.avatar-svg:not(.avatar-illust)');
       const finish = ok => {
         if (!panel.isConnected) return;
         status.removeAttribute('data-decode');
