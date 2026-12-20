@@ -12,6 +12,7 @@ import {
   createOmniKeepReadOnlyReader,
   projectMuseHistoryEvents,
   parseMuseHistoryPage,
+  openHistorySocket,
 } from './source-readers.mjs';
 import { ServiceType } from './gadget-noise.mjs';
 import { versionOf } from '../library.mjs';
@@ -306,4 +307,42 @@ test('歷史來源區分空清單、錯誤回應與缺少欄位，不回傳上�
   for (const bad of ['invalid','{"ok":false,"error":"private"}','{"ok":true,"result":{}}','null']) {
     assert.throws(()=>decode(bad),{message:'muse-history-invalid-response'});
   }
+});
+
+test('history retries transient upgrades within one budget, never retries authentication', async () => {
+  const budgets = [];
+  const failure = httpStatus => Object.assign(new Error(), { httpStatus });
+  const ws = await openHistorySocket(async ms => {
+    budgets.push(ms);
+    if (budgets.length === 1) throw failure(502);
+    return 'connected';
+  }, () => true, undefined, 3000);
+  assert.equal(ws, 'connected');
+  assert.equal(budgets.length, 2);
+  assert.ok(budgets[1] < budgets[0]);
+  for (const [status, expected] of [[401, 1], [403, 1], [503, 3]]) {
+    let calls = 0;
+    await assert.rejects(openHistorySocket(async () => {
+      calls++;
+      throw failure(status);
+    }, () => true, undefined, 5000), { httpStatus: status });
+    assert.equal(calls, expected);
+  }
+});
+
+test('history abort and revocation prevent reconnect or use of a late socket', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(openHistorySocket(async () => {
+    calls++;
+    controller.abort();
+    throw Object.assign(new Error(), { httpStatus: 504 });
+  }, () => true, controller.signal, 5000), { name: 'AbortError' });
+  assert.equal(calls, 1);
+  let active = true, closed = false;
+  await assert.rejects(openHistorySocket(async () => {
+    active = false;
+    return { close() { closed = true; } };
+  }, () => active, undefined, 5000), /unauthorized/);
+  assert.ok(closed);
 });

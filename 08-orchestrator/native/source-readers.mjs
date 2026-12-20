@@ -7,6 +7,7 @@
 // - List queries never return body text; read queries require exact id + version match.
 // - Never exposes credentials, tokens, or raw provider errors to browser callers.
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -182,6 +183,35 @@ export function parseMuseHistoryPage(body) {
   return {events:parsed.result.chat_events,hasMore:parsed.result.has_more===true};
 }
 
+// Retry only a rejected WebSocket upgrade, before any history request is sent.
+export async function openHistorySocket(connect, authorized, signal, timeoutMs) {
+  const deadline = performance.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    if (!authorized()) throw new Error('unauthorized');
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) throw new Error('muse-history-timeout');
+    let socket;
+    try {
+      socket = await connect(remaining);
+    } catch (err) {
+      if (attempt >= 2 || ![502, 503, 504].includes(err?.httpStatus)) throw err;
+      const delay = attempt === 0 ? 350 : 1000;
+      if (deadline - performance.now() <= delay) throw err;
+      await sleep(delay, undefined, { signal });
+      continue;
+    }
+    try {
+      signal?.throwIfAborted();
+      if (!authorized()) throw new Error('unauthorized');
+      return socket;
+    } catch (err) {
+      socket.close();
+      throw err;
+    }
+  }
+}
+
 export function createMuseGadgetSourceReader({
   credentialStore,
   nativeStore,
@@ -246,7 +276,10 @@ export function createMuseGadgetSourceReader({
 
     if (!ownerVmMatches(scope,vmRes.vm.vmId)) throw new Error('identity-changed');
     const noiseUrl = buildNoiseUrl(vmRes.vm, cred.noise_host, allowLoopback);
-    const ws = await openWs(noiseUrl, { Authorization: `Bearer ${vmRes.vm.vmAuthToken}` }, { timeoutMs });
+    const ws = await openHistorySocket(
+      remaining => openWs(noiseUrl, { Authorization: `Bearer ${vmRes.vm.vmAuthToken}` }, { timeoutMs: remaining }),
+      () => Boolean(checkOwnerBinding(scope)), signal, timeoutMs,
+    );
     const onAbort = () => { try { ws.close(); } catch {} };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
