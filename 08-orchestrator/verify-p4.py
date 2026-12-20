@@ -148,6 +148,11 @@ def walk(browser, device, origin, new):
     first.fill("#ref-project-input", "甲案")
     change("promote-ref")
     assistant_tool(first, "[data-sheet=desk]")
+    for key in ("transfer", "plans", "references", "rules", "privacy"):
+        first.click(f'.settings-index [data-section="settings-{key}"]')
+        assert first.locator(f"#settings-{key}-section").evaluate(
+            "e => e.getBoundingClientRect().top < innerHeight - 70 && e.getBoundingClientRect().bottom > 0"
+        ), key
     ref = first.locator(".flat-row").filter(
         has=first.locator('[data-act="desk-track-ref"]')
     )

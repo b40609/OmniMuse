@@ -9,18 +9,18 @@ import { createHash } from 'node:crypto';
 
 const css = `
   :root {
-    --bg: #f5f7f9;
+    --bg: #f7f4ee;
     --surface: #ffffff;
-    --surface-2: #edf2f5;
-    --border: #d7e1e8;
-    --border-strong: #b6c6d2;
-    --ink: #0f1b24;
-    --ink-2: #4a5e6d;
-    --ink-3: #6c8090;
-    --accent: #0d746d;
-    --accent-hover: #0a5e58;
-    --accent-soft: #e4f4f2;
-    --accent-ink: #08544f;
+    --surface-2: #faf8f4;
+    --border: #e9e5dc;
+    --border-strong: #cdc7bf;
+    --ink: #151c32;
+    --ink-2: #434c61;
+    --ink-3: #64697a;
+    --accent: #1e47b8;
+    --accent-hover: #193e9a;
+    --accent-soft: #e8edfa;
+    --accent-ink: #193e9a;
     --ok: #15803d;
     --ok-soft: #e6f6ec;
     --warn: #b45309;
@@ -301,6 +301,22 @@ const css = `
     .app-header .brand-title { font-size: 17px; }
     .app-header .brand-mark { width: 26px; }
   }
+
+  .auth-wrap .section, .panel .section {
+    border-radius: 20px; box-shadow: var(--shadow-sm); background: var(--surface);
+  }
+  .panel .sec-head { padding: 18px 20px; }
+  .panel .sec-title { font-size: 17px; }
+  .panel .row-title { font-size: 15px; }
+  .invite-top, .coast { color: var(--ink); background: var(--surface-2); }
+  .invite-top h1, .coast h1, .page-title { font-family: "Noto Serif TC", "Songti TC", PMingLiU, serif; }
+  .desk-tab { border: none; border-radius: 12px; }
+  .desk-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+  .mob-tab { border-radius: 12px; }
+  #welcome-choices { gap: 10px; }
+  #welcome-choices button { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+  .panel .row-list > :last-child { border-bottom: 0; }
+  .panel :is(input:not([type=checkbox],[type=radio]),textarea) { background: var(--surface-2); }
 `;
 
 const js = `
@@ -1732,11 +1748,11 @@ ${portraits}
       <div class="invite-top">
         <div><small>OmniMuse　/　私人邀請</small><h1>歡迎來到你的空間</h1></div>
         <svg viewBox="0 0 88 76" aria-hidden="true">
-          <path fill="#227e79" d="M8 32 42 7l34 25v35H8Z"/>
+          <path fill="#1e47b8" d="M8 32 42 7l34 25v35H8Z"/>
           <path fill="#fffdf4" d="M16 16h52v40H16Z"/>
           <circle cx="42" cy="32" r="9" fill="#f58b55"/>
-          <path fill="#3ba898" d="M8 32 42 54l34-22v35H8Z"/>
-          <path fill="#14716e" d="m8 67 34-23 34 23Z"/>
+          <path fill="#7295e5" d="M8 32 42 54l34-22v35H8Z"/>
+          <path fill="#345bbf" d="m8 67 34-23 34 23Z"/>
           <path fill="#fa9664" d="m76 3 3 9 8 3-8 3-3 9-3-9-8-3 8-3Z"/>
         </svg>
       </div>

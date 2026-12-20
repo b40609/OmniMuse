@@ -916,7 +916,7 @@ export function buildUiClientScript(labelsJson) {
           '</button>' +
           '<button type="button" class="choice-option" data-act="onboard-choice" data-val="explore" aria-pressed="' + (state.onboardChoice === 'explore') + '">' +
             '<strong>先看看 OmniMuse 工作區</strong>' +
-            '<span>直接檢視空白工作區介面，不連線、不建單，隨時可從右上角開始連接。</span>' +
+            '<span>直接檢視空白工作區介面，不連線、不建單，隨時可從助理頁開始連接。</span>' +
           '</button>' +
         '</div>';
 
@@ -983,6 +983,8 @@ export function buildUiClientScript(labelsJson) {
         '<div class="head-brand">' + BRAND_MARK + '<span>OmniMuse 首次接入</span></div>' +
         '<div class="action-cluster"><span class="status-tag neutral">步驟 ' + step + ' / 3</span><button type="button" class="icon-btn" data-act="toggle-theme" aria-label="切換深淺色">' + ICONS.theme + '</button></div>' +
       '</div>' +
+      (step === 1 && (!state.preferences.art || state.preferences.art === 'studio')
+        ? '<img class="studio-scene" src="/operator/api/art/omi-studio.jpg" alt="">' : '') +
       body +
     '</div>';
   }
@@ -1035,7 +1037,7 @@ export function buildUiClientScript(labelsJson) {
         resultsHtml += '<div class="flat-row row-start">' +
           '<div class="row-main">' +
             '<strong>' + esc(d.task.title) + ' <span class="status-tag">成果 v' + d.versionNum + ' · ' + adopted + '</span></strong>' +
-            '<small>' + esc(workerLabel(d.attempt.worker)) + ' · ' + fmtTime(d.attempt.updatedAt) + ' · ' + esc(snippet) + '</small>' +
+            '<small>' + portrait(d.attempt.worker,false) + esc(workerLabel(d.attempt.worker)) + ' · ' + fmtTime(d.attempt.updatedAt) + ' · ' + esc(snippet) + '</small>' +
           '</div>' +
           '<div class="action-cluster">' +
             '<button type="button" class="btn-primary" data-act="open-artifact" data-attempt="' + esc(d.attempt.attemptId) + '">繼續閱讀</button>' +
@@ -1075,7 +1077,7 @@ export function buildUiClientScript(labelsJson) {
 
     return '<section class="search-panel" aria-label="全域工作區搜尋">' +
       '<div class="search-input-bar">' +
-        '<input id="global-search-input" class="search-input" type="search" placeholder="搜尋本人任務、成果與排程（支援繁中短詞、台／臺、全半形）…" value="' + esc(q) + '" aria-label="搜尋任務與成果">' +
+        '<span class="search-symbol">' + ICONS.search + '</span><input id="global-search-input" class="search-input" type="search" placeholder="搜尋任務、成果或排程" value="' + esc(q) + '" aria-label="搜尋任務與成果">' +
         '<button type="button" class="btn-ghost" data-act="close-search">收起搜尋</button>' +
       '</div>' +
       '<div class="chip-row">' +
@@ -1407,7 +1409,7 @@ export function buildUiClientScript(labelsJson) {
         const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
         const tagCls = t.status === 'waiting_input' ? 'warm' : t.status === 'blocked' ? 'danger' : t.status === 'done' ? 'ok' : 'neutral';
         rightCol += '<button type="button" class="flat-row" data-act="open-task" data-task="' + esc(t.taskId) + '">' +
-          '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+          '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
           '<span class="status-tag ' + tagCls + '">' + esc(taskStatusLabel(t)) + '</span>' +
         '</button>';
       }
@@ -1829,7 +1831,7 @@ export function buildUiClientScript(labelsJson) {
     });
     const rooms = state.summary?.rooms || [];
 
-    const listPane = '<div>' +
+    const listPane = '<div class="collection task-collection">' +
       '<div class="section-bar mt-0"><h1>任務與排程</h1>' +
         (state.summary?.paused?.active
           ? '<button type="button" class="btn-secondary" data-act="resume-all">恢復派工</button>'
@@ -1847,7 +1849,7 @@ export function buildUiClientScript(labelsJson) {
           const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
           const sel = !phone && state.mobileDetail !== 'room' && state.selectedTaskId === t.taskId;
           return '<button type="button" class="flat-row" data-act="select-task" data-task="' + esc(t.taskId) + '" aria-current="' + sel + '">' +
-            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
             '<span class="status-tag '+(t.status==='blocked'?'danger':t.status==='waiting_input'?'warm':t.status==='done'?'ok':'neutral')+'">' + esc(taskStatusLabel(t)) + '</span>' +
           '</button>';
         }).join('') : '<div class="flat-row"><div class="row-main"><small>此篩選下尚無任務。</small></div></div>') +
@@ -2009,8 +2011,8 @@ export function buildUiClientScript(labelsJson) {
               '</div>'
             : '') +
           conversationPanel(task,cur) +
-          (isPhone() ? '' : '<p class="task-summary">'+esc(workerLabel(cur?.worker))+' · '+fmtTime(task.updatedAt)+'</p>')+
-          (activeDecisions().some(q=>q.taskId===task.taskId) && task.pendingQuestion ? '<div class="decision-facts"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
+          (isPhone() ? '' : '<div class="brief"><small>原始委託</small><p class="reading">' + esc(task.prompt) + '</p></div>')+
+          (activeDecisions().some(q=>q.taskId===task.taskId) && task.pendingQuestion ? '<div class="decision-facts task-question"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
             '</p><button class="btn-primary" data-act="focus-question" data-task="'+esc(task.taskId)+'">前往回答</button></div>':'')+
           (task.status==='blocked'?'<p class="task-warning">工作受阻。請先核對最後回報與外部結果，再決定下一步。</p>':'')+
           renderSourceLinks(task) +
@@ -2053,8 +2055,8 @@ export function buildUiClientScript(labelsJson) {
           renderSupplements(task,cur) +
           (isPhone()
             ? '<details class="inline-details mt-sm"><summary>原始委託與完整時間軸</summary>'
-            : '<h3>原始委託與任務討論</h3>') +
-          '<div class="decision-facts"><p class="reading">' + esc(task.prompt) + '</p></div>' +
+            : '<h3>任務討論與歷程</h3>') +
+          (isPhone() ? '<div class="decision-facts"><p class="reading">' + esc(task.prompt) + '</p></div>' : '') +
           '<ul class="timeline-list">' +
             (task.answeredQuestions || []).map(aq =>
               '<li><span class="timeline-time">' + fmtTime(aq.answeredAt) + '</span><strong>追問：</strong>' + esc(aq.question) + '<br><strong>你的決定：</strong>' + esc(aq.answer) + '</li>'
@@ -2081,14 +2083,11 @@ export function buildUiClientScript(labelsJson) {
     // A read receipt can remove the open result from the unread list.
     const sel = (state.mobileDetail==='artifact' ? dels : visible).find(d => d.attempt.attemptId === state.selectedAttemptId) || (!state.selectedAttemptId ? visible[0] : null);
 
-    const listPane = '<div>' +
+    const listPane = '<div class="collection result-collection">' +
       '<div class="section-bar mt-0"><h1>成果室</h1></div>' +
-      (ownWorkers().map(w=>sourcePanel(w.id)).join('') ||
-        '<p class="muted">此處只列工作區交件。尚未取得原生作品讀取權限，原作品請回 Muse 查看。</p>') +
       '<div class="list-tools"><button class="btn-ghost" data-act="find-in-list" data-kind="artifacts">搜尋成果</button>' +
         '<span class="muted">'+visible.length+' 份 · 最新在前</span></div>' +
       '<div class="flat-list">' +
-        '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button>' +
         '<div class="chip-row result-filters">' + [['all','全部'],['unread','未讀'],['pinned','已釘選'],['pending','待採用'],['adopted','已採用']].map(([key,label]) =>
           '<button class="pill-btn" data-act="artifact-filter" data-val="' + key + '" aria-pressed="' + (state.artifactFilter === key) + '">' + label + '</button>').join('') + '</div>' +
         (visible.length ? visible.map(d => {
@@ -2096,12 +2095,17 @@ export function buildUiClientScript(labelsJson) {
           return '<button type="button" class="flat-row" data-act="select-artifact" data-attempt="' + esc(d.attempt.attemptId) + '" aria-current="' + active + '">' +
             '<div class="row-main">' +
               '<strong>' + esc(d.task.title) + ' <span class="status-tag ' + (d.meta?.adopted ? 'ok' : !d.meta?.read ? 'warm' : 'neutral') + '">v' + d.versionNum + (d.meta?.adopted ? ' · 已採用' : !d.meta?.read ? ' · 未讀' : '') + '</span></strong>' +
-              '<small>' + esc(workerLabel(d.attempt.worker)) + ' · ' + fmtTime(d.attempt.updatedAt) + (d.meta?.pinned ? ' · 已釘選' : '') + '</small>' +
+              '<small>' + portrait(d.attempt.worker,false) + esc(workerLabel(d.attempt.worker)) + ' · ' + fmtTime(d.attempt.updatedAt) + (d.meta?.pinned ? ' · 已釘選' : '') + '</small>' +
             '</div>' +
-            (phone ? '<span class="list-chevron" aria-hidden="true">›</span>' : '<span class="status-tag">'+(active?'檢視中':'查看')+'</span>') +
+            '<span class="list-chevron" aria-hidden="true">›</span>' +
           '</button>';
         }).join('') : '<div class="flat-row"><div class="row-main"><small>目前條件下沒有文字交件。</small></div></div>') +
       '</div>' +
+      '<section class="source-library"><h2>參考與來源</h2>' +
+        '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="desk">正式參考與影響 ›</button>' +
+      (ownWorkers().map(w=>sourcePanel(w.id)).join('') ||
+        '<p class="muted">此處只列工作區交件。尚未取得原生作品讀取權限，原作品請回 Muse 查看。</p>') +
+      '</section>' +
     '</div>';
 
     let detailPane = '<div class="artifact-workspace"><h2>尚無可檢視的交件</h2><p class="muted mt-sm">交辦並完成任務後，所有文字交件與版本差異都會集中在這裡。</p></div>';
@@ -2117,10 +2121,10 @@ export function buildUiClientScript(labelsJson) {
 
       let subBody = '';
       if (state.artifactSubView === 'read') {
-        subBody = '<div class="mb-md">' +
-          '<div class="action-cluster"><button class="btn-ghost" data-act="reading-focus">' + (state.focusReading?'結束專注':'專注閱讀') + '</button>' +
-          (sel.isCurrent?'<button class="btn-ghost" data-act="use-selection" data-version="'+esc(sel.meta?.id)+'">用反白文字指定修訂</button>':'')+
-          '<button class="btn-ghost" data-act="download-text" data-attempt="' + esc(sel.attempt.attemptId) + '">下載這版文字</button>' +
+        subBody = '<div class="mb-md reading-body">' +
+          '<div class="action-cluster reading-actions"><button class="btn-ghost" data-act="reading-focus">' + (state.focusReading?'結束專注':'專注閱讀') + '</button>' +
+          (sel.isCurrent?'<button class="btn-ghost" data-act="use-selection" data-version="'+esc(sel.meta?.id)+'" aria-label="用反白文字指定修訂">修訂選文</button>':'')+
+          '<button class="btn-ghost" data-act="download-text" data-attempt="' + esc(sel.attempt.attemptId) + '" aria-label="下載這版文字">下載文字</button>' +
           '<button class="btn-ghost" data-act="resume-position">回到第 ' + ((sel.meta?.position || 0)+1) + ' 段</button></div>' +
           '<div class="search-input-bar"><input class="text-input" id="find-paragraph" type="search" aria-label="搜尋這一版" placeholder="搜尋這一版">' +
           '<button class="btn-secondary" data-act="find-next">下一處</button></div>' +
@@ -2239,16 +2243,16 @@ export function buildUiClientScript(labelsJson) {
         '</div>';
       }
 
-      detailPane = '<div class="artifact-workspace">' +
-        ('<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回成果室') + '</button>') +
+      detailPane = '<div class="artifact-workspace document">' +
+        '<button type="button" class="btn-ghost mb-sm" data-act="close-detail">' + ICONS.back + backLabel('返回成果室') + '</button>' +
+        '<div class="document-heading">' + portrait(sel.attempt.worker,false) +
+          '<div><h2>' + esc(sel.task.title) + '</h2><span class="muted">' + esc(workerLabel(sel.attempt.worker)) + ' · ' + fmtTime(sel.attempt.updatedAt) + '</span></div></div>' +
         '<div class="decision-head">' +
           '<div class="action-cluster">' +
             '<span class="status-tag">v' + sel.versionNum + (sel.isCurrent ? ' · 最新交件' : ' · 先前交件') + '</span>' +
             (sel.meta?.adopted ? '<span class="status-tag ok">已採用（' + sel.meta.adopted.length + ' 段）</span>' : '<span class="status-tag warm">助理回報 · 待核對</span>') +
           '</div>' +
-          '<span class="muted">' + esc(workerLabel(sel.attempt.worker)) + ' · ' + fmtTime(sel.attempt.updatedAt) + '</span>' +
         '</div>' +
-        '<h2 class="mt-sm">' + esc(sel.task.title) + '</h2>' +
         renderSourceLinks(sel.task) +
         conversationPanel(sel.task,sel.attempt) +
         '<details class="inline-details"><summary>交件與驗收紀錄 · ' + (sel.meta?.adopted ?
@@ -2330,8 +2334,8 @@ export function buildUiClientScript(labelsJson) {
       (analysis ? '<button type="button" class="btn-secondary" data-act="brain-backup">立即備份</button>' : '') +
       '<button type="button" class="btn-ghost" data-act="open-brain-drawer" data-kind="backups">備份紀錄（' + backups.length + ' / 30）</button>' +
     '</div></div>' +
-    '<div class="glass-card mb-md">' +
-      '<div class="inline-row">' +
+    '<div class="glass-card mb-md sync-overview">' +
+      '<div class="inline-row">' + portrait(pid,true) +
         '<div class="flex-grow-sm"><strong>' + esc(pName) + ' · ' + (analysis ? '已自動留存 ' + backups.length + ' 份備份' : '尚未同步大腦檔案') + '</strong>' +
         '<p class="muted mt-xs">' + (analysis
           ? '上次同步 ' + fmtTime(analysis.syncedAt) + ' · 目前有 ' + analysis.skillCount + ' 項啟用技能，隨時可檢視或產生更新指令'
@@ -2341,14 +2345,14 @@ export function buildUiClientScript(labelsJson) {
     '</div>' +
     '<div class="brain-grid">' +
       '<button type="button" class="brain-card" data-act="open-brain-drawer" data-kind="soul">' +
-        '<div class="bc-top"><span class="bc-title">說話個性</span><span class="bc-file">SOUL.md</span></div>' +
+        '<span class="category-icon">' + ICONS.muse + '</span><div class="bc-top"><span class="bc-title">說話個性</span><span class="bc-file">SOUL.md</span></div>' +
         '<div><span class="status-tag ' + (analysis?.appliedPacks?.length ? 'ok' : 'neutral') + '">' +
           (analysis?.appliedPacks?.length ? '已套用 ' + analysis.appliedPacks.length + ' 項強化' : '保留原有人格') + '</span></div>' +
         '<div class="bc-body">先講結論、查證優先。選擇強化項目並預覽對照，保留原本性格不覆寫。</div>' +
         '<div class="bc-foot"><span class="muted">先備份再調整</span><span>調整強化 →</span></div>' +
       '</button>' +
       '<button type="button" class="brain-card" data-act="open-brain-drawer" data-kind="memory">' +
-        '<div class="bc-top"><span class="bc-title">長期記憶</span><span class="bc-file">MEMORY.md</span></div>' +
+        '<span class="category-icon">' + ICONS.brain + '</span><div class="bc-top"><span class="bc-title">長期記憶</span><span class="bc-file">MEMORY.md</span></div>' +
         '<div><span class="status-tag ' + (mem.status === 'critical' ? 'danger' : mem.status === 'warn' ? 'warm' : 'ok') + '">' +
           (!analysis ? '待同步' : mem.status === 'ok' ? '空間充足' : '快滿了 · 建議合併') + '</span></div>' +
         '<div class="bc-body">' + (analysis
@@ -2358,7 +2362,7 @@ export function buildUiClientScript(labelsJson) {
         '<div class="bc-foot"><span class="muted">空間 ' + mem.pct + '%</span><span>整理記憶 →</span></div>' +
       '</button>' +
       '<button type="button" class="brain-card" data-act="open-brain-drawer" data-kind="agents">' +
-        '<div class="bc-top"><span class="bc-title">做事原則與技能</span><span class="bc-file">AGENTS.md</span></div>' +
+        '<span class="category-icon">' + ICONS.tasks + '</span><div class="bc-top"><span class="bc-title">做事原則與技能</span><span class="bc-file">AGENTS.md</span></div>' +
         '<div><span class="status-tag ' + (analysis?.skillDuplicates?.length ? 'warm' : 'ok') + '">' +
           (analysis?.skillDuplicates?.length ? '發現 ' + analysis.skillDuplicates.length + ' 組重複技能' : (analysis ? analysis.skillCount + ' 項技能運作中' : '規則與技能中心')) + '</span></div>' +
         '<div class="bc-body">檢視做事原則、已裝自訂技能與其餘大腦檔案（含身分、工具、巡檢與主動偏好）。</div>' +
@@ -2406,12 +2410,12 @@ export function buildUiClientScript(labelsJson) {
 
         const line1 = '<div class="asst-line ' + (live ? 'ok' : rdy ? 'warn' : 'muted') + '">' +
           '<span class="asst-dot-box" aria-hidden="true"><span class="asst-dot ' + dotCls + '"></span></span>' +
-          '<span>' + (live ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? '等待查收 · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
+          '<span>' + (live ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? connectionLabel(b) + ' · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
 
         const line2 = b?.identityKey
           ? '<div class="asst-line ok"><span class="asst-ico">' + ICONS.check + '</span><span>身分已驗證</span></div>'
-          : (rdy && !live
-              ? '<div class="asst-line warn"><span class="asst-ico">' + ICONS.moon + '</span><span>可能曾休眠 · 雲端虛擬機休眠，非故障</span></div>'
+          : (rdy && !live && !b.intakePaused
+              ? '<div class="asst-line warn"><span class="asst-ico">' + ICONS.moon + '</span><span>請確認助理是否仍能接收任務</span></div>'
               : '<div class="asst-line muted"><span class="asst-ico">' + ICONS.circle + '</span><span>' + (rdy ? '僅任務配對 · 未綁官方 Gadget' : '尚未完成身分驗證') + '</span></div>');
 
         const line3 = activeCount > 0
@@ -2523,7 +2527,7 @@ export function buildUiClientScript(labelsJson) {
       '</div>' +
     '</div>' +
     '<div class="artifact-workspace my-lg main-muse">' +
-      '<div class="inline-row">' +
+      '<div class="profile-heading"><div class="inline-row">' +
         portrait(pid, true) +
         '<div class="flex-grow-sm">' +
           '<div class="action-cluster">' +
@@ -2536,7 +2540,7 @@ export function buildUiClientScript(labelsJson) {
       '</div>' +
       (pReady ? '<button type="button" class="btn-primary muse-dispatch" data-act="pin-and-home" data-worker="'+esc(pid)+'" data-bid="'+esc(pBind.bindingId)+'">交給 '+esc(pName)+'</button>' :
         !pBind || (!pBind.paired && pBind.status==='pairing') ? '<button class="btn-primary muse-dispatch" data-act="pair-worker" data-worker="'+esc(pid)+'">'+esc(LABELS.getPair)+'</button>' : '')+
-      '<details class="inline-details muse-controls"><summary>連線與智慧分工'+(pReady?(pBind.teamEnabled?' · 已啟用':' · 未啟用'):'')+'</summary>'+
+      '</div><details class="inline-details muse-controls"><summary>連線與智慧分工'+(pReady?(pBind.teamEnabled?' · 已啟用':' · 未啟用'):'')+'</summary>'+
       '<p>配對代次：'+esc(pBind?.generation||'—')+'</p><div class="action-cluster">'+
         (pReady ? '<button class="btn-secondary" data-act="toggle-team" data-next="'+(!pBind.teamEnabled?'1':'0')+'">'+(pBind.teamEnabled?'停用智慧分工':esc(LABELS.enableTeam))+'</button>' : '')+
         (pReady && pBind.teamEnabled ? '<button class="btn-ghost" data-act="show-team-instr">顯示'+esc(LABELS.teamInstr)+'</button>' : '')+
@@ -2554,7 +2558,7 @@ export function buildUiClientScript(labelsJson) {
       '</div></details>' +
     '</div>' +
     '<h2>其他自有與借用助手</h2>' +
-    '<div class="flat-list">' +
+    '<div class="flat-list assistant-roster">' +
       (others.length ? others.map(w => {
         const b = activeBinding(w.id);
         const rdy = isReadyBinding(b);
@@ -2563,7 +2567,7 @@ export function buildUiClientScript(labelsJson) {
           '<div class="inline-row-sm">' +
             portrait(w.id, false) +
             '<div class="row-main">' +
-              '<strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag ' + (live ? 'ok' : rdy ? 'warm' : 'neutral') + '">' + (live ? '在線' : rdy ? '等待查收' : '未配對') + '</span> ' +
+              '<strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag ' + (live ? 'ok' : rdy ? 'warm' : 'neutral') + '">' + (rdy ? connectionLabel(b) : '未配對') + '</span> ' +
                 (b?.automatic ? '<span class="status-tag">已開放自動分工</span>' : '<span class="status-tag neutral">僅供指定</span>') +
               '</strong>' +
               '<small>' + esc(w.specialty ? '專長：' + w.specialty + ' · ' : '') + '每日上限 ' + esc(w.selfBudget?.dailyTaskCap || 40) + ' 次</small>' +
@@ -2824,11 +2828,14 @@ export function buildUiClientScript(labelsJson) {
       }
       const modes = [['normal', '一般模式'], ['read', '只讀（不新增）'], ['project', '專案限定'], ['fresh', '全新開始（停用記憶）']];
 
-      return '<div class="artifact-workspace">' +
-        '<div class="section-bar mt-0"><h2>個人化、記憶模式與工作資料</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
+      return '<div class="artifact-workspace preferences-page">' +
+        '<div class="section-bar mt-0"><h2>工作區設定</h2><button type="button" class="btn-ghost" data-act="close-sheet">關閉</button></div>' +
         '<p class="muted mb-md">偏好優先順序：本次 ＞ 專案 ＞ 助理 ＞ 個人 ＞ 開源中性預設。僅控制 OmniMuse 工作區，不動原生記憶。</p>' +
 
-        '<details class="inline-details"><summary>外觀與每日摘要 · 僅此裝置</summary>' +
+        '<nav class="settings-index" aria-label="工作區設定分類">' +
+          [['privacy','記憶與隱私'],['rules','工作偏好'],['references','正式參考'],['plans','長期計畫'],['transfer','備份與移機']].map(([id,label]) =>
+            '<button class="btn-ghost" data-act="jump-section" data-section="settings-' + id + '">' + label + '</button>').join('') +
+        '</nav><section class="settings-block"><details class="inline-details"><summary>外觀與每日摘要 · 僅此裝置</summary>' +
         '<div class="action-cluster">主題質感' + [['warm','暖光毛絨'],['glass','清透玻璃'],['light','晨光紙感'],['dark','深邃夜幕']].map(([k,l])=>
           '<button type="button" class="pill-btn" data-act="set-theme" data-val="' + k + '" aria-pressed="' + (state.theme === k) + '">' + l + '</button>').join('') + '</div>' +
         [['accent','主題色',[['gold','香檳金'],['mint','薄荷綠'],['iris','鳶尾紫']]],
@@ -2846,14 +2853,13 @@ export function buildUiClientScript(labelsJson) {
         '<label>安靜首頁問候<input id="home-greeting" class="text-input" maxlength="45" value="' + esc(state.preferences.greeting) + '"></label>' +
         '<button class="btn-secondary" data-act="appearance" data-field="greeting">儲存問候</button>' +
         '<button class="btn-ghost" data-act="appearance" data-field="digest">' + (state.preferences.digest?'關閉':'開啟') + '本日摘要</button></details>' +
-        '<p id="desk-mode-current">目前模式 · ' + esc(modes.find(m=>m[0]===desk.mode)?.[1]) + '</p>' +
-        '<h3>1. 記憶與隱私模式</h3>' +
+        '</section><section class="settings-block" id="settings-privacy-section"><h3>記憶與隱私模式</h3><p id="desk-mode-current">目前模式 · ' + esc(modes.find(m=>m[0]===desk.mode)?.[1]) + '</p>' +
         '<div class="action-cluster my-sm">' +
           modes.map(([m, l]) => '<button type="button" class="pill-btn" data-act="desk-mode-pick" data-val="' + m + '" aria-pressed="' + (df.mode === m) + '">' + l + '</button>').join('') +
           '<button type="button" class="btn-primary" data-act="desk-save-mode">套用記憶模式</button>' +
         '</div>' +
 
-        '<h3>2. 工作偏好與專案設定（' + (desk.rules?.length || 0) + '）</h3>' +
+        '</section><section class="settings-block" id="settings-rules-section"><h3>工作偏好與專案設定（' + (desk.rules?.length || 0) + '）</h3>' +
         '<div class="decision-facts">' +
           '<div class="action-cluster mb-sm">' +
             readyOwn.map(w => '<button type="button" class="pill-btn" data-act="desk-rule-worker" data-val="' + esc(w.id) + '" aria-pressed="' + (df.ruleWorker === w.id) + '">' + esc(workerLabel(w.id)) + '</button>').join('') +
@@ -2883,7 +2889,7 @@ export function buildUiClientScript(labelsJson) {
           ).join('') || '<div class="flat-row"><small class="muted">尚無工作偏好（乾淨開源預設）。</small></div>') +
         '</div>' +
 
-        '<h3>3. 正式參考與影響範圍（' + (desk.references?.length || 0) + '）</h3>' +
+        '</section><section class="settings-block" id="settings-references-section"><h3>正式參考與影響範圍（' + (desk.references?.length || 0) + '）</h3>' +
         '<div class="flat-list">' +
           ((desk.references || []).map(ref =>
             '<div class="flat-row row-wrap">' +
@@ -2908,7 +2914,7 @@ export function buildUiClientScript(labelsJson) {
           (!t.expired ? '<button class="btn-ghost" data-act="desk-toggle-track" data-id="' + esc(t.id) + '">' + (t.paused?'恢復':'暫停') + '追蹤</button>' : '') +
           '<button class="btn-ghost" data-act="desk-stop-track" data-id="' + esc(t.id) + '">停止追蹤</button></div></div>').join('') +
         (desk.forgotten || []).map(f => '<p>' + esc(f.kind) + ' · ' + fmtTime(f.at) + ' 已移除本機內容，停止引用。歷史工作、原生記憶及備份未變更。</p>').join('') +
-        '<h3>4. 長期計畫（' + (desk.plans?.length || 0) + '）</h3>' +
+        '</section><section class="settings-block" id="settings-plans-section"><h3>長期計畫（' + (desk.plans?.length || 0) + '）</h3>' +
         '<div class="decision-facts">' +
           '<div class="field-grid grid-2">' +
             '<input type="text" id="desk-plan-proj" class="text-input" value="' + esc(df.planProject) + '" placeholder="專案名">' +
@@ -2943,7 +2949,7 @@ export function buildUiClientScript(labelsJson) {
             '" data-worker="' + esc(w.id) + '" data-binding="' + esc(activeBinding(w.id)?.bindingId) + '">交由 ' + esc(workerLabel(w.id)) + ' 接手</button>').join('')) + '</div>').join('') +
         '<details class="inline-details"><summary>原件儲存與保留檢查</summary>'+
         '<button class="btn-secondary" data-act="original-usage">核對原件用量</button><p role="status"></p></details>'+
-        '<h3>5. 瀏覽器端加密備份與換機還原（PBKDF2 + AES-GCM）</h3>' +
+        '</section><section class="settings-block" id="settings-transfer-section"><h3>瀏覽器端加密備份與換機還原（PBKDF2 + AES-GCM）</h3>' +
         '<div class="decision-facts">' +
           '<label><input type="checkbox" id="backup-attachments">包含私人交件原始檔、附圖與文字預覽（備份上限 7 MiB）</label>'+
           '<p class="muted">密語至少 12 字且不送往主機；匯出排除授權憑證與待執行佇列。匯入僅限空白工作區，預設只讀、計畫休眠。</p>' +
@@ -2959,7 +2965,7 @@ export function buildUiClientScript(labelsJson) {
             '<button type="button" class="btn-secondary" data-act="desk-import-backup">解密並還原</button>' +
           '</div>' +
         '</div>' +
-      '</div>';
+      '</section></div>';
     }
     return null;
   }
@@ -3196,7 +3202,7 @@ export function buildUiClientScript(labelsJson) {
       '<div class="ambient-bg" aria-hidden="true"><div class="ribbon-arc"></div><div class="ribbon-glow"></div></div>' +
       '<div class="glass-window-frame"><div class="layout">' + sidebar +
       '<div class="workspace">' + toolbar + renderSearchPanel() +
-      '<main>' + alertsHtml + stageContent + '</main></div></div></div>' +
+      '<main data-view="' + esc(sheetContent ? state.sheet : state.tab) + '">' + alertsHtml + stageContent + '</main></div></div></div>' +
       '<nav class="mobile-nav" aria-label="手機導覽">' + mobileNavigation + mobileFab + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       modalHtml;

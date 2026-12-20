@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mark } from './coast.mjs';
 import { UI_CSS } from './ui-styles.mjs';
 import { buildUiClientScript } from './ui-app.mjs';
 
@@ -24,10 +25,7 @@ const OWNER_UI_LABELS = Object.freeze({
   connected: '已連接',
   trialTask: '試派第一件事',
   dispatchVerb: '交辦',
-  logo: 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="105 100 330 320">
-    <linearGradient id="silver" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#696969"/><stop offset="1" stop-color="#d4d4d4"/></linearGradient>
-    <path fill="url(#silver)" d="M114 377Q148 327 163 278C185 199 212 136 250 148Q290 158 281 241C277 282 280 310 291 309Q315 308 340 228C362 158 382 119 410 118Q388 196 388 269Q388 339 426 345Q416 384 386 378Q337 372 341 304Q318 369 273 369Q229 368 235 307L244 236Q227 219 211 282Q173 387 119 402Z"/>
-  </svg>`).toString('base64'),
+  logo: 'data:image/svg+xml;base64,' + Buffer.from(mark).toString('base64'),
   avatars: Object.freeze({
     omi: loadLocalAvatarDataUrl('avatar-omi.jpg'),
     mochi: loadLocalAvatarDataUrl('avatar-mochi.jpg'),

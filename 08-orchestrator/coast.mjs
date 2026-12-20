@@ -1,9 +1,8 @@
 // Shared, self-contained artwork. No remote assets or account data in SVG.
-export const mark = `<svg viewBox="0 0 40 40" aria-hidden="true">
-  <path d="M2 17 37 4 25 36l-9-12Z" fill="#24ab98"/>
-  <path d="m16 24 21-20-16 23-6 7Z" fill="#086963"/>
-  <path d="m21 27 16-23-12 32Z" fill="#ef805c"/>
-</svg>`;
+export const mark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="105 100 330 320">
+    <linearGradient id="silver" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#696969"/><stop offset="1" stop-color="#d4d4d4"/></linearGradient>
+    <path fill="url(#silver)" d="M114 377Q148 327 163 278C185 199 212 136 250 148Q290 158 281 241C277 282 280 310 291 309Q315 308 340 228C362 158 382 119 410 118Q388 196 388 269Q388 339 426 345Q416 384 386 378Q337 372 341 304Q318 369 273 369Q229 368 235 307L244 236Q227 219 211 282Q173 387 119 402Z"/>
+  </svg>`;
 
 export const coast = `<svg class="art" aria-hidden="true" viewBox="0 0 540 220" preserveAspectRatio="xMaxYMid slice">
   <defs>
