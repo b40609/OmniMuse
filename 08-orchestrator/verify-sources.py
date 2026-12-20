@@ -298,6 +298,12 @@ def verify(browser, device, origin):
     expect(panel).to_contain_text("Muse 正在休眠")
     assert errors == [503, "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"], errors
     errors.clear()
+    page.route("**/native/conversation", lambda route: route.fulfill(
+        json={"mode":"locate","count":0,"beforeClaim":True,"more":True}), times=1)
+    panel.locator('[data-mode="locate"]').click()
+    expect(panel).to_contain_text("都早於接單")
+    expect(panel).not_to_contain_text("更早的紀錄未查")
+    expect(panel.locator('[data-mode="compare"]')).to_have_count(0)
     assert calls() == before
     panel.locator('[data-mode="locate"]').click()
     expect(panel).to_contain_text("未核對全文")

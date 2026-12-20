@@ -3536,6 +3536,10 @@ export function buildUiClientScript(labelsJson) {
           taskId:el.dataset.task,attemptId:el.dataset.attempt,mode:el.dataset.mode,candidate:el.candidate}});
         if (!box.isConnected || box.request!==request) return;
         if (item.mode==='locate') {
+          if (item.beforeClaim) {
+            box.textContent='本批可查的訊息都早於接單，無法核對這次交件。可稍後再查，或複製成果回原對話。';
+            return;
+          }
           if (!item.candidate) {
             box.textContent=item.count?'有多則相同首行，無法判定是哪一則。':'近期索引找不到符合的訊息。';
             if (item.more) box.textContent+='還有更早的紀錄未查。';

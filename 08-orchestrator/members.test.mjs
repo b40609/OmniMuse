@@ -2130,6 +2130,12 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   assert.equal((await w.cmd('task.claim',ids)).status,200);
   item.createdAt=Date.now();
   assert.equal((await w.cmd('task.complete',{...ids,summary})).status,200);
+  const saved=items.pop();
+  assert.equal((await check('locate')).json.beforeClaim,undefined);
+  items.push({...saved,createdAt:1});
+  const earlier=(await check('locate')).json;
+  assert.deepEqual(earlier,{mode:'locate',count:0,more:false,beforeClaim:true});
+  items[0]=saved;
   items.push({...item,id:'before',createdAt:1},{...item,id:'wrong',role:'user'},
     {...item,id:'cut',complete:false},{...item,id:'other',title:'不相關內容'});
   const {json:found}=await check('locate');

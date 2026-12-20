@@ -228,6 +228,9 @@ export function createOrchestratorHandler({
         const candidates=response.items.filter(item=>valid(item) && item.role==='assistant' &&
           item.complete===true && item.readable===true && item.createdAt>=match.since && item.title===first);
         const result={count:candidates.length,more:response.more===true};
+        // Return only a time-window hint, never unrelated timestamps or titles.
+        if (response.items.length && response.items.every(item=>valid(item) && item.createdAt<match.since))
+          result.beforeClaim=true;
         if (candidates.length===1) {
           const {id,version,createdAt}=candidates[0];
           result.candidate={id,version,createdAt};
