@@ -19,7 +19,9 @@ try:
     origin = url.removesuffix("/operator/orchestrator")
     assert origin.startswith("http://127.0.0.1:") and int(origin.split(":")[-1]) > 0
     with sync_playwright() as pw:
-        browser = pw.webkit.launch(headless=True)
+        # Keep WebKit as the default. Chromium's native capture avoids injecting
+        # screenshot styles into the page, which would violate its strict CSP.
+        browser = (pw.chromium if out else pw.webkit).launch(headless=True)
         for width, height in [(1280, 800), (768, 1024), (320, 740), (390, 844)]:
             mobile = width < 700
             page = browser.new_page(viewport={"width": width, "height": height},
@@ -43,7 +45,7 @@ try:
                     check_mobile(page, (width, name))
                 assert not errors, errors
                 if out:
-                    page.screenshot(path=out / f"{name}-{width}.png", animations="disabled")
+                    page.screenshot(path=out / f"{name}-{width}.png", caret="initial")
                 print(width, name, flush=True)
 
             expect(page.get_by_text("是否先為方案甲鎖定 14 天報價有效期限？", exact=False).first).to_be_visible()
@@ -99,13 +101,17 @@ try:
             flow = page.locator('.team-progress')
             expect(flow).to_contain_text("已交件 2 / 2")
             expect(flow.locator("summary")).to_have_count(2)
+            for action in ("open-artifact", "desk-track-task"):
+                expect(page.locator(f'.detail-drawer [data-act="{action}"]')).to_have_count(1)
             flow.locator("summary").first.click()
+            flow.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
             expect(flow.get_by_text("彙整引用 · 每月 USD 54，全年 USD 648。")).to_be_visible()
             capture("branches")
             flow.get_by_text("查看彙整成果").click()
             expect(page.locator(".document")).to_contain_text("TWD 25,200")
             page.click('.nav-btn:visible[data-tab="muse"]')
             page.locator(".team-roster summary").click()
+            page.locator(".team-roster").evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
             expect(page.locator(".team-roster")).to_contain_text("費用試算")
             capture("roster")
             page.click('.nav-btn:visible[data-tab="home"]')

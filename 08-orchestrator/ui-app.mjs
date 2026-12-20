@@ -1842,10 +1842,10 @@ export function buildUiClientScript(labelsJson) {
     });
     const done = rows.filter(r => r?.child.status === 'done').length;
     const lead = root.attempts?.find(a => a.attemptId === root.currentAttemptId);
-    const complete = done === rows.length && root.status === 'done' && lead?.summary;
+    const complete = done === rows.length && root.status === 'done' && lead?.status === 'done' && !!lead.summary?.trim();
     const outcome = complete ? '查看彙整成果' : root.status !== 'in_progress' ? taskStatusLabel(root) :
       done === rows.length ? '等待主助理彙整' : rows.includes(null) ? '分工資料不完整' : '等待分工交件';
-    return '<section class="team-progress" aria-label="本次分工"><strong>本次分工</strong> · 已交件 '+done+' / '+rows.length+
+    const html = '<section class="team-progress" aria-label="本次分工"><strong>本次分工</strong> · 已交件 '+done+' / '+rows.length+
       '<div class="team-lead">'+esc(workerLabel(lead?.worker || primaryId()))+' · 統籌</div><div class="team-branches">'+
       rows.map(row => {
         if (!row) return '<p>暫無可顯示的分工資料</p>';
@@ -1865,6 +1865,7 @@ export function buildUiClientScript(labelsJson) {
       }).join('')+'</div><div class="team-outcome">'+
       (complete ? '<button class="btn-secondary" data-act="open-artifact" data-attempt="'+esc(lead.attemptId)+'">'+outcome+'</button>' : esc(outcome))+
       '</div></section>';
+    return {html, complete};
   }
 
   function renderTasks() {
@@ -2022,6 +2023,7 @@ export function buildUiClientScript(labelsJson) {
         const stages = ['1. 排隊中', '2. 已接單', '3. 執行中', '4. 等你回覆', '5. 已交件'];
         const showQuestion = task.pendingQuestion && activeDecisions().some(q=>q.taskId===task.taskId);
         const doneVer = (task.attempts || []).filter(a => a.status === 'done' && a.summary?.trim());
+        const flow = renderTeamProgress(task);
         const isActive = ['queued', 'dispatched', 'in_progress', 'waiting_input'].includes(task.status);
         const needsStopConfirm = cur && (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown');
         const scd = state.stopConfirmDrafts[task.taskId] || { confirmed: false, uncertain: true, shareable: false };
@@ -2050,15 +2052,15 @@ export function buildUiClientScript(labelsJson) {
                   ? '<div class="result-card-preview">' +
                       '<div class="result-card-head"><strong>' + esc(task.title) + '</strong><span class="status-tag ok">已交件 ' + doneVer.length + ' 版</span></div>' +
                       '<p class="reading muted">' + esc((doneVer[doneVer.length - 1].summary || '').slice(0, 120)) + '</p>' +
-                      '<div class="action-cluster">' +
+                      (flow ? '' : '<div class="action-cluster">' +
                         '<button type="button" class="btn-primary" data-act="open-artifact" data-attempt="' + esc(doneVer[doneVer.length - 1].attemptId) + '">查看成果</button>' +
                         '<button type="button" class="btn-secondary" data-act="desk-track-task" data-id="' + esc(task.taskId) + '">追蹤 30 天</button>' +
-                      '</div>' +
+                      '</div>') +
                     '</div>'
                   : '') +
               '</div>'
             : '') +
-          renderTeamProgress(task) +
+          (flow?.html || '') +
           conversationPanel(task,cur) +
           (isPhone() ? '' : '<div class="brief"><small>原始委託</small><p class="reading">' + esc(task.prompt) + '</p></div>')+
           (showQuestion ? '<div class="decision-facts task-question"><strong>等你回覆</strong><p>'+esc(task.pendingQuestion.question)+
@@ -2087,7 +2089,7 @@ export function buildUiClientScript(labelsJson) {
             '<div><strong>專案與分享邊界：</strong>' + esc(task.project || '未指定專案（預設不讀專案記憶）') + ' · ' + (task.allowSharing === false ? '僅限此自有助理，禁止轉交' : '依工作區授權') + '</div>' +
           '</div>' +
           '<div class="action-cluster mb-md">' +
-            (doneVer.length ? '<button type="button" class="btn-primary" data-act="open-artifact" data-attempt="' + esc(doneVer[doneVer.length - 1].attemptId) + '">前往成果查看交件（' + doneVer.length + ' 版）</button>' : '') +
+            (doneVer.length && !flow?.complete ? '<button type="button" class="btn-primary" data-act="open-artifact" data-attempt="' + esc(doneVer[doneVer.length - 1].attemptId) + '">前往成果查看交件（' + doneVer.length + ' 版）</button>' : '') +
             '<button class="btn-ghost" data-act="desk-track-task" data-id="' + esc(task.taskId) + '">追蹤 30 天</button>' +
             '<button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(task.prompt) + '">複製委託內容</button>' +
             (isActive && cur?.stopState === 'none' ? '<button type="button" class="btn-danger" data-act="stop-request" data-task="' + esc(task.taskId) + '" data-attempt="' + esc(cur.attemptId) + '">請求停止</button>' : '') +
