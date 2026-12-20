@@ -1,5 +1,7 @@
 # OmniMuse
 
+[English quickstart](README.en.md) · Self-hosted workspace for assigning work to Muse, answering follow-up questions, and reviewing revisions.
+
 **把工作交給自己的 Muse，回來就知道哪件事等你決定、哪份成果可以用。**
 
 OmniMuse 是可自架的個人 AI 助理工作區。你可以在手機上回覆助理的追問，在桌機上比較交件版本，隔天再從原任務接著做。一位 Muse 就能開始。
