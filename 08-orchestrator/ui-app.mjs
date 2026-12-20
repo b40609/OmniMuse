@@ -2526,7 +2526,7 @@ export function buildUiClientScript(labelsJson) {
           '<p class="asst-tl-note muted">完整 24 小時在線區間待後端累積歷史紀錄。</p>' +
         '</section>' +
         '<details class="inline-details mt-sm"><summary>朋友邀請與成員（/app）</summary>' +
-          '<div class="action-cluster mb-sm"><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button></div>' +
+          '<div class="action-cluster mb-sm"><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button><button class="btn-secondary" data-act="open-sheet" data-sheet="friends">出借與查閱</button></div>' +
           '<div class="flat-list">' +
             ((state.membersData?.invites || []).filter(i => i.usable).slice(0, 5).map(inv =>
               '<div class="flat-row row-wrap"><div class="row-main"><strong>邀請：' + esc(inv.label || '朋友邀請') + '</strong><small>有效至 ' + fmtTime(inv.expiresAt) + '</small></div>' +
@@ -2623,7 +2623,7 @@ export function buildUiClientScript(labelsJson) {
         '</div>'
       ).join('') +
     '</div>' +
-    '<div class="section-bar"><h2>朋友邀請與成員（/app）</h2><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button></div>' +
+    '<div class="section-bar"><h2>朋友邀請與成員（/app）</h2><button type="button" class="btn-secondary" data-act="create-invite">產生朋友邀請碼</button><button class="btn-secondary" data-act="open-sheet" data-sheet="friends">出借與查閱</button></div>' +
     '<div class="flat-list">' +
       ((state.membersData?.invites || []).filter(i => i.usable).slice(0, 5).map(inv =>
         '<div class="flat-row row-wrap">' +
@@ -2664,7 +2664,99 @@ export function buildUiClientScript(labelsJson) {
           (r ? ' · 引用 ' + esc(r.title) : ' · 不引用') + '</button>').join('')) : '') + '</div>';
   }
 
+  function friendSheet() {
+    const {members=[],grants=[],inspections=[]} = state.membersData || {};
+    const friends = members.filter(m=>m.role==='member' && m.status==='active');
+    const workers = Object.values(state.summary?.workers || {}).filter(w =>
+      w.id !== primaryId() && w.id !== 't3' && w.channel !== 't3' && !w.primary &&
+      (w.ownerMemberId || 'owner')==='owner' && w.enabled && !w.revoked && w.lendable && w.grantActive);
+    const name = id => members.find(m=>m.memberId===id)?.displayName || id;
+    const option = (group,id,label) => '<label class="friend-choice"><input type="radio" name="'+group+'" value="'+esc(id)+'"><span>'+esc(label)+'</span></label>';
+    const tasks = state.tasks.filter(t=>t.redacted && friends.some(m=>m.memberId===t.ownerMemberId));
+    const current = inspections.filter(i=>i.mode==='consented' && (i.effectiveActive || i.status==='pending_consent'));
+    const available = tasks.filter(t=>!current.some(i=>i.scope.taskId===t.taskId));
+    const active = grants.filter(g=>g.lenderMemberId==='owner' && (g.effectiveActive || g.status==='proposed_by_lender'));
+    return '<div class="artifact-workspace friend-panel"><div class="section-bar mt-0"><h2>朋友協作</h2>'+
+      '<div class="action-cluster"><button class="btn-secondary" data-act="refresh">更新狀態</button>'+
+      '<button class="btn-ghost" data-act="close-sheet">關閉</button></div></div>'+
+      '<section class="glass-card"><h3>出借助理</h3>'+
+      (friends.length && workers.length ?
+        '<p>朋友同意後才能交辦。每天最多 2 件，期限 7 天。實際接單仍須通過隔離檢查。</p>'+
+        '<fieldset><legend>朋友</legend>'+friends.map(m=>option('loan-member',m.memberId,m.displayName+' · '+m.memberId.slice(-6))).join('')+'</fieldset>'+
+        '<fieldset><legend>助理</legend>'+workers.map(w=>option('loan-worker',w.id,workerLabel(w.id)+' · '+w.id)).join('')+'</fieldset>'+
+        '<button class="btn-primary" data-act="offer-loan">送出借用邀請</button>' :
+        '<p>'+(friends.length?'目前沒有可出借的非主力助理。':'朋友接受加入邀請後，就能在這裡選擇對象。')+'</p>')+
+      active.map(g=>'<div class="flat-row row-wrap"><div class="row-main"><strong>'+esc(g.borrowerName)+' · '+esc(workerLabel(g.workerId))+
+        '</strong><small>'+(g.effectiveActive?(g.usable?'借用中':'等待隔離確認'):'等待朋友同意')+' · 每日 '+esc(g.dailyTaskCap)+' 件 · 至 '+fmtTime(g.expiresAt)+
+        '</small></div><button class="btn-danger" data-act="end-loan" data-id="'+esc(g.grantId)+'">撤銷出借</button></div>').join('')+
+      '</section><section class="glass-card"><h3>限時查閱</h3><p>只查閱一件任務。朋友會看到理由，同意後開放 30 分鐘，可隨時中止。每次讀取都會留下紀錄。</p>'+
+      (available.length ? '<fieldset><legend>受保護的任務</legend>'+
+        available.map(t=>option('inspect-task',t.taskId,name(t.ownerMemberId)+' · '+fmtTime(t.createdAt)+' · '+t.taskId.slice(-8))).join('')+'</fieldset>'+
+        '<label>查閱理由<textarea id="inspect-reason" maxlength="500" placeholder="請向朋友說明需要查閱的原因，至少 6 個字"></textarea></label>'+
+        '<button class="btn-secondary" data-act="ask-inspection">送出查閱申請</button>' :
+        (current.length?'':'<p>目前沒有可申請查閱的朋友任務。</p>'))+
+      current.map(i=>'<div class="flat-row row-wrap"><div class="row-main"><strong>'+esc(i.targetMemberName)+' · '+esc(i.scope.taskId.slice(-8))+
+        '</strong><small>'+esc(i.reason)+' · '+(i.effectiveActive?'已同意，至 '+fmtTime(i.expiresAt):'等待朋友同意')+'</small></div>'+
+        (i.effectiveActive?'<button class="btn-primary" data-act="read-inspection" data-id="'+esc(i.inspectionId)+'">查閱並記錄</button>':'')+'</div>').join('')+
+      '<div id="inspection-view" hidden></div></section></div>';
+  }
+
+  // Keep private text out of application state, drafts, search and notifications.
+  let reading = null;
+  function hideInspection() {
+    if (!reading) return;
+    clearTimeout(reading.timer);
+    clearTimeout(reading.expiry);
+    reading.view.replaceChildren();
+    reading.view.hidden = true;
+    reading = null;
+  }
+  async function inspectOnce(id) {
+    hideInspection();
+    const view = document.getElementById('inspection-view');
+    const session = reading = {view};
+    try {
+      const {task,inspection} = await api('/inspections/'+encodeURIComponent(id)+'/read',{method:'POST',body:{}});
+      if (reading!==session) return;
+      if (!view.isConnected || document.hidden) return hideInspection();
+      if (task.redacted || inspection.mode!=='consented' || inspection.scope.taskId!==task.taskId) throw Error('查閱未獲授權');
+      const deadline = Math.min(Date.parse(inspection.expiresAt),Date.now()+60000);
+      if (!(deadline>Date.now())) return hideInspection();
+      session.expiry=setTimeout(hideInspection,deadline-Date.now());
+      async function check() {
+        if (reading!==session) return;
+        session.timer=setTimeout(hideInspection,3000);
+        try {
+          const data=await api('/members',{cache:'no-store'});
+          if (reading!==session) return;
+          if (!view.isConnected || document.hidden || !(Date.now()<deadline) ||
+              !data.inspections.some(i=>i.inspectionId===id && i.effectiveActive)) {
+            hideInspection();
+            if (view.isConnected) await refreshAll();
+            return;
+          }
+          clearTimeout(session.timer);
+          session.timer=setTimeout(check,2000);
+        } catch {
+          if (reading===session) {
+            hideInspection();
+            showToast('無法確認授權，已收起內容');
+          }
+        }
+      }
+      await check();
+      if (reading!==session) return;
+      view.innerHTML='<button class="btn-secondary" data-act="hide-inspection">收起內容</button>'+
+        '<small>本次顯示最多 60 秒 · 已讀 '+esc(inspection.readCount)+' 次</small><h3>'+esc(task.title)+'</h3><p>'+esc(task.prompt)+'</p>'+
+        (task.attempts||[]).filter(a=>a.summary).map(a=>'<p>'+esc(a.summary)+'</p>').join('');
+      view.hidden=false;
+      view.scrollIntoView({block:'nearest'});
+    } catch (err) { if (reading===session) { hideInspection(); throw err; } }
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden) hideInspection();});
+  window.addEventListener('pagehide',hideInspection);
   function renderSheet() {
+    if (state.sheet==='friends') return friendSheet();
     if (!state.sheet) return null;
 
     if (state.sheet === 'notif') {
@@ -3129,6 +3221,7 @@ export function buildUiClientScript(labelsJson) {
   }
 
   function render() {
+    hideInspection();
     applyTheme();
     const root = document.getElementById('omnimuse-root');
     if (!root) return;
@@ -4011,6 +4104,7 @@ export function buildUiClientScript(labelsJson) {
       if (next==='add-muse' || next==='notif') state.addReturnY=window.scrollY;
       if (next==='new-room') selectRoomDraft();
       state.sheet = state.sheet === next ? null : next;
+      if (next==='friends' && state.sheet) await refreshAll(true);
       state.composerOpen = false;
       state.brainDrawer = null;
       state.roomDraft.confirmShare = false;
@@ -4830,6 +4924,34 @@ export function buildUiClientScript(labelsJson) {
         showToast('已撤銷該連線');
         await refreshAll();
       } catch (err) { pushAlert('撤銷失敗', err.message, 'danger'); }
+    } else if (act === 'hide-inspection') {
+      hideInspection();
+    } else if (['offer-loan','end-loan','ask-inspection','read-inspection'].includes(act)) {
+      const id=el.dataset.id;
+      el.disabled=true;
+      try {
+        if (act==='read-inspection') return await inspectOnce(id);
+        if (act==='offer-loan') {
+          const member=document.querySelector('input[name=loan-member]:checked'), worker=document.querySelector('input[name=loan-worker]:checked');
+          if (!member || !worker) return showToast('請選擇朋友與助理');
+          if (!confirm('將 '+worker.nextElementSibling.textContent+' 借給 '+member.nextElementSibling.textContent+'？期限 7 天，每日最多 2 件。')) return;
+          await api('/grants/propose',{method:'POST',body:{workerId:worker.value,borrowerMemberId:member.value,dailyTaskCap:2,expiresInDays:7}});
+          showToast('已送出，等待朋友同意');
+        } else if (act==='end-loan') {
+          if (!confirm('撤銷出借並要求停止相關任務？')) return;
+          await api('/grants/'+encodeURIComponent(id)+'/revoke',{method:'POST',body:{}});
+          showToast('已撤銷出借');
+        } else {
+          const taskId=document.querySelector('input[name=inspect-task]:checked')?.value;
+          const reason=document.getElementById('inspect-reason').value.trim();
+          if (!taskId || reason.length<6) return showToast('請選擇任務並填寫至少 6 個字的理由');
+          await api('/inspections/request',{method:'POST',body:{taskId,reason,mode:'consented',ttlMinutes:30}});
+          showToast('已通知朋友，等待同意');
+        }
+        await refreshAll();
+      } catch (err) {
+        if (el.isConnected) pushAlert('朋友協作操作未完成',err.message,'danger');
+      } finally { el.disabled=false; }
     } else if (act === 'create-invite') {
       try {
         const res = await api('/members/invites', { method: 'POST', body: { label: '朋友邀請' } });

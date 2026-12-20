@@ -1240,6 +1240,23 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
 .txt-amber { color: var(--amber); font-weight: 700; }
 .max-220 { max-width: 220px; }
 .max-240 { max-width: 240px; }
+.friend-panel .glass-card { padding: 18px; margin-bottom: 16px; overflow-wrap: anywhere; }
+.friend-panel label, #inspection-view:not([hidden]) { display: grid; gap: 8px; margin: 16px 0; }
+.friend-panel fieldset { border: 0; padding: 0; margin: 16px 0; min-width: 0; }
+.friend-panel .friend-choice {
+  display: flex; align-items: center; min-height: 44px; padding: 8px 12px;
+  margin: 6px 0; border-radius: 10px; cursor: pointer; background: var(--surface-sub, var(--glass-track));
+}
+.friend-choice:has(:checked) { box-shadow: inset 0 0 0 2px var(--sea-solid); }
+.friend-choice input { flex: 0 0 18px; height: 18px; width: 18px; }
+.friend-panel textarea {
+  width: 100%; min-width: 0; min-height: 44px; font: inherit; font-size: 16px;
+  color: inherit; background: transparent; border: 1px solid currentColor;
+  border-radius: 10px; padding: 10px;
+}
+.friend-panel textarea { min-height: 88px; resize: vertical; }
+.friend-panel p { white-space: pre-wrap; line-height: 1.65; }
+.friend-panel .section-bar { flex-wrap: wrap; }
 .image-selection { display: inline-block; position: relative; max-width: 100%; line-height: 0; }
 .image-selection .att-preview-img { margin: 0; }
 .image-selection svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
