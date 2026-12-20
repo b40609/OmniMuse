@@ -576,6 +576,12 @@ export function buildUiClientScript(labelsJson) {
   function isReadyBinding(b) {
     return !!(b && b.ownerMemberId === 'owner' && b.status === 'ready' && b.backgroundReplyVerified === true);
   }
+  function connectionLabel(b) {
+    if (!isReadyBinding(b)) return '尚未連接';
+    if (b.intakePaused) return '接單已暫停';
+    if (!b.recentContact) return '近期無回報';
+    return b.waitingForPoll ? '等待查收' : '在線';
+  }
   function isLiveBinding(b) {
     return !!(isReadyBinding(b) && !b.intakePaused && b.recentContact && !b.waitingForPoll);
   }
@@ -1115,7 +1121,6 @@ export function buildUiClientScript(labelsJson) {
     const pid = primaryId();
     const pName = workerLabel(pid);
     const pBind = activeBinding(pid);
-    const pLive = isLiveBinding(pBind);
     const paused = state.summary?.paused?.active;
     const decisions = activeDecisions();
     const deferred = deferredDecisions();
@@ -1125,7 +1130,7 @@ export function buildUiClientScript(labelsJson) {
     const activeTasks = ownRootTasks().filter(t => ['queued','dispatched','in_progress','waiting_input'].includes(t.status));
 
     const profile = profileFor(pid);
-    const connection = !isReadyBinding(pBind) ? '尚未連接' : pLive ? '在線' : '等待查收';
+    const connection = connectionLabel(pBind);
     const statusLine = paused ? '已暫停派工' : decisions.length ? '有問題等你回覆' :
       blockers.length ? blockers.length + ' 件工作需要處理' :
       grantApprovals.length ? '有借用申請等你確認' :
@@ -1137,21 +1142,26 @@ export function buildUiClientScript(labelsJson) {
     const greetingWord = hour < 12 ? '早安' : hour < 18 ? '午安' : '晚上好';
     const settings = personalSettings();
     const userName = settings.name || '';
-    const avatarStrip = ownWorkers().slice(0, 3).map(w => {
+    const avatarStrip = ownWorkers().filter(w => w.id === pid || activeBinding(w.id)).slice(0, 3).map(w => {
       const b = activeBinding(w.id);
       const live = isLiveBinding(b);
       const ready = isReadyBinding(b);
       const dotCls = live ? 'live' : ready ? 'idle' : 'off';
-      const stLabel = live ? '在線' : ready ? '待命' : '未連線';
+      const stLabel = connectionLabel(b);
       return '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" title="' +
         esc(workerLabel(w.id)) + ' · ' + stLabel + '" aria-label="' +
         esc(workerLabel(w.id)) + ' · ' + stLabel + '">' +
         portrait(w.id, false) + '<span class="avatar-dot ' + dotCls + '" aria-hidden="true"></span></button>';
     }).join('');
 
+    const greeting = esc(greetingWord + (userName ? '，' + userName : ''));
+    const art = state.preferences.art || 'studio';
+    const scene = art === 'studio'
+      ? '<img class="studio-scene" src="/operator/api/art/omi-studio.jpg" alt="">'
+      : (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '');
     const mobileHero = '<header class="today-hero-bar">' +
       '<div class="today-title-group">' +
-        '<h1 class="today-greeting">今天</h1>' +
+        '<h1 class="today-greeting">' + greeting + '</h1>' +
         '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + esc(pName) + ' ' + connection + '</span>' +
       '</div>' +
       '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
@@ -1163,12 +1173,7 @@ export function buildUiClientScript(labelsJson) {
       '<div class="mobile-agent">' + portrait(pid,false) + esc(pName) + ' · ' + connection + '</div><div class="section-bar mt-0 page-heading"><h1>今日待決</h1>' +
       '<div class="action-cluster">' +
       '<button class="btn-ghost" data-act="go-tab" data-tab="tasks">任務與排程 ›</button></div></div>' +
-      (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '') +
-      (pBind && !profile ? '<p class="muted intro">顯示工作區名稱，還沒取得原生資料。</p>' : '') +
-      (!paused && (decisions.length || blockers.length || grantApprovals.length || unreadDels.length || activeTasks.length)
-        ? '<button type="button" class="decision-status work-jump" data-act="jump-work" data-section="'+
-          (decisions.length?'decision':blockers.length || grantApprovals.length?'attention':unreadDels.length?'unread':'current')+
-          '">'+esc(statusLine)+' ›</button>' : '<p class="decision-status">'+esc(statusLine)+'</p>') +
+      (pBind && !profile && !webProfile(pid) ? '<p class="muted intro">顯示工作區名稱，還沒取得原生資料。</p>' : '') +
       (profile?.introduction && !decisions.length ? '<p class="muted intro">' + esc(profile.introduction) + '</p>' : '') +
       (paused ? '<div class="alert-banner danger"><div class="alert-body">' + esc(state.summary.paused.reason || '派工暫停') +
         '</div><button type="button" class="btn-secondary" data-act="resume-all">恢復全域派工</button></div>' : '');
@@ -1198,7 +1203,7 @@ export function buildUiClientScript(labelsJson) {
           const primaryOpt = opts[0] || '';
           const secondaryOpt = opts[1] || '';
           const stackCta = Math.max(primaryOpt.length, secondaryOpt.length) > 6;
-          leftCol += '<section class="decision-spotlight today-focus-card" aria-label="待決追問">' +
+          leftCol += '<section class="decision-spotlight today-focus-card" aria-label="待決追問">' + scene +
             '<div class="decision-head">' +
               '<span class="status-tag warm">' + esc(workerLabel(q.worker)) + ' 等你決定</span>' +
               '<span class="muted tabular">' + fmtTime(q.askedAt) + '</span>' +
@@ -1244,16 +1249,15 @@ export function buildUiClientScript(labelsJson) {
             '</details>' +
           '</section>';
         } else {
-          leftCol += '<section class="decision-spotlight" aria-label="待決追問">' +
+          leftCol += '<section class="decision-spotlight" aria-label="待決追問">' + scene +
             '<div class="decision-head">' +
               '<span class="status-tag warm">等你決定 · ' + esc(workerLabel(q.worker)) + '</span>' +
               '<span class="muted tabular">' + fmtTime(q.askedAt) + '</span>' +
             '</div>' +
             '<h3>' + esc(q.question) + '</h3>' +
             '<div class="decision-facts">' +
-              '<div>' + esc(q.title) + '</div>' +
               [['原因', q.context?.reason], ['建議', q.context?.recommendation], ['採用影響', q.context?.impact],
-                ['延後代價', q.context?.delayCost]].map(([label,value]) =>
+                ['延後代價', q.context?.delayCost]].filter(([,value]) => value).map(([label,value]) =>
                   '<div><strong>' + label + '</strong>　' + esc(value || '尚未提供') + '</div>').join('') +
             '</div>' +
             (rd.conflict ? '<div class="alert-banner danger" role="alert"><div class="alert-body"><strong>偵測到回覆衝突（他端可能已先處理）</strong><p>' + esc(rd.conflict) + '。你剛才輸入的草稿已保留在下方。</p></div></div>' : '') +
@@ -1285,9 +1289,25 @@ export function buildUiClientScript(labelsJson) {
       }
     }
 
-    const spotlight = leftCol;
-    leftCol = decisions.slice(1).map(q => '<button type="button" class="flat-row" data-act="focus-question" data-task="' +
-      esc(q.taskId) + '">' + esc(q.question) + '</button>').join('');
+    const hasAttention = blockers.length || grantApprovals.length;
+    const nextAction = hasAttention ? ['jump-work','attention','查看待處理事項']
+      : unreadDels.length ? ['jump-work','unread','閱讀新成果']
+      : activeTasks.length ? ['jump-work','current','查看進度']
+      : !isReadyBinding(pBind) ? ['go-tab','muse','連接助理']
+      : ['open-composer','','交辦新任務'];
+    const welcome = !leftCol && !paused ? '<section class="studio-welcome">' + scene +
+      '<h2>' + (phone ? esc(statusLine) : greeting) + '</h2>' +
+      (phone ? '' : '<p>' + esc(statusLine) + '</p>') +
+      '<button class="btn-primary" data-act="' + nextAction[0] + '" data-' +
+      (nextAction[0] === 'go-tab' ? 'tab' : 'section') + '="' + nextAction[1] + '">' + nextAction[2] + '</button></section>' : '';
+    const spotlight = leftCol || welcome;
+    const queue = decisions.map((q,index) =>
+      '<button class="flat-row queue-row" data-act="focus-question" data-task="' + esc(q.taskId) +
+      '" aria-current="' + (index === 0) + '"><span class="row-main"><strong>' + esc(q.title || q.question) +
+      '</strong><small>' + portrait(q.worker,false) + esc(workerLabel(q.worker)) + ' · ' + fmtTime(q.askedAt) +
+      '</small></span></button>').join('');
+    leftCol = phone ? decisions.slice(1).map(q => '<button type="button" class="flat-row" data-act="focus-question" data-task="' +
+      esc(q.taskId) + '">' + esc(q.question) + '</button>').join('') : '';
     if (blockers.length || grantApprovals.length) leftCol += '<div id="attention-section">';
     if (blockers.length) {
       leftCol += '<div class="section-bar"><h2>需要你處理</h2><span class="status-tag danger">'+blockers.length+' 件</span></div><div class="flat-list">' +
@@ -1455,8 +1475,8 @@ export function buildUiClientScript(labelsJson) {
           digest + '<section class="glass-card">' + rightCol + '</section>' +
         '</details>';
     }
-    return heading + spotlight + checkin + digest + '<div class="home-columns"><section class="glass-card">' +
-      leftCol + '</section><section class="glass-card">' + rightCol + '</section></div>';
+    return '<div class="studio-layout"><section class="studio-list glass-card">' + heading + queue + leftCol +
+      '</section><section class="studio-detail glass-card">' + spotlight + checkin + digest + rightCol + '</section></div>';
   }
 
   function templatePanel(attempt='') {
@@ -2509,7 +2529,7 @@ export function buildUiClientScript(labelsJson) {
           '<div class="action-cluster">' +
             '<strong class="txt-lg">' + esc(pName) + '</strong>' +
             '<span class="status-tag">工作區主助理</span>' +
-            '<span class="status-tag ' + (pLive ? 'ok' : pReady ? 'warm' : 'neutral') + '">' + (pLive ? '已連接 · 在線就緒' : pReady ? '已連接 · 等待查收' : '尚未連接') + '</span>' +
+            '<span class="status-tag ' + (pLive ? 'ok' : pReady ? 'warm' : 'neutral') + '">' + (pLive ? '已連接 · 在線就緒' : pReady ? '已連接 · ' + connectionLabel(pBind) : '尚未連接') + '</span>' +
           '</div>' +
           '<p class="muted mt-xs">最近連線 ' + fmtTime(pBind?.lastSignalAt || pBind?.lastPollAt) + '</p>' +
         '</div>' +
@@ -2813,7 +2833,7 @@ export function buildUiClientScript(labelsJson) {
           '<button type="button" class="pill-btn" data-act="set-theme" data-val="' + k + '" aria-pressed="' + (state.theme === k) + '">' + l + '</button>').join('') + '</div>' +
         [['accent','主題色',[['gold','香檳金'],['mint','薄荷綠'],['iris','鳶尾紫']]],
          ['surface','背景',[['plain','純色'],['dotted','點陣']]],
-         ['art','首頁插畫',[['none','無'],['hills','遠山']]]].map(([field,title,values]) =>
+         ['art','首頁插畫',[['studio','暖光工作室'],['none','無'],['hills','遠山']]]].map(([field,title,values]) =>
            '<div class="action-cluster">' + title + values.map(([key,label])=>'<button class="pill-btn" data-act="appearance" data-field="' + field +
            '" data-val="' + key + '" aria-pressed="' + ((state.preferences[field] || values[0][0])===key) + '">' + label + '</button>').join('') + '</div>').join('') +
         '<fieldset><legend>關於我與每日關懷 · 僅限本裝置和目前主助理</legend>'+
@@ -3106,7 +3126,6 @@ export function buildUiClientScript(labelsJson) {
     const pid = primaryId();
     const pName = workerLabel(pid);
     const pBind = activeBinding(pid);
-    const pReady = isReadyBinding(pBind);
     const attnCount = activeDecisions().length + (state.summary?.attention?.blockers?.length || 0) + (state.summary?.attention?.pendingGrantApprovals?.length || 0);
     const unreadCount = allDeliveries().filter(d => !d.meta?.read).length;
     const noticesCount = noticeBadge(state.library?.notices || [],state.preferences.notifications);
@@ -3135,12 +3154,14 @@ export function buildUiClientScript(labelsJson) {
       (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
     const sidebar = '<aside class="sidebar"><div><div class="brand">' + BRAND_MARK +
       'OmniMuse</div><nav class="nav-list" aria-label="主要導覽">' + navigation + '</nav></div>' +
-      '<div class="sidebar-foot"><div class="mini-label">你的主助理</div>' +
-      '<button class="agent-chip" data-act="go-tab" data-tab="muse">' + portrait(pid,false) +
-      '<span class="agent-name">' + esc(pName) + '<br><span class="agent-sub">' +
-      (pBind?.intakePaused ? '接單已暫停' : isLiveBinding(pBind) ? '連線正常' : pReady ? '等待查收' : '尚未連接') + '</span></span></button></div></aside>';
+      '<div class="sidebar-foot"><div class="mini-label">主助理與夥伴</div>' +
+      [...new Set([pid, ...ownWorkers().filter(w => activeBinding(w.id)).map(w => w.id)])].filter(Boolean).map(id =>
+        '<button class="agent-chip" data-act="go-tab" data-tab="muse">' + portrait(id,false) +
+        '<span class="agent-name">' + esc(workerLabel(id)) + '<br><span class="agent-sub' + (isLiveBinding(activeBinding(id)) ? ' connected' : '') + '">' +
+        (id === pid ? '主助理 · ' : '') + connectionLabel(activeBinding(id)) + '</span></span></button>'
+      ).join('') + '</div></aside>';
     const toolbar = '<header class="workspace-bar"><div class="workspace-tools" role="group" aria-label="工作區工具">' +
-      '<button class="icon-btn" data-act="toggle-search" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋" title="全域搜尋">' + ICONS.search + '</button>' +
+      '<button class="icon-btn" data-act="toggle-search" aria-expanded="' + state.searchOpen + '" aria-label="全域搜尋" title="全域搜尋">' + ICONS.search + '<span class="studio-search">搜尋任務、成果與助理</span></button>' +
       '<button class="icon-btn" data-act="open-sheet" data-sheet="desk" aria-label="工作資料與設定" title="工作資料與設定">' + ICONS.sliders + '</button>' +
       '<button class="icon-btn desk-only" data-act="refresh" aria-label="重新整理" title="重新整理">' + ICONS.refresh + '</button></div>' +
       '<div class="toolbar" role="group" aria-label="常用操作">' +
@@ -3176,8 +3197,7 @@ export function buildUiClientScript(labelsJson) {
       '<div class="glass-window-frame"><div class="layout">' + sidebar +
       '<div class="workspace">' + toolbar + renderSearchPanel() +
       '<main>' + alertsHtml + stageContent + '</main></div></div></div>' +
-      mobileFab +
-      '<nav class="mobile-nav" aria-label="手機導覽">' + mobileNavigation + '</nav></div>' +
+      '<nav class="mobile-nav" aria-label="手機導覽">' + mobileNavigation + mobileFab + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       modalHtml;
     const detail = root.querySelector('.detail-drawer');

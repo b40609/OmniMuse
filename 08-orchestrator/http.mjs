@@ -15,7 +15,7 @@ import { loadMemorySources, sliceMemory } from './memory.mjs';
 import { OrchestratorLedger } from './ledger.mjs';
 import { dispatchAttemptLive, probeResidentInfrastructure, syncPaperclipTasks } from './adapters.mjs';
 import { renderOrchestratorPage } from './ui.mjs';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readWebProfiles } from './web-profiles.mjs';
 import { NativeProtocolStore } from './native/store.mjs';
 import { createNativeMuseProtocol } from './native/protocol.mjs';
@@ -392,6 +392,12 @@ export function createOrchestratorHandler({
 
     const sub = path.slice('/operator/api'.length);
     try {
+      if (req.method === 'GET' && sub === '/art/omi-studio.jpg') {
+        const photo = readFileSync(new URL('./assets/omi-studio.jpg', import.meta.url));
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+        res.end(photo);
+        return true;
+      }
       if (req.method === 'GET' && sub === '/status') {
         const summary = ledger.getSummary();
         const nowMs = Date.now();

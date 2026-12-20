@@ -35,6 +35,8 @@ const server = http.createServer(async (req,res) => {
       break;
     }
     case 'ready': patch({paired:true,status:'ready',backgroundReplyVerified:true,lastSignalAt:new Date().toISOString()}); break;
+    case 'pause': patch({intakePaused:true}); break;
+    case 'resume': patch({intakePaused:false}); break;
     case 'sleep': patch({lastSignalAt:null}); break;
     case 'claim': update({status:'in_progress',externalRef:{bindingId:b.bindingId,claimedAt:new Date().toISOString()}}); break;
     case 'progress': update({status:'in_progress',summary:'已整理兩種計費週期'}); break;
@@ -160,6 +162,10 @@ def walk(browser, device, origin):
     assert page.locator(".nav-btn:visible > span:first-of-type").all_inner_texts() == expected_tabs
     assert "主助理" in page.text_content(".sidebar-foot")
     page.click('[data-act="close-composer"]')
+    page.wait_for_function("() => document.querySelector('.studio-scene')?.naturalWidth > 0")
+    fixture("pause")
+    assert "接單已暫停" in page.text_content(".sidebar-foot")
+    fixture("resume")
     check("home")
     page.click('[data-act="open-composer"]:visible')
     prompt = page.input_value("#main-composer-input")
@@ -167,6 +173,7 @@ def walk(browser, device, origin):
     page.click("#composer-preview-details > summary")
     page.check("#composer-private-only")
     fixture("sleep")
+    assert "近期無回報" in page.text_content(".sidebar-foot")
     refresh()
     assert (
         page.is_disabled("#composer-submit-btn")

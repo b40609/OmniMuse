@@ -1,5 +1,6 @@
 """Isolated owner UI measurements. Intercept every WebKit request and call the in-process handler."""
 
+import base64
 import json
 import os
 import subprocess
@@ -89,7 +90,10 @@ for await(const line of createInterface({input:process.stdin})) {
       !(url==='/operator/api/transfer' && body.action==='export') &&
       !(url==='/operator/api/desk' && ['preview','rule','pause','resume','mode','reference','track','toggleTrack','plan','decision','step','sleep'].includes(body.action))) refuse();
   const req=Object.assign(Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]),{url,method,headers:{}});
-  const res={writeHead(status,headers){this.status=status;this.headers=headers},end(data){this.data=data}};
+  const res={writeHead(status,headers){this.status=status;this.headers=headers},end(data){
+    this.binary=Buffer.isBuffer(data);
+    this.data=this.binary?data.toString('base64'):data;
+  }};
   await h(req,res);
   console.log(JSON.stringify(res));
 }
@@ -328,6 +332,8 @@ def measure():
             if body:
                 writes.append((path, body))
             result = call(path, req.method, body)
+            if result.get("binary"):
+                result["data"] = base64.b64decode(result["data"], validate=True)
             if path == "/operator/api/status" and stage != "ready":
                 status = json.loads(result["data"])
                 status["ownerProfiles"] = {}
