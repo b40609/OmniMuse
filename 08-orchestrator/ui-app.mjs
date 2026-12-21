@@ -907,6 +907,22 @@ export function buildUiClientScript(labelsJson) {
   }
 
   // ==================== VIEW: ONBOARDING ====================
+  function noticeDevice() {
+    try {
+      let id=localStorage.getItem('omnimuse-notice-device');
+      if (!id) {
+        id=crypto.randomUUID();
+        localStorage.setItem('omnimuse-notice-device',id);
+      }
+      return id;
+    } catch { return null; }
+  }
+
+  function localNoticeCount() {
+    return state.library.noticeDevice && state.library.noticeDevice!==noticeDevice() ? 0 :
+      noticeBadge(state.library.notices || [],state.preferences.notifications);
+  }
+
   function renderOnboarding() {
     const pid = primaryId();
     const b = activeBinding(pid);
@@ -1418,7 +1434,7 @@ export function buildUiClientScript(labelsJson) {
 
     const tracks = (state.summary?.desk?.tracks || []).filter(t => !t.paused && !t.expired);
     const activeRoutines = state.routines.filter(r => r.enabled);
-    rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="schedule">管理排程 ›</button></div><div class="flat-list">';
+    rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="schedule">管理排程 ›</button></div><small class="muted">僅列本機工作區，未讀取 Muse 原生排程。</small><div class="flat-list">';
     const reminders = state.library.reminders || [];
     for (const item of reminders) {
       rightCol += '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(item.label) +
@@ -1428,16 +1444,16 @@ export function buildUiClientScript(labelsJson) {
     if (!activeRoutines.length && !tracks.length && !reminders.length) {
       rightCol += '<div class="flat-row"><div class="row-main"><small>目前沒有待執行的排程或追蹤。</small></div></div>';
     } else {
-      for (const r of activeRoutines.slice(0, 4)) {
+      for (const r of activeRoutines.slice().sort((a,b)=>(a.next?.due ?? Infinity)-(b.next?.due ?? Infinity))) {
         const nextStr = r.next ? fmtTime(r.next) : '未排定';
         rightCol += '<div class="flat-row">' +
           '<div class="row-main"><strong>' + esc(r.name) + '</strong><small>本機 · ' + esc(r.schedule?.timeZone || 'Asia/Taipei') + ' · 下次 ' + esc(nextStr) + '</small></div>' +
           '<span class="status-tag ok">待命</span>' +
         '</div>';
       }
-      for (const tr of tracks.slice(0, 3)) {
+      for (const tr of tracks) {
         rightCol += '<div class="flat-row">' +
-          '<div class="row-main"><strong>變更追蹤：' + esc(tr.title || tr.refTitle || '正式參考') + '</strong><small>' + (tr.expired ? '已到期' : tr.paused ? '已暫停' : tr.changed ? '偵測到原件或狀態變化' : '追蹤中（零背景額度消耗）') + '</small></div>' +
+          '<div class="row-main"><strong>變更追蹤：' + esc(tr.title || tr.refTitle || '正式參考') + '</strong><small>本機 · 追蹤至 ' + fmtTime(tr.until) + ' · ' + (tr.expired ? '已到期' : tr.paused ? '已暫停' : tr.changed ? '偵測到原件或狀態變化' : '追蹤中（零背景額度消耗）') + '</small></div>' +
           '<span class="status-tag ' + (tr.changed ? 'warm' : 'neutral') + '">' + (tr.expired ? '到期' : tr.paused ? '暫停' : tr.changed ? '有變動' : '追蹤中') + '</span>' +
         '</div>';
       }
@@ -1906,7 +1922,8 @@ export function buildUiClientScript(labelsJson) {
           (version>1?'第 '+version+' 版 · ':'')+esc(taskStatusLabel(child))+'</span><b>'+esc(step.criterion)+'</b>'+
           (value ? '<small>核對值 · '+esc(value)+'</small>' : '')+'</summary>'+
           (step.skill ? '<small>使用能力 · '+esc(step.skill)+'</small>' : '')+
-          (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' : '')+
+          (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' +
+            '<small>依派送當時的自有助理名單與排除條件選擇。僅此子項，未授權讀取其他工作或私人記憶。</small>' : '')+
           (question ? '<button class="btn-primary" data-act="focus-question" data-task="'+esc(child.taskId)+'">前往回答</button>' : '')+
           (cited ? '<small>彙整引用 · '+esc(cited.quote)+'</small>' : '')+
           (summary && summary !== cited?.quote ? '<p class="reading">'+esc(summary)+'</p>' : '')+'</details>';
@@ -2417,14 +2434,17 @@ export function buildUiClientScript(labelsJson) {
   }
 
   function renderSkillPolicy(w, b, rdy) {
-    return (rdy && state.summary.assignmentSkills?.length ? '<details class="inline-details"><summary>分工能力與排除條件</summary>'+
-      '<p>本人設定 · '+(b.skillPolicy?fmtTime(b.skillPolicy.updatedAt):'尚未設定')+'。適用於團隊分工，直接交辦另行指定。實績請看私人能力紀錄。</p>'+
+    if (!rdy || !state.summary.assignmentSkills?.length) return '';
+    const reviewed = new Map((state.summary.reviewedSkills?.[b.bindingId] || []).map(item=>[item.skill,item.reviewedAt]));
+    return ( '<details class="inline-details"><summary>分工能力與排除條件</summary>'+
+      '<p>本人設定 · '+(b.skillPolicy?fmtTime(b.skillPolicy.updatedAt):'尚未設定')+'。適用於團隊分工，直接交辦另行指定。設定時間不代表驗證時間。未經核對的能力狀態未知。</p>'+
       state.summary.assignmentSkills.map(skill=>'<div class="action-cluster">'+esc(skill.title)+
+        '<small>主助理最近核對交件時間 · '+(reviewed.get(skill.title) ? esc(fmtTime(reviewed.get(skill.title))) : '未知')+'</small>'+
         [['','一般'],['prefer','專長'],['exclude','排除']].map(([v,label])=>'<label><input type="radio" data-skill="'+esc(skill.id)+
           '" name="skill-'+esc(b.bindingId)+'-'+esc(skill.id)+'" value="'+v+'" '+
           ((b.skillPolicy?.choices[skill.id]||'')===v?'checked':'')+'>'+label+'</label>').join('')+'</div>').join('')+
       '<button class="btn-secondary" data-act="save-skills" data-worker="'+esc(w.id)+'" data-binding="'+esc(b.bindingId)+
-      '" data-revision="'+(b.skillPolicy?.revision||0)+'">儲存分工條件</button></details>':'');
+      '" data-revision="'+(b.skillPolicy?.revision||0)+'">儲存分工條件</button></details>');
   }
 
   function renderAssistantPage() {
@@ -2612,7 +2632,7 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
         '</div>';
       }).join('');
-      const noticesCount = noticeBadge(state.library?.notices || [], state.preferences.notifications);
+      const noticesCount = localNoticeCount();
 
       return '<div class="asst-page-head">' +
           '<h1>助理</h1>' +
@@ -2882,6 +2902,9 @@ export function buildUiClientScript(labelsJson) {
           title+'<span>'+list.filter(n=>matches(n,key)).length+'</span></button>').join('')+'</div>'+
         '<div class="flat-list">' +
           '<details class="inline-details notice-settings"><summary>此裝置的提醒數字與安靜時段</summary><p>只在工作區顯示，不傳送裝置推播。</p>' +
+          '<p>主要提醒裝置只控制工作區提醒數字，其他裝置仍可查閱通知。已核對原對話送達的成果不再提醒。</p>' +
+          '<button type="button" class="btn-secondary" data-act="notice-device">' +
+          (state.library.noticeDevice && state.library.noticeDevice===noticeDevice()?'取消此裝置優先，恢復各端顯示':'只在此裝置顯示提醒數字') + '</button>' +
           '<p>同一工作只計一次，超過上限合併顯示。安靜時段隱藏數字，所有通知仍可在這裡查看。兩欄留空即可關閉。</p>' +
           '<div class="grid-2"><label>安靜開始<input class="text-input" id="quiet-from" type="time" value="' + esc(config.start) + '"></label>' +
           '<label>安靜結束<input class="text-input" id="quiet-to" type="time" value="' + esc(config.end) + '"></label></div>' +
@@ -3132,6 +3155,7 @@ export function buildUiClientScript(labelsJson) {
         '<h3>變更追蹤</h3>' + (desk.tracks || []).map(t =>
           '<div class="decision-facts"><strong>' + esc(t.title) + ' · ' + (t.expired?'已到期':t.paused?'已暫停':t.changed?'有變化':'追蹤中') +
           '</strong> · ' + esc(t.status) + ' · 至 ' + fmtTime(t.until) + '<div class="action-cluster">' +
+          (t.analysis ? '<p>最近本機分析 · '+fmtTime(t.analysis.at)+' · 關聯 '+t.analysis.tasks+' 件工作、'+t.analysis.plans+' 個計畫</p>' : '') +
           (t.changed ? '<button class="btn-secondary" data-act="desk-ack" data-id="' + esc(t.id) + '" data-key="' + esc(t.key) + '">標為已看</button>' : '') +
           (!t.expired ? '<button class="btn-ghost" data-act="desk-toggle-track" data-id="' + esc(t.id) + '">' + (t.paused?'恢復':'暫停') + '追蹤</button>' : '') +
           '<button class="btn-ghost" data-act="desk-stop-track" data-id="' + esc(t.id) + '">停止追蹤</button></div></div>').join('') +
@@ -3357,7 +3381,7 @@ export function buildUiClientScript(labelsJson) {
     const pBind = activeBinding(pid);
     const attnCount = activeDecisions().length + (state.summary?.attention?.blockers?.length || 0) + (state.summary?.attention?.pendingGrantApprovals?.length || 0);
     const unreadCount = allDeliveries().filter(d => !d.meta?.read).length;
-    const noticesCount = noticeBadge(state.library?.notices || [],state.preferences.notifications);
+    const noticesCount = localNoticeCount();
     const anyOfflineOwn = ownWorkers().some(w => { const b = activeBinding(w.id); return isReadyBinding(b) && !isLiveBinding(b); });
 
     const pages = [
@@ -4064,6 +4088,14 @@ export function buildUiClientScript(labelsJson) {
         }
         showToast(act==='load-draft'?'已填入，尚未送出':'可取回 ' + drafts.length + ' 份草稿');
       } catch(err) {pushAlert('跨裝置草稿未更新',err.message,'warn');}
+    } else if (act==='notice-device') {
+      const id=noticeDevice(), previous=state.library.noticeDevice ?? null;
+      if (!id) return pushAlert('無法辨識這台裝置','請允許瀏覽器儲存工作區偏好。','warn');
+      try {
+        await api('/library',{method:'POST',body:{action:'notice-device',previous,device:previous===id?null:id}});
+        await refreshAll();
+        showToast('已更新提醒裝置');
+      } catch(err) { pushAlert('提醒裝置未變更',err.message,'warn'); }
     } else if (act==='notice-filter') {
       const settings=document.querySelector('.notice-settings');
       state.noticeFilter=el.dataset.key;

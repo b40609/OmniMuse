@@ -173,7 +173,7 @@ export class NativeProtocolStore {
   // self-reported client fields never establish continuity.
   confirmIdentity(bindingId, issuer, subject, profile) {
     if (![issuer, subject].every(v => typeof v === 'string' && v.trim())) throw new Error('missing-identity');
-    return this.mutate(state => {
+    const result = this.mutate(state => {
       const b = state.bindings[bindingId];
       if (b?.status !== 'ready') throw new Error('inactive-binding');
       const ownerMemberId = this._effectiveOwnerMemberId(b);
@@ -184,6 +184,18 @@ export class NativeProtocolStore {
       if (b.identityKey && b.identityKey !== key && b.identityKey !== legacyKey) throw new Error('identity-changed');
       if (!Object.hasOwn(b, 'ownerMemberId') && ownerMemberId === 'owner') {
         b.ownerMemberId = 'owner';
+      }
+      // Fence only a newly identified duplicate. Never transfer authority or merge records.
+      if (!b.identityKey && Object.values(state.bindings).some(other =>
+          other.workerId !== b.workerId && other.status === 'ready' &&
+          this._effectiveOwnerMemberId(other) === ownerMemberId && other.identityKey === key)) {
+        b.status = 'revoked';
+        b.revokedAt = b.updatedAt = new Date().toISOString();
+        b.revokeReason = 'identity-already-connected';
+        b.revision++;
+        b.ticketHash = b.challenge = null;
+        this.#revokeBindingGrantsInState(state,bindingId,Date.now());
+        return null;
       }
       b.identityKey = key;
       // Only an authenticated adapter can supply these optional display fields.
@@ -205,6 +217,8 @@ export class NativeProtocolStore {
       }
       return this.publicBinding(b);
     });
+    if (!result) throw new Error('identity-already-connected');
+    return result;
   }
 
   ownerProfiles() {

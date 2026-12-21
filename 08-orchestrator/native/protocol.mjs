@@ -564,6 +564,9 @@ export function createNativeMuseProtocol({
       }
       const context = { ledger, store, binding, body, commandKey, nowMs };
       let result;
+      if (command === 'team.preview') {
+        return {status:200, payload:{ok:true, command, ...planTeam(context)}};
+      }
       if (command === 'team.start' || command === 'team.plan') result = planTeam(context);
       else if (command === 'team.revise' || command === 'team.answer') result = followUp(context);
       else return { status: 400, payload: { error: 'unknown-team-command' } };

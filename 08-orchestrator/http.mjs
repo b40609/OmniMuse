@@ -79,7 +79,7 @@ function errorStatus(err) {
   if (err.code === 'rate-limited') return 429;
   if (['task-not-found', 'attempt-not-found', 'routine-not-found', 'member-not-found', 'invite-not-found', 'grant-not-found', 'inspection-not-found', 'unknown-worker', 'unknown-target'].includes(err.code)) return 404;
   if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner', 'brain-scope-missing'].includes(err.code)) return 403;
-  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists', 'identity-changed', 'profile-sync-disabled'].includes(err.code)) return 409;
+  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists', 'identity-already-connected', 'identity-changed', 'profile-sync-disabled'].includes(err.code)) return 409;
   if (['gadget-auth-rejected', 'gadget-vm-unavailable', 'gadget-noise-failed'].includes(err.code)) return 502;
   return 400;
 }
@@ -894,6 +894,10 @@ export function createOrchestratorHandler({
         if (JSON.stringify(lookup())!==JSON.stringify(seed) ||
             (mode==='origin' ? !item.fingerprint || item.fingerprint!==seed.pin.fingerprint :
               item.text.trim()!==seed.summary.trim())) reject();
+        if (mode==='receipt') {
+          const attempt=ledger.getTask(taskId).attempts.find(a=>a.attemptId===attemptId);
+          library.acknowledgeDelivery(versionOf(attempt));
+        }
         sendJson(res,200,{text:item.text,version:seed.pin.version,mode});
         return true;
       }
@@ -1016,6 +1020,7 @@ export function createOrchestratorHandler({
             'gadget-auth-rejected': '官方 Muse Gadget 憑證已遭拒或過期，請重新配對',
             'gadget-vm-unavailable': '目前無法自官方 Muse API 取得對應 VM',
             'gadget-noise-failed': '無法建立官方 Muse Gadget 加密連線',
+            'identity-already-connected': '這個原生帳號已連接，已停用重複連線。請使用原有助理，工作與權限沒有移轉。',
             'identity-changed': '偵測到來源 VM 身分與原連線不同，已拒絕覆寫以保護原身分與頭像',
           };
           throw new PolicyError(result.code || 'sync-failed', result.httpStatus===502

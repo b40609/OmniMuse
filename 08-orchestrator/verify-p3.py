@@ -230,6 +230,7 @@ def walk(browser, device, origin):
     assert saved.value.ok
     skills.locator('[data-revision="1"]').wait_for(state="attached")
     assert exclude.is_checked()
+    assert "主助理最近核對交件時間 · 未知" in skills.text_content()
     assert "本人設定" in skills.text_content() and "尚未設定" not in skills.text_content()
     owner.locator(".other-muse").filter(
         has=owner.locator('[data-act="set-primary"][data-worker="fixture-second"]')

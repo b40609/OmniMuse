@@ -45,6 +45,8 @@ function history(tasks, bindingId, skillId, primaryWorkerId, resets) {
     const record = stats.get(id) || { first: 0, total: 0, elapsed: 0, timed: 0 };
     if (record.total >= 10) continue;
     record.total++;
+    const stamp = Date.parse(current(root).reviewedAt);
+    if (Number.isFinite(stamp) && stamp > (record.lastReview ?? -Infinity)) record.lastReview = stamp;
     const ms = Date.parse(attempt.updatedAt) - Date.parse(child.createdAt);
     if (ms >= 0) { record.elapsed += ms; record.timed++; }
     if (child.attempts.length === 1) record.first++;
@@ -63,7 +65,9 @@ export function reviewedSkills(state,primary,helpers) {
       const stat = stats.get(id);
       if (!stat) continue;
       const {first,total,timed,elapsed}=stat;
-      (result[id] ??= []).push({skill:skillTitle(skill),first,total,averageMinutes:timed ? Math.ceil(elapsed/timed/60000) : null});
+      (result[id] ??= []).push({skill:skillTitle(skill),first,total,
+        ...(stat.lastReview != null ? {reviewedAt:new Date(stat.lastReview).toISOString()} : {}),
+        averageMinutes:timed ? Math.ceil(elapsed/timed/60000) : null});
     }
   }
   return result;
@@ -81,7 +85,7 @@ export function selectAssistant({ candidates, tasks, bindingId, primaryWorkerId 
     const { first, total } = stats.get(w.bindingId) || { first: 0, total: 0 };
     // Shrink small samples towards neutral. Two extra active jobs offset a specialty.
     const score = (match ? 2 : 0) + (2 * first - total) / (total + 2) - w.active;
-    const reason = [match && '專長符合「' + skill.title + '」',
+    const reason = [match && (w.choices?.[skill.id]==='prefer' ? '本人設定的專長符合「' : '助理資料所列專長符合「') + skill.title + '」',
       total && '同類首次交件獲採用 ' + first + '/' + total, '分派前進行中 ' + w.active + ' 件'].filter(Boolean).join(' · ');
     return { target: w, score, reason };
   });

@@ -4,7 +4,7 @@
 
 import { OriginalStore, decodeOriginal } from './originals.mjs';
 import { replaceFile } from './atomic.mjs';
-import { emptyDesk } from './continuity.mjs';
+import { emptyDesk, analyzeTrackedChanges } from './continuity.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -187,6 +187,7 @@ export class OrchestratorLedger {
   }
 
   save(state) {
+    analyzeTrackedChanges(state);
     atomicWriteJson(this.ledgerPath, state);
   }
 
@@ -439,11 +440,12 @@ export class OrchestratorLedger {
 
   // Stage related submissions against one snapshot. No child can be claimed
   // before the full plan has passed routing, budgets and ownership checks.
-  submitBatch(build) {
+  submitBatch(build, { preview = false } = {}) {
     const state = this.load();
     const events = [];
-    const submit = (input, options) => this.submitTask(input, { ...options, batch: { state, events } });
+    const submit = (input, options) => this.submitTask(input, { ...options, batch: { state, events, preview } });
     const result = build(state, submit);
+    if (preview) return result;
     this.save(state);
     for (const args of events) this.appendEvent(...args);
     return result;
@@ -528,7 +530,7 @@ export class OrchestratorLedger {
     };
     const decision = decideRoute(routeInput, state, nowMs);
     if (!decision.allowed) {
-      this.appendEvent('submit-refused', {
+      if (!batch?.preview) this.appendEvent('submit-refused', {
         ownerMemberId: effectiveOwner,
         ...(isOwner ? { title: title.slice(0, 80) } : {}),
         target: decision.target,
@@ -680,7 +682,10 @@ export class OrchestratorLedger {
     }
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
     if (patch.nativeMessage) attempt.nativeMessage=patch.nativeMessage;
-    if (patch.review) attempt.review = patch.review;
+    if (patch.review) {
+      attempt.review = patch.review;
+      attempt.reviewedAt = nowIso(nowMs);
+    }
     if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, task.ownerMemberId===OWNER_MEMBER_ID && !task.grantId ? 64000 : 4000) : null;
     if (Array.isArray(patch.attachments)) {

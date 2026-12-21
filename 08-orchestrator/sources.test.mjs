@@ -86,3 +86,17 @@ test('D07.04 選配收藏唯讀，權限與換綁在等待途中仍生效',async
   assert.equal((await request(read)).status,409);
   assert.equal(calls.length,3);
 });
+
+test('D06.06 缺核准能力、拒絕授權及未知來源都不呼叫讀取',async()=>{
+  for(const source of ['muse','omnikeep','other']){
+    for(const missing of ['authorized','list','read','denied']){
+      const {reader,calls,control,request,h}=fixture();
+      h.library?.setSourceAccess('omnikeep',true);
+      if(missing==='denied') control.allowed=false;
+      else delete reader[missing];
+      const response=await request({source,kind:source==='muse'?'history':'bookmark'});
+      assert.equal(response.status,409);
+      assert.deepEqual(calls,[]);
+    }
+  }
+});

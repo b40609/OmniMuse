@@ -2217,8 +2217,11 @@ test('D03.01 D04.01 D10.06 history anchor and delivery require live permission, 
   }
   sentAt=since-1;
   assert.equal((await check('receipt')).status,409);
+  const alerts=async()=> (await owner('tasks')).json.library.notices.filter(n=>n.taskId===ids.taskId && n.level===2);
+  assert.equal((await alerts()).length,1);
   sentAt=since;
   assert.equal((await check('receipt')).json.text,answer);
+  assert.equal((await alerts()).length,0);
   role='user';
   assert.equal((await check('receipt')).status,409);
   role='assistant';answer='被改過';original='變更來源';
@@ -2568,4 +2571,65 @@ test('D08.07 D11.07 單人完成後增員，分工理由、實收對象與交辦
   const inbox=await helper.poll();
   assert.deepEqual(inbox.queuedTasks.map(t=>t.taskId),[step.taskId]);
   assert.doesNotMatch(JSON.stringify(inbox),/私人草稿|私人上限|專長符合/);
+});
+
+test('D11.07 D12.09 分工預覽零派送，變更接收者或內容須重看，實收與預覽一致',async t=>{
+ const {owner,pair,srv}=await teamFixture(t);
+ const main=await pair({workerId:'omi'}), helper=await pair({workerLabel:'專員',specialty:'比較價格'});
+ await owner('native/team',{bindingId:main.bindingId,enabled:true});
+ await main.cmd('team.connect');
+ const input={goal:'比較月費，私人預算三千',steps:[{prompt:'查月費',criterion:'列出金額'}]};
+ assert.equal((await helper.cmd('team.preview',input)).status,403);
+ const before=srv.handler.ledger.readEvents();
+ const preview=await main.cmd('team.preview',input);
+ assert.equal(preview.status,200);
+ const {previewKey,recipients,dispatched}=preview.json;
+ assert.equal(dispatched,false);
+ assert.deepEqual(srv.handler.ledger.readEvents(),before);
+ assert.equal(recipients[0].workerId,helper.workerId);
+ assert.match(recipients[0].reason,/專長符合/);
+ assert.doesNotMatch(recipients[0].sharedPrompt,/私人預算/);
+ assert.equal((await main.cmd('team.start',{...input,goal:'新目標',previewKey})).json.error,'preview-changed');
+ assert.equal(srv.handler.ledger.listTasks().length,0);
+ const other=await pair({workerLabel:'替補',automatic:false});
+ await owner('native/automatic',{...role(helper),enabled:false});
+ await owner('native/automatic',{...role(other),enabled:true});
+ assert.equal((await main.cmd('team.start',{...input,previewKey})).json.error,'preview-changed');
+ assert.deepEqual((await other.poll()).queuedTasks,[]);
+ await owner('native/automatic',{...role(other),enabled:false});
+ await owner('native/automatic',{...role(helper),enabled:true});
+ const result=await main.cmd('team.start',{...input,previewKey});
+ assert.equal(result.status,200);
+ const job=(await helper.poll()).queuedTasks[0];
+ assert.equal(job.taskId,result.json.steps[0].taskId);
+ assert.equal(srv.handler.ledger.getTask(job.taskId).prompt,recipients[0].sharedPrompt);
+ assert.equal(result.json.steps[0].reason,recipients[0].reason);
+});
+
+test('D10.05 同帳新增第二連線遭停用，原連線與不同身分不受影響',async t=>{
+ const {pair,srv}=await teamFixture(t),store=srv.handler.nativeStore;
+ const first=await pair({workerId:'omi'});
+ store.confirmIdentity(first.bindingId,'fixture','original');
+ const second=await pair({workerLabel:'第二位',automatic:false});
+ assert.throws(()=>store.confirmIdentity(second.bindingId,'fixture','original'),/identity-already-connected/);
+ assert.equal(store.getBinding(second.bindingId).status,'revoked');
+ assert.notEqual((await second.pollResponse()).status,200);
+ assert.equal((await first.pollResponse()).status,200);
+ const replacement=await pair({workerId:second.workerId,automatic:false});
+ store.confirmIdentity(replacement.bindingId,'fixture','different');
+ assert.equal((await replacement.pollResponse()).status,200);
+});
+
+test('D01.03 原生指令不提供外發或付款能力，內部查詢可用',async t=>{
+ const {owner,pair,srv}=await teamFixture(t),w=await pair({workerId:'omi'});
+ const {task,attempt}=(await owner('tasks',{title:'內務',prompt:'整理',requestedTarget:'omi'})).json;
+ const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+ assert.equal((await w.cmd('task.claim',ids)).status,200);
+ for(const command of ['mail.send','payment.create','external.send','payment.confirm']){
+  const result=await w.cmd(command,{...ids,confirmed:true});
+  assert.equal(result.status,400);
+  assert.match(result.json.error,/unsupported-command/);
+ }
+ assert.equal((await w.cmd('task.complete',{...ids,summary:'僅完成內務'})).status,200);
+ assert.equal(srv.handler.ledger.listTasks().length,1);
 });

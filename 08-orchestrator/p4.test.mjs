@@ -461,3 +461,27 @@ test('D06.02 D12.02 D12.09 逐欄核對偏好來源、單次覆寫、還原與�
   advance(3*86400000);
   assert.deepEqual(read(),[]);
 });
+
+test('D07.03 追蹤只在版本或結果變動分析一次，暫停和過期不分析',()=>{
+  const {pair,publish,change,view,ledger}=fixture();
+  const {ref,task}=publish(pair());
+  change('track',{ref});
+  const read=()=>view().tracks[0];
+  assert.equal(read().analysis,undefined);
+  const touch=()=>{const state=ledger.load();state.tasks[0].updatedAt=new Date().toISOString();ledger.save(state);};
+  touch();
+  assert.equal(read().analysis,undefined);
+  ledger.requestRevision(task.taskId,{feedback:'補充'});
+  assert.equal(read().analysis.sequence,1);
+  touch();touch();
+  assert.equal(read().analysis.sequence,1);
+  change('toggleTrack',{id:read().id});
+  ledger.recordAttemptUpdate(task.taskId,ledger.getTask(task.taskId).currentAttemptId,{status:'done',summary:'補充完畢'});
+  assert.equal(read().analysis.sequence,1);
+  change('toggleTrack',{id:read().id});
+  assert.equal(read().analysis.sequence,2);
+  const state=ledger.load();state.desk.tracks[0].until=1;ledger.save(state);
+  ledger.requestRevision(task.taskId,{feedback:'第三版',baseAttemptId:ledger.getTask(task.taskId).currentAttemptId});
+  assert.equal(read().analysis.sequence,2);
+  assert.equal(ledger.listTasks().length,1);
+});

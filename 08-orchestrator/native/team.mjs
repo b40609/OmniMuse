@@ -76,8 +76,9 @@ export function teamRequest(mode, binding) {
 }
 
 export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
+  const preview = body.command === 'team.preview';
   return ledger.submitBatch((state, submit) => {
-    const chat = body.command === 'team.start';
+    const chat = preview ? !body.taskId : body.command === 'team.start';
     const opts = { nowMs, actorMemberId: OWNER, allowedWorkerIds: [binding.workerId] };
     if (chat && !decideRoute({ ...workerInput, requestedTarget: binding.workerId }, state, nowMs).allowed) {
       refuse('team-paused', '主助理目前無法接單');
@@ -120,6 +121,7 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
     if (!plan && check && (candidates.length < 2 || (steps[0]?.workerId && steps[0].workerId === steps[1]?.workerId)))
       refuse('independent-worker-required', '拆解與驗證需要兩位不同的助手，可先改用智慧分工');
     if (!plan) refuse('worker-unavailable', '指定的 Muse 無法接單、已排除此能力或預算不足，未改派其他人');
+    const recipients = [];
     root.team.steps = steps.map((step, index) => {
       const { prompt, skill } = requests[index];
       const { target, reason } = plan[index];
@@ -136,14 +138,21 @@ export function planTeam({ ledger, store, binding, body, nowMs, commandKey }) {
           (verify ? '\n請獨立核對「' + check + '」。分行寫「來源：https://完整網址或文件名」「原文：含答案的逐字摘錄（4–500 字）」，引用使用者提供的資料時寫「來源：任務原文」。最後一行寫「核對值：答案」，最多 100 字。無法判定寫「核對值：待查」。' : ''),
         initiatedByWorkerId: binding.workerId, delegationDepth: 1,
       }, { ...opts, allowedWorkerIds: [target.id] });
+      recipients.push({workerId:target.id, name:target.name, reason, criterion, sharedPrompt:task.prompt});
       task.teamRoot = root.taskId;
       task.assignmentSkill = skill?.id;
       task.requiredFields = fields;
       if (verify) task.check = check;
       return { taskId: task.taskId, workerId: target.id, criterion, skill: skill?.title, reason };
     });
+    if (preview || body.previewKey !== undefined) {
+      const previewKey = sha256Hex(JSON.stringify([binding.bindingId, chat ? null : root.currentAttemptId,
+        root.prompt, root.team.mode, root.allowSharing, check, recipients, plan.map(p=>p.target.bindingId)]));
+      if (preview) return {previewKey, recipients, dispatched:false};
+      if (body.previewKey !== previewKey) refuse('preview-changed','接收者、指示或分工依據有變動，請重新預覽。');
+    }
     return { taskId: root.taskId, attemptId: root.currentAttemptId, steps: root.team.steps, status: root.status };
-  });
+  }, {preview});
 }
 export function comparison(state, root) {
   if (!root.team.check || !root.team.steps) return null;
@@ -250,6 +259,7 @@ const teamWorkflow = `日常直接回答簡單問題。先看 planning 建議和
 本人在私人對話問「現在誰能幫忙」用 {"command":"team.brief","view":"available"}，只報能自動分工的幫手、專長與手上工作數。空名單只表示目前無可自動分工的幫手，不能推論全部離線。查名單不代表同意派工。
 私人對話遇到改善產品、行程、比價、會議、查證或詢問怎麼新增 Muse、請主助理分工，先送 {"command":"team.prepare","goal":"目標"} 取得 guidance。操作問題只說明，不實際派工。網頁接單時會直接附上。ownerNote 是私人偏好，只供你整理成果時參考，不得轉傳、委派或用來擴大權限。簡單工作不要湊分工。
 project 必填 check，讓兩位不同助手獨立回答原件可直接查到的關鍵事實，例如「基本版月費，單位元，只填整數」。兩份 prompt 都要包含核對所需的公開材料。比較結果見 team.jobs[].comparison。只有 match 才能結案，總結須寫明核對值與條件。unverified 請使用者在任務卡補一行原件。衝突、缺證或待查時追查假設與來源，禁止暗示答案。仍有缺口就用 disposition 為 blocked 的 task.complete，summary 寫明雙方依據及缺口。
+需要核對分工或分享範圍時先用 team.preview，欄位同 team.start，已接單則同 team.plan。逐項說明 recipients 的 name、reason、criterion 和 sharedPrompt，只是預覽，尚未派送。正式送出帶回 previewKey，若 preview-changed 須重新核對。
 對話發起格式 {"command":"team.start","goal":"目標","mode":"smart","steps":[{"workerId":"名單中的 id","prompt":"工作","criterion":"交件條件","mustInclude":["來源"]}]}。自己處理可用空 steps。網頁任務只接 queuedTasks[0]，先送 task.claim。成功回執的 coordination.next 為 team.plan 時才送 team.plan 加 taskId、attemptId、steps，大型任務也要附 check。只在回執成功後說已排隊，接單後才說開工。
 本人明確要求繼續處理已排隊工作時，用既有連線 poll，不另建單、不重派。每次喚醒先處理 stopRequests，再核對 team.jobs 和 delegatedResults。team.jobs 只列已接的團隊任務，沒有列出一般任務或排隊工作。只查進度時不要接單。子任務有問題先在原對話詢問我，收到我的明確答覆才用 team.answer 加母任務 taskId、attemptId、childTaskId、childAttemptId、requestId、answer。缺證、矛盾、過時或漏項，用 team.revise 加母子四個 ID 與 feedback 退回原人補做，最多兩輪。無法解決請揭露缺口並標 blocked。
 送 team.prepare 和 team.start 時保留使用者原句中的人數、時間、數量和限制。接單先看 requirements，只給助手它需要的條件。總結寫清楚對應結果（如「週五 15:00，3 人」），保留數量和品項，勿擅加重複週期。field 逐行寫「欄位：內容」。收到 requirements-not-met 先查對原話與成果，修正後重交，勿只抄關鍵字。條件衝突先提問，無法確認就回報 blocked。只有收到 done 回執才說已完成。

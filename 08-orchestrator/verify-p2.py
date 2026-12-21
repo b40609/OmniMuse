@@ -121,6 +121,26 @@ def walk(browser, device, origin):
         phone.click(f'.asst-head-menu [data-sheet="{name}"]')
 
     open_phone_sheet("notif")
+    phone.click(".notice-settings > summary")
+    with phone.expect_response("**/api/library") as selected:
+        action(phone, "notice-device")
+    assert selected.value.ok
+    phone.locator('[data-act="notice-device"]').filter(has_text="取消此裝置優先").wait_for(state="attached")
+    desk.goto(url,wait_until="networkidle")
+    assert desk.locator("#notice-count").count()==0
+    desk.click('[data-sheet="notif"]:visible')
+    desk.click(".notice-settings > summary")
+    with desk.expect_response("**/api/library") as switched:
+        action(desk, "notice-device")
+    assert switched.value.ok
+    desk.wait_for_selector("#notice-count",state="attached")
+    desk.wait_for_load_state("networkidle")
+    desk.reload(wait_until="networkidle")
+    assert desk.locator("#notice-count").count()==1
+    phone.locator('[data-act="refresh"]').first.evaluate("button=>button.click()")
+    phone.wait_for_selector("#notice-count",state="detached")
+    phone.wait_for_load_state("networkidle")
+    assert phone.locator("#notice-count").count()==0
     phone.click('[data-act="notice-filter"][data-key="action"]')
     assert not phone.locator('[data-act="open-notice-ver"]').count()
     assert data()["library"]["notices"]
@@ -255,6 +275,7 @@ def walk(browser, device, origin):
     layout(phone)
     phone.click('.nav-btn:visible[data-tab="home"]')
     phone.click(".today-more-section > summary")
+    assert "未讀取 Muse 原生排程" in phone.inner_text("main")
     assert "每週合成摘要" in phone.inner_text(
         "main"
     ) and "Asia/Taipei" in phone.inner_text("main")

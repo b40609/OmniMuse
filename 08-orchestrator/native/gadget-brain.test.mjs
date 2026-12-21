@@ -140,7 +140,7 @@ test('syncBrainFromGadget handles missing credentials and disallowed bindings cl
   }
 });
 
-test('D03.03 D10.02 D12.07 exact native name and memory edits keep backups and reject stale or ambiguous lines',async()=>{
+test('D06.02 D03.03 D10.02 D12.07 exact native name and memory edits keep backups and reject stale or ambiguous lines',async()=>{
   const {createHash}=await import('node:crypto');
   const hash=s=>createHash('sha256').update(s).digest('hex');
   const brainStore=new BrainSnapshotStore(join(mkdtempSync(join(tmpdir(),'om-identity-')),'brain.json'));
@@ -159,6 +159,18 @@ test('D03.03 D10.02 D12.07 exact native name and memory edits keep backups and r
   assert.doesNotMatch(forget.instruction,/私人偏好/);
   assert.throws(()=>prepare('identity-name',name.sha256,{value:'a\nb'}));
   assert.throws(()=>prepare('identity-name','stale'));
+  // Simulate a sync after applying only the selected memory change.
+  const changed=file('保留\n其他\n');
+  brainStore.saveSync(bindingId,{vmId:'one',files:{'IDENTITY.md':name,'MEMORY.md':changed}});
+  assert.equal(brainStore.readFile(bindingId,'MEMORY.md').content,changed.content);
+  const restore=prepare('restore-file',changed.sha256,{path:'MEMORY.md',backupId:forget.backupId});
+  assert.equal(restore.afterHash,memory.sha256);
+  assert.equal(restore.targetPath,'MEMORY.md');
+  assert.throws(()=>prepare('restore-file',memory.sha256,{path:'MEMORY.md',backupId:forget.backupId}));
+  const recovered=brainStore.readFile(bindingId,'MEMORY.md',restore.sourceBackupId);
+  brainStore.saveSync(bindingId,{vmId:'one',files:{'IDENTITY.md':name,'MEMORY.md':file(recovered.content)}});
+  assert.equal(brainStore.readFile(bindingId,'MEMORY.md').content,memory.content);
+  assert.equal(brainStore.readFile(bindingId,'IDENTITY.md').content,name.content);
   const duplicate=file('同一行\n同一行');
   brainStore.saveSync('b',{files:{'MEMORY.md':duplicate}});
   assert.throws(()=>prepare('forget-line',duplicate.sha256));
