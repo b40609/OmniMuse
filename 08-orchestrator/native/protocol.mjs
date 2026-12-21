@@ -198,8 +198,10 @@ function computeSignalReference({ binding, state, head, queueSince, memberStore 
   const tokens = [];
   // A lost wake stays deduplicated by the detector. Change the opaque
   // reference twice at most per pending event, without reissuing work.
-  const retry = since => {
+  const retry = (since, interactive = false) => {
     const age = nowMs - Date.parse(since);
+    // Two bounded detector refreshes inside the ACP reply window, no new attempt.
+    if (interactive) return age >= 25_000 ? 2 : age >= 10_000 ? 1 : 0;
     return age >= 300_000 ? 2 : age >= 120_000 ? 1 : 0;
   };
   if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs) {
@@ -224,7 +226,7 @@ function computeSignalReference({ binding, state, head, queueSince, memberStore 
     } else if (cur.sessionId) {
       continue;
     } else if (task === head) {
-      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(queueSince)}`);
+      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(queueSince,cur.interactive)}`);
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
       for (const change of pendingSupplements(task,cur,binding))
         tokens.push('supplement:' + change.id + ':' + retry(change.at));

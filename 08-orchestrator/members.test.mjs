@@ -2740,6 +2740,35 @@ test('om-mxwwvo3h regression: same attempt takes priority over five jobs, late s
   assert.ok(srv.handler.nativeStore.getBinding(w.bindingId).lastPollAt);
 });
 
+test('ACP fallback refreshes the detector twice before 30s and stops on claim',async t=>{
+  const {srv,w,submit,publicHost}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const signal=async age=>{
+    if(age) srv.handler.nativeStore.mutate(s=>{
+      const wake=s.bindings[w.bindingId].queueWake;
+      assert.equal(wake.attemptId,attempt.attemptId);
+      wake.since=new Date(Date.now()-age).toISOString();
+    });
+    const res=await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+      {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}});
+    assert.equal(res.status,200);
+    return res.json.signal?.reference;
+  };
+  const first=await signal();
+  assert.ok(first);
+  assert.equal(await signal(5000),first);
+  const second=await signal(10000);
+  assert.notEqual(second,first);
+  const last=await signal(25000);
+  assert.notEqual(last,second);
+  assert.equal(await signal(3600000),last);
+  assert.equal((await w.poll()).queuedTasks[0].taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',{taskId:task.taskId,attemptId:attempt.attemptId})).status,200);
+  assert.equal(await signal(),undefined);
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport')
+    .slice(-2).map(e=>[e.operation,e.status,e.finished]),[['poll',200,true],['claim',200,true]]);
+});
+
 test('ACP unattended side chat expires once and never requeues claimed or completed work',async t=>{
   const {srv,w,submit}=await acpFixture(t);
   const {json:{task,attempt}}=await submit();
