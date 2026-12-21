@@ -123,7 +123,9 @@ export function createSideChats({ledger,store,bindingId,send}) {
       const reason=['unverified-device','binding-changed','attempt-changed','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
         ? error.message : 'transport-error';
       ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason});
-      const queued=event==='claim' && a.interactive && fallback(taskId,attemptId,reason);
+      // A daemon response without an acknowledgement can still have delivered
+      // the message. Keep the session claimable until its existing deadline.
+      const queued=event==='claim' && a.interactive && reason!=='unconfirmed' && fallback(taskId,attemptId,reason);
       return {sent:false,reason:'side-chat-unconfirmed',...(queued?{fallback:'queue'}:{})};
     }
     ledger.appendEvent('side-chat-notified',{taskId,attemptId,event});

@@ -2769,8 +2769,8 @@ test('ACP fallback refreshes the detector twice before 30s and stops on claim',a
     .slice(-2).map(e=>[e.operation,e.status,e.finished]),[['poll',200,true],['claim',200,true]]);
 });
 
-test('ACP unattended side chat expires once and never requeues claimed or completed work',async t=>{
-  const {srv,w,submit}=await acpFixture(t);
+for (const outcome of [undefined,'unconfirmed']) test('ACP '+(outcome||'sent')+' side chat expires once and never requeues claimed or completed work',async t=>{
+  const {srv,w,submit}=await acpFixture(t,outcome);
   const {json:{task,attempt}}=await submit();
   const ledger=srv.handler.ledger;
   assert.ok(attempt.sessionId);
