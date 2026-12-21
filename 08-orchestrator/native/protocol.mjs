@@ -100,14 +100,22 @@ function primaryBrief(state, binding, store, memberStore, nowMs, body) {
   }
   const normalize = text => text.normalize('NFKC').toLowerCase().replaceAll('臺', '台');
   const term = normalize(query.trim());
+  let queuedCount = 0;
   const items = [];
   const byId = new Map(state.tasks.map(task => [task.taskId, task]));
   for (const task of state.tasks) {
     if (task.ownerMemberId !== OWNER_MEMBER_ID || task.executorMemberId !== OWNER_MEMBER_ID ||
         task.grantId || task.parentTaskId || task.teamRoot || task.roomId || task.roomReview ||
-        task.redacted || !['in_progress','waiting_input'].includes(task.status) ||
+        task.redacted || !['queued','in_progress','waiting_input'].includes(task.status) ||
         (task.team && task.team.bindingId !== binding.bindingId)) continue;
     const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    // Keep unclaimed titles private even against keyword probing.
+    if (task.status === 'queued') {
+      if (view === 'active' && cur?.bindingId === binding.bindingId && sameRecipient(cur, binding) &&
+          cur.status === 'queued' && cur.stopState === 'none' && !cur.externalRef && !cur.grantId &&
+          authorizedTask(state, task, binding, memberStore, nowMs)) queuedCount++;
+      continue;
+    }
     if (!sameRecipient(cur, binding) || cur.externalRef?.bindingId !== binding.bindingId ||
         cur.externalRef.generation !== binding.generation || cur.stopState !== 'none' ||
         cur.grantId || cur.status !== task.status || !authorizedTask(state, task, binding, memberStore, nowMs)) continue;
@@ -129,6 +137,7 @@ function primaryBrief(state, binding, store, memberStore, nowMs, body) {
   items.sort((a,b) => Number(Boolean(b.question || b.steps?.waiting)) - Number(Boolean(a.question || a.steps?.waiting)) ||
     Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return { status: 200, payload: { ok: true, command: 'team.brief', view, scope: 'current-primary-active-only',
+    ...(view === 'active' ? { queuedCount } : {}),
     total: items.length, items: items.slice(0, 10) } };
 }
 
@@ -311,15 +320,10 @@ export function createNativeMuseProtocol({
     if (body.bindingId && body.bindingId !== auth.bindingId) {
       throw new OAuthError('invalid_request', 'bindingId does not match Bearer grant', 403);
     }
-    const binding = store.mutate(state => {
-      const b = state.bindings[auth.bindingId];
-      if (!b || b.status === 'revoked' || b.generation !== auth.generation) {
-        throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
-      }
-      b.lastWorkerActivityAt = new Date(nowMs).toISOString();
-      if (b.backgroundReplyVerified) b.lastPollAt = b.lastWorkerActivityAt;
-      return store.publicBinding(b);
-    });
+    const binding = store.getBinding(auth.bindingId);
+    if (!binding || binding.status === 'revoked' || binding.generation !== auth.generation) {
+      throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
+    }
 
     const ledgerState = ledger.load();
     const paused = Boolean(ledgerState.paused?.active);
@@ -403,7 +407,11 @@ export function createNativeMuseProtocol({
       }
     }
 
-    return {
+    const response = {
+      ...(queuedTasks.length && !stopRequests.length ? {
+        nextAction: 'task.claim',
+        instruction: '先用 queuedTasks[0] 的 taskId、attemptId 和固定 commandKey claim:<attemptId> 呼叫 task.claim。收到成功回執後才執行授權範圍內的工作。輪詢不代表接單。',
+      } : {}),
       ok: true,
       version: 1,
       binding: {
@@ -421,6 +429,17 @@ export function createNativeMuseProtocol({
       delegatedResults,
       ...(coordinator(binding) && binding.teamConnected && !paused ? { team: teamInbox(ledgerState, binding, store, nowMs) } : {}),
     };
+    // Prepared locally, not proof of client receipt or a successful claim.
+    store.mutate(state => {
+      const b = state.bindings[auth.bindingId];
+      if (!b || b.status === 'revoked' || b.generation !== auth.generation) {
+        throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
+      }
+      b.lastWorkerActivityAt = new Date(nowMs).toISOString();
+      if (b.backgroundReplyVerified) b.lastPollAt = b.lastWorkerActivityAt;
+      b.lastPollQueuedCount = queuedTasks.length;
+    });
+    return response;
   }
 
   function handleCommand(auth, body, nowMs, sourceCheck = null) {
