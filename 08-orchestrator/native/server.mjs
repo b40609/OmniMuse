@@ -22,7 +22,7 @@ export async function startStandaloneServer({
   secureMemberCookie = true,
   memberAllowedOrigins = null,
   sourceReaders = {},
-  sideChatBinding, sideChatSender,
+  sideChatBinding, sideChatSender, queueWakeSender,
 } = {}) {
   const orch = createOrchestratorHandler({
     dataDir,
@@ -32,7 +32,7 @@ export async function startStandaloneServer({
     routineTickMs,
     secureMemberCookie,
     memberAllowedOrigins,
-    sourceReaders, ...(sideChatSender ? {sideChatBinding,sideChatSender} : sideChatOptions()),
+    sourceReaders, queueWakeSender, ...(sideChatSender ? {sideChatBinding,sideChatSender} : sideChatOptions()),
   });
 
   const privateServer = http.createServer((req, res) => {

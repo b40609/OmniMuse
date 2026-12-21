@@ -105,7 +105,7 @@ export function createOrchestratorHandler({
     limitBytes:Number(process.env.OMNIMUSE_ORIGINALS_BYTES||134217728),
     reviewDays:Number(process.env.OMNIMUSE_ORIGINALS_REVIEW_DAYS||90),
   },
-  sideChatBinding = null, sideChatSender = null,
+  sideChatBinding = null, sideChatSender = null, queueWakeSender,
   gadgetSyncOptions = null,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir,originalOptions);
@@ -279,6 +279,7 @@ export function createOrchestratorHandler({
     return w?.lendable === true && w.enabled && !w.primary && !w.revoked && w.grantActive;
   };
   const sideChats=createSideChats({ledger,store:nativeStore,bindingId:sideChatBinding,
+    wake:queueWakeSender ?? (sideChatSender || sideChatBinding ? null : pairedSender(gadgetIdentity.credentialStore)),
     send:sideChatSender ?? pairedSender(gadgetIdentity.credentialStore)});
   function canChooseSideChat(b) {
     if (sideChatBinding || !b?.isPrimary || !isReady(b,OWNER_MEMBER_ID) || b.profileDisabled) return false;

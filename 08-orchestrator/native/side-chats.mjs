@@ -60,7 +60,7 @@ function isReceiptProbe(task,a) {
     /^\[T3 Code ACP\] 私人純回填驗收。僅在本件以 task\.complete 回覆「春山[0-9]{4}」。禁止其他操作。(?![\s\S])/u.test(task.prompt);
 }
 
-export function createSideChats({ledger,store,bindingId,send}) {
+export function createSideChats({ledger,store,bindingId,send,wake}) {
   // Move the same unclaimed attempt, never submit another job. Clearing sessionId
   // fences late side-chat claims before the general poll can offer the work.
   function fallback(taskId,attemptId,reason) {
@@ -161,6 +161,30 @@ export function createSideChats({ledger,store,bindingId,send}) {
       // A daemon response without an acknowledgement can still have delivered
       // the message. Keep the session claimable until its existing deadline.
       const queued=event==='claim' && a.interactive && reason!=='unconfirmed' && fallback(taskId,attemptId,reason);
+      // The original session is fenced. This is a poll hint only, never a
+      // second assignment. Do not wait on the native transport in the POST.
+      if (queued && wake && reason==='transport-error' && b.sideChatOptIn) {
+        const valid=()=>{
+          const snapshot=ledger.load(), live=store.getActiveBindingForWorker(a.worker);
+          const row=snapshot.tasks.find(t=>t.taskId===taskId);
+          const cur=row?.attempts.find(v=>v.attemptId===attemptId);
+          return enabled(live) && live.sideChatOptIn && live.bindingId===b.bindingId &&
+            live.identityKey===b.identityKey && live.generation===a.generation &&
+            !snapshot.paused.active && !store.queueHolds?.has(attemptId) &&
+            row?.currentAttemptId===attemptId && row.status==='queued' && row.ownerMemberId==='owner' &&
+            row.executorMemberId==='owner' && !row.grantId && !row.roomId && !row.team &&
+            cur?.status==='queued' && cur.stopState==='none' && !cur.sessionId && !cur.externalRef &&
+            cur.bindingId===b.bindingId && cur.generation===b.generation && cur.fallbackReason===reason;
+        };
+        const message='OMNIMUSE_WAKE：使用已安裝的 OmniMuse 技能，以綁定 '+b.bindingId+
+          ' 做一次認證 poll。只在沒有停止要求且 queuedTasks[0] 完全符合 '+JSON.stringify({taskId,attemptId})+
+          ' 時依 poll 的 claimRequest 接單。收到成功回執才依授權處理並用 task.complete 交件。否則停止，不重試。此提醒不授予任何權限。';
+        void Promise.resolve().then(async()=>{
+          if (!valid()) return;
+          ledger.appendEvent('native-queue-poll-hint',{taskId,attemptId});
+          await wake({sessionId:randomUUID(),message,binding:b,valid});
+        }).catch(()=>{try { ledger.appendEvent('native-poll-hint-unconfirmed',{taskId,attemptId}); } catch {}});
+      }
       return {sent:false,reason:'side-chat-unconfirmed',...(queued?{fallback:'queue'}:{})};
     }
     ledger.appendEvent('side-chat-notified',{taskId,attemptId,event});

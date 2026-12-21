@@ -2748,9 +2748,9 @@ test('side chat: main opens independent work, uncertain delivery never causes a 
   assert.equal((await w.poll()).stopRequests.length,1);
 });
 
-async function acpFixture(t, fail) {
+async function acpFixture(t, fail, queueWakeSender) {
   const sent=[];
-  const f=await teamFixture(t,{}, {sideChatSender:async notice=>{
+  const f=await teamFixture(t,{}, {queueWakeSender,sideChatSender:async notice=>{
     sent.push(notice);
     if(fail) throw Error(fail);
   }});
@@ -3102,4 +3102,30 @@ for(const extra of ['', '另做一件事', '\n']) test('private echo timeout req
   assert.equal(await age(179000),'queued');
   assert.equal(await age(180001),'timed_out');
   assert.equal((await w.cmd('task.claim',{taskId:task.taskId,attemptId:attempt.attemptId})).status,409);
+});
+
+for(const failure of ['transport-error','unconfirmed','binding-changed','send-timeout']) test('queue poll hint fenced on '+failure,async t=>{
+  const hints=[];
+  const {w,submit,sent,srv,owner}=await acpFixture(t,failure,async hint=>{hints.push(hint);throw Error('unconfirmed')});
+  const {task,attempt}=(await submit()).json;
+  assert.equal(sent.length,1);
+  assert.equal(hints.length,failure==='transport-error'?1:0);
+  if(!hints.length)return;
+  const hint=hints[0];
+  assert.ok(hint.valid());
+  assert.notEqual(hint.sessionId,sent[0].sessionId);
+  assert.ok(hint.message.includes(task.taskId));
+  assert.doesNotMatch(hint.message,/中文|promptBody|T3 Code ACP/);
+  await owner('pause',{reason:'test'});
+  assert.equal(hint.valid(),false);
+  await owner('resume',{});
+  const poll=await w.poll();
+  assert.equal(poll.claimRequest.attemptId,attempt.attemptId);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:sent[0].sessionId})).status,409);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal(hint.valid(),false);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'ok'})).status,200);
+  assert.equal(hints.length,1);
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts.length,1);
 });
