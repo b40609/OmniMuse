@@ -1641,25 +1641,25 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   /* Today Header (calm context, zero greeting slop, zero extra buttons) */
   .today-hero-bar {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     justify-content: space-between;
     gap: 8px;
     margin: 0 0 12px;
   }
   .today-brand {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    align-items: flex-end;
+    gap: 6px;
     font-family: var(--font-ui);
     font-size: clamp(18px, 5.4vw, 22px);
     letter-spacing: -0.03em;
     font-weight: 700;
     line-height: 1;
-    margin: 0;
+    margin: 0 0 2px;
     white-space: nowrap;
     color: var(--ink);
   }
-  .today-brand .brand-logo { width: 1.15em; height: 1.15em; object-fit: contain; }
+  .today-brand .brand-logo { width: 1.25em; height: 1.25em; }
   .today-avatar-btn {
     flex: none;
     isolation: isolate;
