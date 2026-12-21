@@ -264,6 +264,25 @@ export function buildUiClientScript(labelsJson) {
     if (e.target.matches('.conversation-check') && !e.target.open) clearConversation(e.target);
     if (e.target.matches('.source-panel') && !e.target.open) clearSource(e.target);
   },true);
+  // Assistant sheet: tap outside closes; drag handle resizes panel height.
+  document.addEventListener('pointerdown',e=>{
+    for (const d of document.querySelectorAll('details.asst-more[open]'))
+      if (!d.contains(e.target)) d.open=false;
+    const handle=e.target.closest?.('.asst-sheet-handle');
+    if (!handle || !e.isPrimary) return;
+    const panel=handle.closest('.asst-more-panel');
+    const startY=e.clientY, startH=panel.getBoundingClientRect().height;
+    handle.setPointerCapture(e.pointerId);
+    const move=ev=>{
+      const h=Math.max(180,Math.min(innerHeight*0.88,startH+(startY-ev.clientY)));
+      panel.style.height=h+'px'; panel.style.maxHeight=h+'px';
+    };
+    const up=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',up);handle.removeEventListener('pointercancel',up);};
+    handle.addEventListener('pointermove',move);
+    handle.addEventListener('pointerup',up);
+    handle.addEventListener('pointercancel',up);
+    e.preventDefault();
+  },true);
   document.addEventListener('input',e=>{
     if (e.target.matches('.source-filter')) {
       const q=e.target.value.trim().normalize('NFKC').toLowerCase();
@@ -2653,7 +2672,7 @@ export function buildUiClientScript(labelsJson) {
           '<div class="asst-status-lines">' + line1 + line2 + line3 + '</div>' +
           '<div class="asst-actions">' + primaryBtn +
             '<details class="asst-more"><summary class="icon-btn asst-more-btn" aria-label="更多設定">' + ICONS.more + '</summary>' +
-              '<div class="asst-more-panel">' + moreItems + profileDetails(w.id) + '</div>' +
+              '<div class="asst-more-panel"><div class="asst-sheet-handle" role="separator" aria-label="拖曳調整面板高度"></div>' + moreItems + profileDetails(w.id) + '</div>' +
             '</details>' +
           '</div>' +
           (!isPrimary ? renderSkillPolicy(w, b, rdy) : '') +
@@ -2692,7 +2711,7 @@ export function buildUiClientScript(labelsJson) {
           '<h1>助理</h1>' +
           '<details class="asst-more asst-head-menu">' +
             '<summary class="icon-btn asst-head-btn" aria-label="助理與工作區設定">' + ICONS.more + '</summary>' +
-            '<div class="asst-more-panel">' +
+            '<div class="asst-more-panel"><div class="asst-sheet-handle" role="separator" aria-label="拖曳調整面板高度"></div>' +
               '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="add-muse">' + ICONS.plus + '<span>新增助理</span></button>' +
               '<button type="button" class="btn-ghost" data-act="go-tab" data-tab="brain">' + ICONS.brain + '<span>大腦與學習</span></button>' +
               '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="notif">' + ICONS.bell + '<span>通知中心' + (noticesCount ? '（' + noticesCount + '）' : '') + '</span></button>' +

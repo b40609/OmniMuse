@@ -2741,4 +2741,44 @@ button:active, [data-act]:active { opacity: .72; transform: scale(.985); }
 @media (max-width: 720px) {
   .drawer-scrim, .sheet-scrim, .mobile-tabbar, .glass-nav { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 }
+/* Assistant more-panel polish (2026-12-21): compact sheet, info rows not link-like */
+@media (max-width: 720px) {
+  .asst-more[open] .asst-more-panel {
+    left: 12px; right: 12px;
+    bottom: calc(84px + var(--safe-bottom));
+    border-radius: 20px;
+    padding: 10px 12px 14px;
+    gap: 2px;
+    max-height: 68dvh;
+    box-shadow: 0 18px 48px rgba(0,0,0,.22), 0 2px 10px rgba(0,0,0,.10);
+  }
+  .asst-more-panel > button { min-height: 42px; padding: 0 10px; border-radius: 10px; }
+  .asst-more-panel > .btn-danger { margin: 10px 0 6px; justify-content: flex-start; }
+  .asst-more-panel .inline-details { margin-top: 0; border-top: 1px solid var(--hair); }
+  .asst-more-panel .inline-details > summary {
+    width: 100%; min-height: 40px; justify-content: flex-start;
+    color: var(--ink-2); font-size: 13.5px; font-weight: 550; padding: 0 2px;
+    list-style: none;
+  }
+  .asst-more-panel .inline-details > summary::-webkit-details-marker { display: none; }
+  .asst-more-panel .inline-details > summary::after {
+    content: "›"; color: var(--ink-3, var(--ink-2)); font-size: 18px; line-height: 1;
+    transition: transform .15s ease; flex: none; margin-left: auto; padding-left: 8px;
+  }
+  .asst-more-panel .inline-details[open] > summary::after { transform: rotate(90deg); }
+  .asst-more-panel .inline-details > p,
+  .asst-more-panel > p { margin: 4px 2px 8px; font-size: 13px; line-height: 1.45; }
+  .asst-more-panel .action-cluster { margin-top: 8px; gap: 8px; }
+  .asst-more-panel .action-cluster .btn-secondary { min-height: 42px; }
+}
+
+  .asst-sheet-handle {
+    width: 44px; height: 20px; margin: -2px auto 4px; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    cursor: ns-resize; touch-action: none;
+  }
+  .asst-sheet-handle::before {
+    content: ""; width: 40px; height: 5px; border-radius: 999px;
+    background: var(--hair-strong);
+  }
 `;
