@@ -395,7 +395,7 @@ test('team.answer consumes root answers only after last waiting child, retains j
   assert.equal((await omi.poll()).resumedTasks[0].answeredQuestions[0].answer, '不用');
 });
 
-test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
+async function nativeQueueFixture(t) {
   const { owner, pair, srv, publicHost } = await teamFixture(t);
   const worker = await pair({ workerId: 'omi' });
   const signal = async () => (await reqJson(srv.publicPort, 'GET', '/api/omnimuse/v1/signal', {
@@ -405,6 +405,52 @@ test('native queue serializes claims, gives fresh poll hints and respects pause,
     const { json: { task, attempt } } = await owner('tasks', { title: '合成', requestedTarget: 'omi', prompt });
     return { taskId: task.taskId, attemptId: attempt.attemptId };
   };
+  return { owner, worker, srv, signal, submit };
+}
+
+test('a long-waiting queue successor gets its own bounded wake window', async t => {
+  const { worker, srv, signal, submit } = await nativeQueueFixture(t);
+  const first = await submit('first');
+  const second = await submit('second');
+  const {ledger,nativeStore} = srv.handler;
+  const state = ledger.load();
+  for (const task of state.tasks) task.attempts[0].createdAt = new Date(Date.now()-3600000).toISOString();
+  ledger.save(state);
+  // Upgrade with a previously observed head must preserve the detector reference.
+  nativeStore.mutate(s => { s.bindings[worker.bindingId].lastSignalAt = new Date().toISOString(); });
+  const legacy = await signal();
+  const binding = nativeStore.getBinding(worker.bindingId);
+  assert.equal(binding.queueWake,undefined);
+  const oldInput = [worker.bindingId,binding.generation,state.paused.updatedAt || '',
+    'queued',first.taskId,first.attemptId,2].join(':');
+  assert.equal(legacy,'sha256:'+createHash('sha256').update(oldInput).digest('hex'));
+  assert.equal(await signal(),legacy);
+  assert.equal((await worker.cmd('task.claim',first)).status,200);
+  assert.equal((await worker.cmd('task.complete',{...first,summary:'ok'})).status,200);
+  const fresh = await signal();
+  assert.ok(fresh);
+  assert.notEqual(fresh,legacy);
+  const agedSignal = async age => {
+    nativeStore.mutate(s => {
+      const wake = s.bindings[worker.bindingId].queueWake;
+      assert.equal(wake.attemptId,second.attemptId);
+      wake.since = new Date(Date.now()-age).toISOString();
+    });
+    return signal();
+  };
+  assert.equal(await agedSignal(60000),fresh);
+  const retry = await agedSignal(120000);
+  assert.notEqual(retry,fresh);
+  const last = await agedSignal(300000);
+  assert.notEqual(last,retry);
+  assert.equal(await agedSignal(86400000),last);
+  assert.equal((await worker.poll()).queuedTasks[0].attemptId,second.attemptId);
+  assert.equal((await worker.cmd('task.claim',second)).status,200);
+  assert.equal(await signal(),undefined);
+});
+
+test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
+  const { owner, worker, srv, signal, submit } = await nativeQueueFixture(t);
   const first = await submit('年費預付，幫我查參訪預約規定');
   const before = await signal();
   assert.ok(before);
@@ -417,9 +463,9 @@ test('native queue serializes claims, gives fresh poll hints and respects pause,
     assert.equal((await worker.cmd(command, second)).json.error, 'active-claim-required');
   }
   const agedSignal = async age => {
-    const state = srv.handler.ledger.load();
-    state.tasks[0].attempts[0].createdAt = new Date(Date.now() - age).toISOString();
-    srv.handler.ledger.save(state);
+    srv.handler.nativeStore.mutate(s => {
+      s.bindings[worker.bindingId].queueWake.since = new Date(Date.now() - age).toISOString();
+    });
     return signal();
   };
   const retry = await agedSignal(120_000);

@@ -186,9 +186,8 @@ function nativePrompt(task, attempt) {
   return checks.length ? prompt + '\n\n## 核對原則\n' + checks.join('') : prompt;
 }
 
-function computeSignalReference({ binding, state, memberStore = null, nowMs = Date.now() }) {
+function computeSignalReference({ binding, state, head, queueSince, memberStore = null, nowMs = Date.now() }) {
   const { tasks } = state;
-  const head = queueHead(state, binding, memberStore, nowMs);
   const tokens = [];
   // A lost wake stays deduplicated by the detector. Change the opaque
   // reference twice at most per pending event, without reissuing work.
@@ -216,7 +215,7 @@ function computeSignalReference({ binding, state, memberStore = null, nowMs = Da
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
     } else if (task === head) {
-      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(cur.createdAt)}`);
+      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(queueSince)}`);
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
       for (const change of pendingSupplements(task,cur,binding))
         tokens.push('supplement:' + change.id + ':' + retry(change.at));
@@ -991,12 +990,26 @@ export function createNativeMuseProtocol({
           sendJson(res, 410, { version: 1, error: 'binding_revoked' });
           return true;
         }
+        const snapshot = ledger.load();
+        const head = queueHead(snapshot, binding, memberStore, nowMs);
+        const at = new Date(nowMs).toISOString();
+        const previous = state.bindings[bindingId].queueWake;
+        let wake = previous;
+        if (head && previous?.attemptId !== head.currentAttemptId) {
+          const cur = head.attempts.find(a => a.attemptId === head.currentAttemptId);
+          // Preserve the old detector reference on upgrade. Later heads get
+          // their own retry window even after hours behind another task.
+          const legacy = previous === undefined && Date.parse(binding.lastSignalAt) >= Date.parse(cur.createdAt);
+          wake = { attemptId: cur.attemptId, since: legacy ? cur.createdAt : at };
+        }
         store.mutate(s => {
-          if (s.bindings[bindingId]) {
-            s.bindings[bindingId].lastSignalAt = new Date(nowMs).toISOString();
-          }
+          const b = s.bindings[bindingId];
+          if (!b || b.generation !== binding.generation) return;
+          b.lastSignalAt = at;
+          // Keep the same clock across a pause or a temporarily blocked queue.
+          b.queueWake = wake ?? null;
         });
-        const ref = computeSignalReference({ binding, state: ledger.load(), memberStore, nowMs });
+        const ref = computeSignalReference({ binding, state: snapshot, head, queueSince: wake?.since, memberStore, nowMs });
         sendJson(res, 200, { version: 1, signal: ref ? { reference: ref } : null });
         return true;
       }
