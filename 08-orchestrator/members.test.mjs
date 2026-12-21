@@ -140,6 +140,58 @@ function fixtureClients(srv, publicHost, publicOrigin) {
   return { owner, pair, srv, publicHost };
 }
 
+test('team.brief reads only current primary work, never polls, claims or caches decisions', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const omi = await pair({workerId:'omi'});
+  const helper = await pair({workerId:'muse-trial'});
+  const brief = (view='active', query='') => omi.cmd('team.brief', {view,query}, 'same-read');
+  assert.equal((await brief()).status,403);
+  await owner('native/team',{bindingId:omi.bindingId,enabled:true});
+  await omi.cmd('team.connect');
+  assert.equal((await helper.cmd('team.brief')).status,403);
+  assert.equal((await brief('unknown')).status,400);
+  const {task,attempt} = (await owner('tasks',{title:'臺北報價',prompt:'私人原文不得出現在摘要',requestedTarget:'omi',kind:'background'})).json;
+  const ids = {taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await brief()).json.total,0);
+  assert.equal((await omi.cmd('task.claim',ids)).status,200);
+  assert.equal((await brief('active','台北')).json.total,1);
+  assert.equal((await brief('pending')).json.total,0);
+  assert.equal((await omi.cmd('task.ask',{...ids,requestId:'q',question:'要含稅嗎？',options:['含稅','未稅']})).status,200);
+  const {ledger,nativeStore}=srv.handler;
+  const before=JSON.stringify([ledger.load(),nativeStore.load()]);
+  const pending=(await brief('pending')).json;
+  assert.equal(pending.total,1);
+  assert.equal(pending.items[0].question,'要含稅嗎？');
+  assert.deepEqual(pending.items[0].options,['含稅','未稅']);
+  assert.doesNotMatch(JSON.stringify(pending),/私人原文/);
+  assert.equal((await brief('active','不存在')).json.total,0);
+  assert.equal(JSON.stringify([ledger.load(),nativeStore.load()])===before,true);
+  assert.equal((await owner('tasks/'+task.taskId+'/answer',{requestId:'q',answer:'含稅'})).status,200);
+  assert.equal((await brief('pending')).json.total,0);
+  const saved=ledger.load();
+  const row=saved.tasks.find(t=>t.taskId===task.taskId);
+  const state=structuredClone(saved);
+  for (const patch of [{ownerMemberId:'other'},{grantId:'borrowed'},{roomId:'room'},{redacted:true},{teamRoot:'child'}]) {
+    state.tasks.push({...structuredClone(row),taskId:'hidden-'+state.tasks.length,title:'隔離資料',...patch});
+  }
+  const stale=structuredClone(row);
+  stale.taskId='old-binding';
+  stale.title='隔離資料';
+  stale.attempts.at(-1).externalRef.generation++;
+  state.tasks.push(stale);
+  ledger.save(state);
+  assert.equal((await brief('active','隔離資料')).json.total,0);
+  state.paused.active=true;
+  ledger.save(state);
+  assert.equal((await brief()).status,409);
+  ledger.save(saved);
+  const chat=await omi.cmd('team.start',{goal:'比較兩家年費',steps:[]});
+  assert.equal(chat.status,200);
+  assert.equal((await brief('active','年費')).json.total,1);
+  await owner('native/team',{bindingId:omi.bindingId,enabled:false});
+  assert.equal((await brief()).status,403);
+});
+
 test('a beacon alone cannot clear an overdue queue, and only the current attempt counts', () => {
   const now = Date.now();
   const ago = ms => new Date(now - ms).toISOString();
@@ -169,6 +221,11 @@ test('silent helper is not auto-assigned, fresh poll restores it and pinned work
   const now = new Date(Date.now() - 86400000).toISOString();
   srv.handler.nativeStore.mutate(s => { s.bindings[helper.bindingId].lastSignalAt = now; });
   assert.deepEqual((await owner('status')).json.teamHelperIds, [other.workerId]);
+  const available = (await omi.cmd('team.brief', {view:'available'})).json;
+  assert.equal(available.total, 1);
+  assert.equal(available.items[0].name, '可用助手');
+  assert.equal(available.items[0].active, 0);
+  assert.ok(!('bindingId' in available.items[0]));
   assert.deepEqual((await omi.poll()).team.roster.map(w => w.id), [other.workerId]);
   const step = { prompt: '找出費用', criterion: '列出費用' };
   const pinned = await omi.cmd('team.start', { goal: '費用', steps: [{ ...step, workerId: helper.workerId }] });
@@ -288,6 +345,9 @@ test('team.answer consumes root answers only after last waiting child, retains j
   const y = await claim(b);
   assert.equal((await a.cmd('task.ask', { ...x, requestId: 'qa', question: '甲人數？' })).status, 200);
   assert.equal((await b.cmd('task.ask', { ...y, requestId: 'qb', question: '乙人數？' })).status, 200);
+  const pendingBrief = await omi.cmd('team.brief', {view:'pending'});
+  assert.deepEqual(pendingBrief.json.items[0].steps, {total:2,done:0,waiting:2});
+  assert.doesNotMatch(JSON.stringify(pendingBrief.json), /甲人數|乙人數/);
   assert.equal((await omi.cmd('task.ask', { ...root, requestId: 'qr1', question: '甲乙人數？' })).status, 200);
   assert.equal((await owner('tasks/' + task.taskId + '/answer', { requestId: 'qr1', answer: '甲3乙2，附精簡摘要' })).status, 200);
   const state = srv.handler.ledger.load();
@@ -452,6 +512,9 @@ test('Omi receives private requirements, corrects a rejected hand-in and can rep
   assert.equal(claim.status, 200);
   assert.ok(!claim.json.requirements);
   assert.equal((await helper.cmd('task.complete', { ...ids, summary: '參觀美術館' })).status, 200);
+  const progress = await omi.cmd('team.brief', {query:'行程'});
+  assert.deepEqual(progress.json.items[0].steps, {total:1, done:1, waiting:0});
+  assert.equal(progress.json.items[0].status, 'in_progress');
   const complete = summary => omi.cmd('task.complete', { taskId, attemptId, summary, requirements: [],
     evidence: [{ attemptId: ids.attemptId, quote: '參觀美術館' }] }, 'finish');
   const rejected = await complete('每週五下午三點，兩人參觀美術館。');
@@ -465,6 +528,7 @@ test('Omi receives private requirements, corrects a rejected hand-in and can rep
   assert.deepEqual(await checklist(), expected.map(item => ({ ...item, met: null })));
   const corrected = '週五 15:00，3 位去公園，雨備改參觀美術館。';
   assert.equal((await complete(corrected)).json.status, 'done');
+  assert.equal((await omi.cmd('team.brief', {query:'行程'})).json.total, 0);
   assert.deepEqual(await checklist(), expected.map(item => ({ ...item, met: true })));
   assert.equal((await complete(corrected)).json.replayed, true);
   assert.equal((await omi.poll()).team.recent[0].summary, corrected);

@@ -80,6 +80,58 @@ function authorizedTask(state, task, binding, memberStore, nowMs) {
   return roomAccess(state, task, memberStore);
 }
 
+// Only summarize work this exact binding has already taken. A status question
+// must not count as a poll, claim a queue item, or expose another inbox.
+function primaryBrief(state, binding, store, memberStore, nowMs, body) {
+  if (!coordinator(binding) || !binding.teamConnected || state.primaryWorkerId !== binding.workerId) {
+    return { status: 403, payload: { error: 'coordinator-disabled' } };
+  }
+  if (state.paused.active || binding.intakePaused) {
+    return { status: 409, payload: { error: 'team-paused' } };
+  }
+  const { view = 'active', query = '' } = body;
+  if (view === 'available' && query === '') {
+    const items = roster(state, store, nowMs).map(({name, specialty, active}) => ({name, specialty, active}));
+    return { status: 200, payload: { ok: true, command: 'team.brief', view, scope: 'eligible-helpers-only',
+      total: items.length, items } };
+  }
+  if (!['active', 'pending'].includes(view) || typeof query !== 'string' || query.length > 120) {
+    return { status: 400, payload: { error: 'invalid-brief-filter' } };
+  }
+  const normalize = text => text.normalize('NFKC').toLowerCase().replaceAll('臺', '台');
+  const term = normalize(query.trim());
+  const items = [];
+  const byId = new Map(state.tasks.map(task => [task.taskId, task]));
+  for (const task of state.tasks) {
+    if (task.ownerMemberId !== OWNER_MEMBER_ID || task.executorMemberId !== OWNER_MEMBER_ID ||
+        task.grantId || task.parentTaskId || task.teamRoot || task.roomId || task.roomReview ||
+        task.redacted || !['in_progress','waiting_input'].includes(task.status) ||
+        (task.team && task.team.bindingId !== binding.bindingId)) continue;
+    const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    if (!sameRecipient(cur, binding) || cur.externalRef?.bindingId !== binding.bindingId ||
+        cur.externalRef.generation !== binding.generation || cur.stopState !== 'none' ||
+        cur.grantId || cur.status !== task.status || !authorizedTask(state, task, binding, memberStore, nowMs)) continue;
+    const title = task.title || '';
+    if (!normalize(title).includes(term)) continue;
+    const q = task.pendingQuestion;
+    const waiting = task.status === 'waiting_input' && q?.attemptId === cur.attemptId;
+    const steps = task.team?.steps || [];
+    const children = steps.map(step => byId.get(step.taskId)).filter(c =>
+      c?.teamRoot === task.taskId && c.ownerMemberId === OWNER_MEMBER_ID && !c.grantId && !c.redacted);
+    const waitingSteps = children.filter(c => c?.status === 'waiting_input').length;
+    if (view === 'pending' && !waiting && !waitingSteps) continue;
+    items.push({
+      title: title.slice(0, 160), status: task.status, updatedAt: task.updatedAt,
+      ...(waiting ? { question: q.question, options: q.options } : {}),
+      ...(steps.length ? { steps: { total: steps.length, done: children.filter(c => c?.status === 'done').length, waiting: waitingSteps } } : {}),
+    });
+  }
+  items.sort((a,b) => Number(Boolean(b.question || b.steps?.waiting)) - Number(Boolean(a.question || a.steps?.waiting)) ||
+    Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return { status: 200, payload: { ok: true, command: 'team.brief', view, scope: 'current-primary-active-only',
+    total: items.length, items: items.slice(0, 10) } };
+}
+
 function queueHead(state, binding, memberStore, nowMs) {
   if (state.paused?.active || binding.intakePaused || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
   let head = null;
@@ -392,6 +444,8 @@ export function createNativeMuseProtocol({
     if (!binding || binding.status === 'revoked' || binding.generation !== auth.generation) {
       throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
     }
+    // Never persist or replay private questions. Recheck access and current state on every read.
+    if (command === 'team.brief') return primaryBrief(ledger.load(), binding, store, memberStore, nowMs, body);
     const existingReceipt = store.lookupReceiptInState(preState, auth.bindingId, auth.generation, commandKey);
     if (existingReceipt) {
       if (existingReceipt.requestHash !== requestHash) {
