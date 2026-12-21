@@ -889,7 +889,7 @@ export function buildUiClientScript(labelsJson) {
       else {
         const ae = document.activeElement;
         const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
-        if (!typing && !state.sheet && !document.querySelector('details[open]')) render();
+        if (!document.hidden && !typing && !state.sheet && !document.querySelector('details[open]')) render();
         else if (resumeIntent()) showLocalSuggestion();
       }
     } catch (err) {
@@ -3484,6 +3484,8 @@ export function buildUiClientScript(labelsJson) {
     const previousDetail = root.querySelector('.detail-drawer');
     const scroll = previousDetail?.dataset.key === detailKey ? previousDetail.scrollTop : 0;
     state.renderedDeskRevision = state.summary?.desk?.revision;
+    const keepY = root.dataset.viewKey === (state.tab + '|' + (state.sheet || '')) ? window.scrollY : 0;
+    root.dataset.viewKey = state.tab + '|' + (state.sheet || '');
     const modalHtml = state.brainDrawer ? renderBrainDrawer() : (state.composerOpen ? renderComposerDrawer() : '');
     document.body.classList.toggle('modal-open', Boolean(modalHtml));
     root.innerHTML = '<div class="app-shell" data-theme="' + state.theme + '" data-tab="' + esc(state.tab) + '"' + (state.mobileDetail ? ' data-detail="1"' : '') + '>' +
@@ -3494,6 +3496,7 @@ export function buildUiClientScript(labelsJson) {
       '<nav class="mobile-nav" aria-label="手機導覽"' + (modalHtml ? ' inert' : '') + '>' + mobileNavigation + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       modalHtml;
+    if (keepY) window.scrollTo(0, keepY);
     const detail = root.querySelector('.detail-drawer');
     if (detail) {
       detail.dataset.key = detailKey;
@@ -5708,11 +5711,18 @@ export function buildUiClientScript(labelsJson) {
     }
   });
 
+  let lastPhone = isPhone(); let resizeTimer = null;
   window.addEventListener('resize', function() {
-    const ae = document.activeElement;
-    if (!ae || (ae.tagName !== 'INPUT' && ae.tagName !== 'TEXTAREA')) render();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (isPhone() === lastPhone) return;
+      lastPhone = isPhone();
+      const ae = document.activeElement;
+      if (!ae || (ae.tagName !== 'INPUT' && ae.tagName !== 'TEXTAREA')) render();
+    }, 200);
   });
 
+  window.addEventListener('unhandledrejection', e => { showToast('操作失敗：' + (e.reason?.message || '請重試')); });
   applyTheme();
   render();
   refreshAll();
