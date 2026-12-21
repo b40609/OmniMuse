@@ -32,6 +32,7 @@
 08-orchestrator/native/requirements.mjs
 08-orchestrator/native/source-readers.mjs
 08-orchestrator/native/store.mjs
+08-orchestrator/native/side-chats.mjs
 08-orchestrator/native/team.mjs
 08-orchestrator/originals.mjs
 08-orchestrator/paperclip-create.mjs

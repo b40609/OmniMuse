@@ -237,6 +237,7 @@ export class NativeProtocolStore {
           typeof enabled!=='boolean' || enabled!==!!b.profileDisabled ||
           previous!==(b.ownerProfile?.syncedAt ?? null)) return false;
       b.profileDisabled=!enabled;
+      if (!enabled) b.sideChatOptIn=false;
       if (!enabled) delete b.ownerProfile;
       return true;
     });

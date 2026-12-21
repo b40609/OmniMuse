@@ -6,6 +6,7 @@ import { readyOwner, checkWrite, projectName, deskView, changeDesk, resolveReque
 import { transfer } from './transfer.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
+import { createSideChats, pairedSender } from './native/side-chats.mjs';
 import { reviewedSkills } from './native/assignment.mjs';
 import { assignmentSkills, changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
@@ -104,6 +105,7 @@ export function createOrchestratorHandler({
     limitBytes:Number(process.env.OMNIMUSE_ORIGINALS_BYTES||134217728),
     reviewDays:Number(process.env.OMNIMUSE_ORIGINALS_REVIEW_DAYS||90),
   },
+  sideChatBinding = null, sideChatSender = null,
   gadgetSyncOptions = null,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir,originalOptions);
@@ -276,7 +278,14 @@ export function createOrchestratorHandler({
     const w = ledger.load().workers[id];
     return w?.lendable === true && w.enabled && !w.primary && !w.revoked && w.grantActive;
   };
+  const sideChats=createSideChats({ledger,store:nativeStore,bindingId:sideChatBinding,
+    send:sideChatSender ?? pairedSender(gadgetIdentity.credentialStore)});
+  function canChooseSideChat(b) {
+    if (sideChatBinding || !b?.isPrimary || !isReady(b,OWNER_MEMBER_ID) || b.profileDisabled) return false;
+    return !!sideChatSender || gadgetIdentityMod?.ownerVmMatches(b,gadgetIdentity.credentialStore.summaryFor(b.workerId).vmId);
+  }
   const native = createNativeMuseProtocol({
+    sideChats,
     resolveSourcePin,
     store: nativeStore,
     ledger,
@@ -449,6 +458,8 @@ export function createOrchestratorHandler({
         summary.assignmentSkills=assignmentSkills;
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
+          sideChatEnabled:sideChats.enabled(b),
+          canChooseSideChat:canChooseSideChat(b),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
             waitingForPoll(b, state.tasks, nowMs),
         }));
@@ -949,6 +960,19 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method==='POST' && sub==='/native/side-chat') {
+        const body=await readJsonBody(req);
+        const b=nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!b || b.bindingId!==body.bindingId || body.previous!==!!b.sideChatOptIn ||
+            typeof body.enabled!=='boolean' || sideChatBinding ||
+            (body.enabled && (body.confirm!==true || !canChooseSideChat(b))) ||
+            b.ownerMemberId!==OWNER_MEMBER_ID || !b.isPrimary)
+          throw new PolicyError('revision-refused','請核對目前主助理與獨立對話設定。');
+        nativeStore.mutate(s=>{s.bindings[b.bindingId].sideChatOptIn=body.enabled;});
+        ledger.appendEvent('side-chat-setting',{workerId:b.workerId,enabled:body.enabled});
+        sendJson(res,200,{ok:true,enabled:body.enabled});
+        return true;
+      }
       if (req.method==='POST' && sub==='/native/intake') {
         const body=await readJsonBody(req);
         const active=nativeStore.getActiveBindingForWorker(body.workerId);
@@ -1544,10 +1568,12 @@ export function createOrchestratorHandler({
         }
         // Quick dispatch must still have a responsive, explicitly pinned recipient.
         // Advanced dispatch keeps its explicit queue-for-later option.
+        const sideChat = !!(body.live===true && !team && !body.parentTaskId && !body.routineId &&
+          preview.target===state.primaryWorkerId && sideChats.enabled(nativeStore.getActiveBindingForWorker(preview.target)));
         if (body.requireContact) {
           const binding = nativeStore.getActiveBindingForWorker(preview.target);
           if (!binding || binding.bindingId !== body.expectedBindingId ||
-              !canAutoAssign(binding, OWNER_MEMBER_ID, state, Date.now())) {
+              (sideChat ? !hasRecentContact(binding,Date.now()) : !canAutoAssign(binding, OWNER_MEMBER_ID, state, Date.now()))) {
             throw new PolicyError('route-refused', '指定對象已變更或未回應，請等候或重新選擇');
           }
         }
@@ -1562,7 +1588,7 @@ export function createOrchestratorHandler({
           sources: allowedSources(state,body.project),
         });
         const submitted = ledger.submitTask(body, {
-          team, workspace, sourcePin,
+          team, workspace, sourcePin, sideChat,
           contextSlice,
           actorMemberId: OWNER_MEMBER_ID,
           allowedWorkerIds,
@@ -1580,7 +1606,8 @@ export function createOrchestratorHandler({
           const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);
           if (activeNative && activeNative.status === 'ready') {
             try {
-              doorbell = await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
+              doorbell = await sideChats.notify(submitted.task.taskId, submitted.attempt.attemptId) ??
+                await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
             } catch (err) {
               doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
             }
@@ -1658,6 +1685,7 @@ export function createOrchestratorHandler({
           task.updatedAt = a.updatedAt = at;
           ledger.save(state);
           ledger.appendEvent('supplement-requested',{taskId:task.taskId,attemptId:a.attemptId});
+          if (a.sessionId) await sideChats.notify(task.taskId,a.attemptId,'supplement');
         }
         sendJson(res,200,{ok:true,id:body.id,status:prior?.status ?? 'pending'});
         return true;
@@ -1722,7 +1750,7 @@ export function createOrchestratorHandler({
             const activeNative = nativeStore.getActiveBindingForWorker(revised.attempt.worker);
             if (activeNative && activeNative.status === 'ready') {
               try {
-                doorbell = await native.maybeRingDoorbell(revised.attempt.worker, taskId);
+                doorbell = await sideChats.notify(taskId,revised.attempt.attemptId,'claim') ?? await native.maybeRingDoorbell(revised.attempt.worker, taskId);
               } catch (err) {
                 doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
               }
@@ -1736,7 +1764,7 @@ export function createOrchestratorHandler({
           let doorbell = null;
           if (result.attempt?.worker) {
             try {
-              doorbell = await native.maybeRingDoorbell(result.attempt.worker, taskId);
+              doorbell = await sideChats.notify(taskId,result.attempt.attemptId,'answer') ?? await native.maybeRingDoorbell(result.attempt.worker, taskId);
             } catch {
               doorbell = null;
             }

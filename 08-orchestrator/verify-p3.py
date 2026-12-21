@@ -17,6 +17,7 @@ HARNESS = (
         "    routineTickMs: 0,",
         """
     routineTickMs: 0,
+    sideChatSender:async()=>{throw new Error("synthetic only")},
     doorbellSender:async()=>{throw new Error('external notifications disabled')},
     dispatchLive:async()=>{throw new Error('external dispatch disabled')},
 """,
@@ -212,6 +213,21 @@ def walk(browser, device, origin):
     assert not owner.is_checked("#rm-confirm")
     owner.click('[data-act="close-sheet"]')
     owner.click('.nav-btn:visible[data-tab="muse"]')
+    for width, enable in [(390, True), (1280, False)]:
+        owner.set_viewport_size({"width":width,"height":844})
+        if width < 700:
+            owner.click(".main-muse .asst-more > summary")
+        choice = owner.locator('[data-act="side-chat"]').first
+        choice.locator("xpath=../summary").click()
+        assert choice.is_visible()
+        assert owner.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        if enable:
+            owner.once("dialog",lambda d:d.accept())
+        with owner.expect_response("**/api/native/side-chat") as changed:
+            choice.click()
+        assert changed.value.ok and changed.value.json()["enabled"] == enable
+        owner.wait_for_selector('[data-act="side-chat"][data-next="'+('0' if enable else '1')+'"]',state="attached")
+    owner.set_viewport_size(device["viewport"])
     impact = []
 
     def accept_promotion(dialog):

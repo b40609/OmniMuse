@@ -110,11 +110,11 @@ async function completeNativePairing({ publicPort, publicHost, publicOrigin, set
   return { accessToken, clientId };
 }
 
-async function teamFixture(t,sourceReaders={}) {
+async function teamFixture(t,sourceReaders={},options={}) {
   const dir = makeTempDir('omnimuse-team-');
   const publicHost = 'muse.example.test';
   const publicOrigin = 'https://' + publicHost;
-  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0, sourceReaders });
+  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0, sourceReaders, ...options });
   t.after(async () => { await srv.close(); rmSync(dir, { recursive: true, force: true }); });
   return fixtureClients(srv, publicHost, publicOrigin);
 }
@@ -2632,4 +2632,73 @@ test('D01.03 原生指令不提供外發或付款能力，內部查詢可用',as
  }
  assert.equal((await w.cmd('task.complete',{...ids,summary:'僅完成內務'})).status,200);
  assert.equal(srv.handler.ledger.listTasks().length,1);
+});
+
+test('side chat: independent claims, scoped replies, stable revisions and no duplicate sends',async t=>{
+  const sent=[];
+  const {owner,pair,srv}=await teamFixture(t,{},{
+    sideChatSender:async msg=>{sent.push(msg);}
+  });
+  const w=await pair({workerId:'omi'});
+  const submit=async name=>(await owner('tasks',{title:name,prompt:name,requestedTarget:'omi',live:true,
+    expectedBindingId:w.bindingId,idempotencyKey:name})).json;
+  const old=await submit('legacy');
+  const enable={...role(w),previous:false,enabled:true};
+  assert.equal((await owner('native/side-chat',enable)).status,409);
+  assert.equal((await owner('native/side-chat',{...enable,confirm:true})).status,200);
+  assert.equal((await owner('native/side-chat',{...enable,confirm:true})).status,409);
+  const [a,b]=await Promise.all([submit('private-first'),submit('private-second')]);
+  const ids=r=>({taskId:r.task.taskId,attemptId:r.attempt.attemptId,sessionId:r.attempt.sessionId});
+  assert.equal(sent.length,2);
+  assert.ok(ids(a).sessionId && ids(b).sessionId!==ids(a).sessionId);
+  assert.doesNotMatch(JSON.stringify(sent),/private-first|private-second/);
+  await submit('private-first');
+  assert.equal(sent.length,2);
+  for(const r of [b,a]){
+    const claim=await w.cmd('task.claim',ids(r),'claim:'+r.attempt.attemptId);
+    assert.equal(claim.status,200);
+    assert.equal(claim.json.sessionId,ids(r).sessionId);
+    assert.ok(claim.json.promptBody.includes(r.task.prompt));
+  }
+  assert.deepEqual((await w.poll()).queuedTasks.map(j=>j.taskId),[old.task.taskId]);
+  assert.equal((await w.cmd('task.complete',{...ids(a),sessionId:ids(b).sessionId,summary:'wrong'})).status,409);
+  assert.equal((await w.cmd('task.complete',{...ids(a),sessionId:undefined,summary:'wrong'})).status,409);
+  assert.equal((await w.cmd('task.ask',{...ids(a),requestId:'period',question:'按年？'})).status,200);
+  assert.equal((await w.cmd('task.complete',{...ids(b),summary:'第二件完成'})).status,200);
+  assert.equal((await owner('tasks/'+ids(a).taskId+'/answer',{requestId:'period',answer:'只按年'})).status,200);
+  assert.equal(sent.at(-1).sessionId,ids(a).sessionId);
+  assert.equal((await w.cmd('task.resume',ids(a))).json.answeredQuestions[0].answer,'只按年');
+  assert.deepEqual((await w.poll()).resumedTasks,[]);
+  assert.equal((await w.cmd('task.complete',{...ids(a),summary:'第一件完成'})).status,200);
+  const updated=await owner('tasks/'+ids(b).taskId+'/revise',{feedback:'補充',baseAttemptId:ids(b).attemptId,live:true});
+  assert.equal(updated.status,200);
+  assert.equal(updated.json.attempt.sessionId,ids(b).sessionId);
+  assert.equal(sent.at(-1).sessionId,ids(b).sessionId);
+  assert.equal(srv.handler.ledger.getTask(old.task.taskId).status,'queued');
+});
+
+test('side chat: main opens independent work, uncertain delivery never causes a resend',async t=>{
+  let pin,calls=0;
+  const {owner,pair,srv}=await teamFixture(t,{},{
+    sideChatBinding:()=>pin,sideChatSender:async()=>{calls++;throw Error('unknown');}
+  });
+  const w=await pair({workerId:'omi'});
+  pin=w.bindingId;
+  await owner('native/team',{bindingId:pin,enabled:true});
+  await w.cmd('team.connect');
+  const open=()=>w.cmd('team.open',{goal:'整理報價'},'same');
+  const result=await open();
+  assert.equal(result.status,200,result.json.error);
+  assert.equal(result.json.notification.sent,false);
+  assert.equal((await open()).json.replayed,true);
+  assert.equal(calls,1);
+  assert.deepEqual((await w.poll()).queuedTasks,[]);
+  const task=srv.handler.ledger.getTask(result.json.taskId);
+  const ids={taskId:task.taskId,attemptId:task.currentAttemptId,sessionId:task.attempts[0].sessionId};
+  await owner('pause',{reason:'hold'});
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  await owner('resume',{});
+  srv.handler.ledger.requestStop(task.taskId,task.currentAttemptId);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  assert.equal((await w.poll()).stopRequests.length,1);
 });

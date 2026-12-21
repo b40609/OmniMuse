@@ -37,3 +37,11 @@ node --test 08-orchestrator/native/native.test.mjs
 原件預設放在工作區資料目錄的 `omnimuse-originals`。部署前可指定獨立掛載目錄 `OMNIMUSE_ORIGINALS_DIR`、容量 `OMNIMUSE_ORIGINALS_BYTES`（預設 128 MiB）與檢查天數 `OMNIMUSE_ORIGINALS_REVIEW_DAYS`（預設 90 天）。每個工作區使用獨立目錄。更換位置須保留既有檔案及其雜湊名稱。請先匯出含原件的加密備份，不會自動搬移或清除。下載只提供二進位檔案，格式檢查無法判斷內容是否可信。
 
 手動唯讀檢查使用 `OMNIMUSE_GADGET_CREDENTIALS_FILE` 指向已授權的應用程式配對儲存檔，必要時以 `OMNIMUSE_CHECK_WORKER` 指定助理。在 08-orchestrator 執行 `node verify-gadget-readonly.mjs`。程式不更新授權、不寫入工作區、不派單，僅輸出狀態。失敗時先核對裝置連線，不能據此認定同步成功。
+
+## 獨立工作對話
+
+在主助理設定開啟「獨立工作對話」後，新送出的本人直接交辦各自使用一個 Muse 對話。已啟用智慧分工的主助理也能以 `team.open` 傳入 `goal` 和固定 `commandKey` 建立獨立工作，透過 `team.brief` 核對進度。開啟設定不會重送既有工作。舊隊列、團隊分工、借用、排程和有父項的工作保留原路徑。
+
+每個工作對話只收到取件通知。接單、追問、回覆和交件以 `taskId`、`attemptId`、`sessionId` 三者及原綁定核對。補充或答覆使用 `task.resume`，同助理修訂沿用對話並更換執行識別。通知成功不等於已接單。通知結果未知時查台帳，不自動重送或改派。
+
+預設停用。Windows 使用已驗證的 Gadget 配對，傳送前再核對 VM 身分。另可由主機管理者用 `OMNIMUSE_SIDE_CHAT_BINDING` 指定唯一綁定，選配 `OMNIMUSE_GADGET_CLI` 指向同帳號 [Meta SDK](https://github.com/meta/muse-gadget-sdk/blob/main/linux/README.md) 的絕對執行檔路徑。主機固定綁定時不開放網頁改選。不同對話可獨立接單，實際並行度仍由原生服務及帳號額度決定。

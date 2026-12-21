@@ -155,6 +155,7 @@ function queueHead(state, binding, memberStore, nowMs) {
     if (!sameRecipient(cur, binding)) continue;
     if (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown') return null;
     if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
+    if (cur.sessionId) continue; // Independent conversations never occupy the legacy queue.
     if (cur.status === 'in_progress') return null;
     if (head || cur.status !== 'queued' || cur.stopState !== 'none') continue;
     if (!authorizedTask(state,task,binding,memberStore,nowMs)) continue;
@@ -219,6 +220,8 @@ function computeSignalReference({ binding, state, head, queueSince, memberStore 
         (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
+    } else if (cur.sessionId) {
+      continue;
     } else if (task === head) {
       tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(queueSince)}`);
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
@@ -242,6 +245,7 @@ export function createNativeMuseProtocol({
   resolveSourcePin = null,
   publicOrigin,
   basePath = NATIVE_BASE_PATH,
+  sideChats = null,
   doorbellEnvFile = null,
   doorbellConfig = () => loadDoorbellConfig(process.env, doorbellEnvFile),
   doorbellSender = sendNativeDoorbell,
@@ -379,7 +383,7 @@ export function createNativeMuseProtocol({
         continue;
       }
 
-      if (paused || !binding.backgroundReplyVerified || !authorizedTask(ledgerState,task,binding,memberStore,nowMs)) continue;
+      if (cur.sessionId || paused || !binding.backgroundReplyVerified || !authorizedTask(ledgerState,task,binding,memberStore,nowMs)) continue;
 
       if (task === head) {
         queuedTasks.push({
@@ -447,7 +451,7 @@ export function createNativeMuseProtocol({
     return response;
   }
 
-  function handleCommand(auth, body, nowMs, sourceCheck = null) {
+  async function handleCommand(auth, body, nowMs, sourceCheck = null) {
     if (body.bindingId && body.bindingId !== auth.bindingId) {
       throw new OAuthError('invalid_request', 'bindingId does not match Bearer grant', 403);
     }
@@ -471,6 +475,17 @@ export function createNativeMuseProtocol({
     // Never persist or replay private questions. Recheck access and current state on every read.
     if (command === 'team.brief') return primaryBrief(ledger.load(), binding, store, memberStore, nowMs, body,
       preState.bindings[auth.bindingId].lastOfferedAttemptId);
+    // Scope both new commands and receipt replays to the conversation owning this attempt.
+    if (body.taskId || body.sessionId !== undefined) {
+      const scoped = typeof body.taskId==='string' && ledger.getTask(body.taskId);
+      const target = scoped?.attempts?.find(a=>a.attemptId===body.attemptId);
+      if (target?.sessionId && command==='task.claim' && (!sideChats?.enabled(binding) || ledger.load().paused.active))
+        return {status:409,payload:{error:'conversation-inactive'}};
+      if ((target?.sessionId || body.sessionId !== undefined) && command!=='worker.quiescent' &&
+          (!target?.sessionId || body.sessionId!==target.sessionId || !sameRecipient(target,binding))) {
+        return {status:409,payload:{error:'conversation-mismatch'}};
+      }
+    }
     const existingReceipt = store.lookupReceiptInState(preState, auth.bindingId, auth.generation, commandKey);
     if (existingReceipt) {
       if (existingReceipt.requestHash !== requestHash) {
@@ -493,6 +508,7 @@ export function createNativeMuseProtocol({
     }
 
     const saveAndReturn = (status, payload) => {
+      if (body.sessionId) payload.sessionId=body.sessionId;
       store.mutate(s => {
         if (s.bindings[auth.bindingId]) {
           s.bindings[auth.bindingId].lastWorkerActivityAt = new Date(nowMs).toISOString();
@@ -556,6 +572,20 @@ export function createNativeMuseProtocol({
         return saveAndReturn(200, { ok: true, command });
       }
       if (!binding.teamConnected) return { status: 409, payload: { error: 'connect-first' } };
+      if (command === 'team.open') {
+        if (ledger.load().paused.active) return {status:409,payload:{error:'team-paused'}};
+        if (!sideChats?.enabled(binding) || body.sessionId!==undefined || body.taskId ||
+            typeof body.goal!=='string' || !body.goal.trim() || body.goal.length>8000)
+          return {status:409,payload:{error:'side-chat-unavailable'}};
+        const {task,attempt,deduplicated}=ledger.submitTask({
+          title:body.goal.trim().slice(0,80),prompt:body.goal,requestedTarget:binding.workerId,
+          expectedBindingId:binding.bindingId,kind:'background',sourceTrust:'worker',allowSharing:false,
+          t3Allowed:false,idempotencyKey:'chat:'+sha256Hex(canonicalJson([binding.bindingId,commandKey]))
+        },{sideChat:true,nowMs,actorMemberId:OWNER_MEMBER_ID,allowedWorkerIds:[binding.workerId]});
+        const receipt=saveAndReturn(200,{ok:true,command,taskId:task.taskId,attemptId:attempt.attemptId,status:'queued'});
+        if (!deduplicated) receipt.payload.notification=await sideChats.notify(task.taskId,attempt.attemptId);
+        return receipt;
+      }
       if (command === 'team.prepare') {
         if (typeof body.goal !== 'string' || !body.goal.trim() || body.goal.length > 8000) {
           return { status: 400, payload: { error: 'invalid-goal' } };
@@ -618,11 +648,24 @@ export function createNativeMuseProtocol({
       }
     }
 
+    if (command === 'task.resume') {
+      if (!attempt.sessionId || !sideChats?.enabled(binding) || ledger.load().paused.active ||
+          attempt.status!=='in_progress' || attempt.stopState!=='none' || attempt.externalRef?.bindingId!==binding.bindingId)
+        return {status:409,payload:{error:'conversation-inactive'}};
+      return {status:200,payload:{ok:true,command,taskId,attemptId,sessionId:attempt.sessionId,
+        answeredQuestions:resumeAnswers(task,attempt,binding,memberStore,nowMs),
+        supplements:pendingSupplements(task,attempt,binding)}};
+    }
     if (command === 'task.claim') {
       if (attempt.status !== 'queued') {
         return { status: 409, payload: { ok: false, error: `cannot-claim-from-${attempt.status}` } };
       }
-      if (queueHead(ledger.load(), binding, memberStore, nowMs)?.currentAttemptId !== attemptId) {
+      if (attempt.sessionId) {
+        if (!sideChats?.enabled(binding) || ledger.load().paused.active || attempt.stopState!=='none' ||
+            task.ownerMemberId!==OWNER_MEMBER_ID || task.executorMemberId!==OWNER_MEMBER_ID || task.grantId ||
+            task.parentTaskId || task.roomId || task.roomReview || task.teamRoot)
+          return {status:409,payload:{error:'conversation-inactive'}};
+      } else if (queueHead(ledger.load(), binding, memberStore, nowMs)?.currentAttemptId !== attemptId) {
         return { status: 409, payload: { ok: false, error: 'not-current-queue-head' } };
       }
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
@@ -640,6 +683,7 @@ export function createNativeMuseProtocol({
         taskId,
         attemptId,
         status: updated.attempt.status,
+        ...(attempt.sessionId ? {sessionId:attempt.sessionId} : {}),
         ...(task.ownerMemberId===OWNER_MEMBER_ID && task.executorMemberId===OWNER_MEMBER_ID &&
           !task.teamRoot && !task.grantId && !task.roomId ? {deliveryOptions:{
             attachments:{fields:['id','name','mime','contentBase64'],maxCount:8,maxFileBytes:180000,maxCommandBytes:MAX_API_BODY},
@@ -1049,7 +1093,7 @@ export function createNativeMuseProtocol({
             const pin=task.sourcePin;
             const b=store.getActiveBindingForWorker(auth.workerId);
             const a=task.attempts.find(x=>x.attemptId===task.currentAttemptId);
-            if (!resolveSourcePin || !b || !a || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
+            if (!resolveSourcePin || !b || !a || a.sessionId!==body.sessionId || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
                 pin.workerId!==auth.workerId || pin.bindingId!==auth.bindingId || b.bindingId!==auth.bindingId ||
                 state.paused.active || a.stopState!=='none' || !['queued','in_progress'].includes(a.status) ||
                 task.ownerMemberId!==OWNER_MEMBER_ID || task.grantId || task.allowSharing!==false ||
@@ -1073,7 +1117,7 @@ export function createNativeMuseProtocol({
         if (result.status === 200 && result.payload.command === 'task.complete' &&
             result.payload.status === 'done' && !result.payload.replayed) {
           const b = store.getActiveBindingForWorker(auth.workerId);
-          if (b?.bindingId === auth.bindingId && b.generation === auth.generation && queueHead(ledger.load(), b, memberStore, now())) {
+          if (!body.sessionId && b?.bindingId === auth.bindingId && b.generation === auth.generation && queueHead(ledger.load(), b, memberStore, now())) {
             result.payload.nextAction = 'poll';
             result.payload.instruction = '本件已結束。現在請再次 poll，先處理停止要求，再依既有授權逐件 claim。每件獨立作答，勿帶入前件內容。';
           }

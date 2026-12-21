@@ -1,0 +1,89 @@
+// The host explicitly maps one trusted Muse binding to its paired SDK service.
+// No owner text, source data, or access material is sent on this channel.
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {isAbsolute} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {fetchMuseVms,ownerVmMatches,buildNoiseUrl,DEFAULT_MUSE_API_BASE} from './gadget-identity.mjs';
+import {openBinaryWebSocket,openGadgetNoiseSession,ServiceType} from './gadget-noise.mjs';
+
+// Windows pairing uses the node id defined by DeviceIdentity in win-gadget-pair.py.
+// Recheck ownership and the exact live attempt after each asynchronous boundary.
+export function pairedSender(store,{lookup=fetchMuseVms,connect=openBinaryWebSocket,open=openGadgetNoiseSession}={}) {
+  return async ({sessionId,message,binding,valid})=>{
+    const device=store.getWorker(binding.workerId);
+    if (!/^hatch-link:(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(device?.device_id) ||
+        !ownerVmMatches(binding,device.preferred_vm_id) || !valid()) throw Error('unverified-device');
+    const {ok,vm}=await lookup({accessToken:device.access_token,apiBase:device.api_url_v2||DEFAULT_MUSE_API_BASE,
+      wantVmId:device.preferred_vm_id,timeoutMs:8000});
+    if (!ok || !ownerVmMatches(binding,vm.vmId) || !valid()) throw Error('binding-changed');
+    const ws=await connect(buildNoiseUrl(vm,device.noise_host,false),
+      {Authorization:'Bearer '+vm.vmAuthToken},{timeoutMs:8000});
+    try {
+      const link=await open(ws,{timeoutMs:8000});
+      if (!valid()) throw Error('attempt-changed');
+      const nodeId='gadget-'+device.device_id.replaceAll(':','').slice(-6);
+      const response=await link.request({method:'POST',path:'/chat/stream',service:ServiceType.SERVICE_DAEMON,
+        headers:[{key:'Content-Type',value:'application/json'},{key:'x-request-id',value:randomUUID()},{key:'x-app-id',value:'musegadget'}],
+        body:Buffer.from(JSON.stringify({message,session_id:sessionId,output_modality:'text',device_id:nodeId})),
+        timeoutMs:10000,maxBytes:1048576});
+      if (response.status!==200 || JSON.parse(response.body.toString()).ok!==true) throw Error('unconfirmed');
+    } finally { ws.close(); }
+  };
+}
+
+export function sdkSender(path, run=promisify(execFile)) {
+  return async ({sessionId,message})=>{
+    if (!isAbsolute(path)) throw Error('invalid-sdk-path');
+    await run(path,['send-user-msg','--session-id',sessionId,message],
+      {shell:false,windowsHide:true,timeout:30000,maxBuffer:65536});
+  };
+}
+
+export function sideChatOptions(env=process.env) {
+  const {OMNIMUSE_SIDE_CHAT_BINDING:pin, OMNIMUSE_GADGET_CLI:cli}=env;
+  if (!pin && !cli) return {};
+  if (!/^[0-9a-f-]{36}$/i.test(pin || '') || (cli && !isAbsolute(cli))) throw Error('invalid-side-chat-config');
+  return {sideChatBinding:pin,sideChatSender:cli ? sdkSender(cli) : null};
+}
+
+export function createSideChats({ledger,store,bindingId,send}) {
+  function enabled(b) {
+    const pin=typeof bindingId==='function' ? bindingId() : bindingId;
+    return Boolean(b && send && (pin ? b.bindingId===pin : b.sideChatOptIn===true) && b.isPrimary && b.ownerMemberId==='owner' &&
+      b.status==='ready' && b.backgroundReplyVerified && !b.profileDisabled && !b.intakePaused);
+  }
+  async function notify(taskId,attemptId,event='claim') {
+    const state=ledger.load(), task=state.tasks.find(t=>t.taskId===taskId);
+    const a=task?.attempts.find(t=>t.attemptId===attemptId);
+    if (!a?.sessionId) return null;
+    const b=store.getActiveBindingForWorker(a.worker);
+    if (!enabled(b) || state.paused.active || b.bindingId!==a.bindingId || b.generation!==a.generation ||
+        task.ownerMemberId!=='owner' || task.executorMemberId!=='owner' || task.grantId || task.roomId ||
+        a.attemptId!==task.currentAttemptId || a.stopState!=='none' ||
+        a.status!==(event==='claim'?'queued':'in_progress')) return {sent:false,reason:'side-chat-inactive'};
+    const command=event==='claim'?'task.claim':'task.resume';
+    const request={command,taskId,attemptId,sessionId:a.sessionId};
+    const message='OmniMuse 獨立工作對話。只處理此項，不輪詢其他工作。使用已安裝的 OmniMuse 技能與綁定 '+b.bindingId+
+      '，以固定 commandKey '+command+':'+attemptId+' 呼叫 '+JSON.stringify(request)+
+      '。收到成功回執後才執行。後續指令都必須帶上同一組 taskId、attemptId、sessionId。用 task.complete 交件。不得擴權或自行外發。';
+    try {
+      const valid=()=>{
+        const snapshot=ledger.load();
+        const fresh=snapshot.tasks.find(t=>t.taskId===taskId);
+        const current=fresh?.attempts.find(t=>t.attemptId===fresh.currentAttemptId);
+        const live=store.getActiveBindingForWorker(a.worker);
+        return enabled(live) && live.identityKey===b.identityKey && live.generation===a.generation &&
+          !snapshot.paused.active && current?.attemptId===attemptId && current.sessionId===a.sessionId &&
+          current.status===a.status && current.stopState==='none';
+      };
+      await send({sessionId:a.sessionId,message,binding:b,valid});
+    } catch {
+      ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event});
+      return {sent:false,reason:'side-chat-unconfirmed'};
+    }
+    ledger.appendEvent('side-chat-notified',{taskId,attemptId,event});
+    return {sent:true,channel:'side-chat'};
+  }
+  return {enabled,notify};
+}

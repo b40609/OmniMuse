@@ -542,3 +542,35 @@ test('CipherState rejects tampered ciphertext and poisons state', () => {
   assert.throws(() => dec.decryptWithAd(Buffer.from('ad'), tampered), /decrypt failed/);
   assert.throws(() => dec.decryptWithAd(Buffer.from('ad'), ct), /poisoned/);
 });
+
+test('side chat: paired adapter checks owner before transport and again before sending',async()=>{
+  const {pairedSender,sideChatOptions,sdkSender}=await import('./side-chats.mjs');
+  const vmId='synthetic',sessionId='09a0fceb-325f-4d4c-90c6-ff0011223344';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const store={getWorker:()=>({preferred_vm_id:vmId,device_id:'hatch-link:00:11:22:33:44:55',noise_host:'test.muse.ai'})};
+  let valid=true,closed=0;
+  const posts=[];
+  const send=pairedSender(store,{
+    lookup:async()=>({ok:true,vm:{vmId}}),
+    connect:async()=>({close:()=>closed++}),
+    open:async()=>({request:async req=>{
+      assert.equal(req.path,'/chat/stream');
+      assert.equal(req.method,'POST');
+      posts.push(JSON.parse(req.body.toString()));
+      return {status:200,body:Buffer.from('{"ok":true}')};
+    }})
+  });
+  const input={binding,sessionId,message:'synthetic',valid:()=>valid};
+  await send(input);
+  assert.deepEqual(posts,[{message:'synthetic',session_id:sessionId,output_modality:'text',device_id:'gadget-334455'}]);
+  await assert.rejects(send({...input,binding:{...binding,identityKey:'wrong'}}));
+  let checks=0;
+  await assert.rejects(send({...input,valid:()=>++checks<3}));
+  assert.equal(closed,2);assert.equal(posts.length,1);
+  assert.deepEqual(sideChatOptions({}),{});
+  assert.throws(()=>sideChatOptions({OMNIMUSE_GADGET_CLI:'relative'}));
+  await sdkSender(process.execPath,async(path,args,opts)=>{
+    assert.deepEqual(args,['send-user-msg','--session-id',sessionId,'synthetic']);
+    assert.equal(opts.shell,false);
+  })(input);
+});

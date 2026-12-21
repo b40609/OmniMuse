@@ -24,7 +24,9 @@ On any `OMNIMUSE_WAKE` event for this binding:
      "$TASK_ID" "$ATTEMPT_ID" "$STOP_NONCE" \
      | python3 ~/.config/omnimuse-native/client.py --binding "$BINDING_ID" command --key "quiescent:$ATTEMPT_ID:$STOP_NONCE"
    ```
-4. **Claim and execute in-scope work (`queuedTasks` or `resumedTasks`)**:
+4. **Independent conversations**: For a targeted OmniMuse side-chat notice, skip general polling. Use exactly its taskId, attemptId and sessionId on every command. Call task.claim before starting, or task.resume for a follow-up on the same attempt. Use only the returned work. Never open a replacement or retry an uncertain send. On a mismatch, stop and report it. The main conversation may use team.open for independent assignments when enabled, and team.brief for progress.
+
+5. **Claim and execute in-scope work (`queuedTasks` or `resumedTasks`)**:
    - Only `queuedTasks[0]` offers a new assignment. An empty `team.jobs` does not mean the queue is empty. Never claim a task from a status inquiry. Resume already claimed work without creating another assignment.
    - Claim a `queued` task with a stable key before executing:
    ```sh
@@ -49,7 +51,7 @@ On any `OMNIMUSE_WAKE` event for this binding:
      | python3 ~/.config/omnimuse-native/client.py --binding "$BINDING_ID" command --key "complete:$ATTEMPT_ID"
    ```
 
-5. If the successful completion response says `nextAction: poll`, poll again, handle stop requests first and process the next authorized task independently. Do not carry over the previous answer or send another copy of it. Never use a progress inquiry to start this loop.
+6. If the successful completion response says `nextAction: poll`, poll again, handle stop requests first and process the next authorized task independently. Do not carry over the previous answer or send another copy of it. Never use a progress inquiry to start this loop.
 
 ## Security and Revocation Rules
 

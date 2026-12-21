@@ -473,6 +473,7 @@ export class OrchestratorLedger {
       allowedWorkerIds = null,
       grantsByWorker = null,
       batch = null,
+      sideChat = false,
       workspace = null,
       sourcePin = null,
       team = null,
@@ -548,6 +549,7 @@ export class OrchestratorLedger {
     const attempt = {
       attemptId,
       sequence: 1,
+      ...(sideChat && isOwner && !isCrossMember && !decision.grantId && !parentTaskId ? {sessionId:randomUUID()} : {}),
       worker: decision.target,
       ...this.recipient(decision.target, input),
       ...(isOwner && decision.routeReason === 'background-offload-to-secondary' &&
@@ -1253,6 +1255,7 @@ export class OrchestratorLedger {
       progressShareable: true,
       routeReason: 'operator-revision',
       revisionNo,
+      ...(currentAttempt.sessionId && targetWorkerId===currentAttempt.worker ? {sessionId:currentAttempt.sessionId} : {}),
       revisionFromAttemptId: currentAttempt.attemptId,
       revisionFeedback: revisionRecord.feedback,
       externalRef: null,

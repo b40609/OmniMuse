@@ -354,6 +354,11 @@ export function buildUiClientScript(labelsJson) {
       '" data-previous="' + esc(p?.alias) + '">儲存暱稱</button></details>' : '';
     const gadget = state.summary.gadgetIdentity?.[id];
     const gadgetSync = isReadyBinding(b) ? (
+      (b.isPrimary && (b.canChooseSideChat || b.sideChatOptIn) ?
+        '<details class="inline-details"><summary>獨立工作對話 · '+(b.sideChatOptIn?'已開啟':'已關閉')+'</summary>'+
+        '<p>新交辦各自開啟 Muse 對話，補充和修訂沿用該對話。既有排隊工作不重送。</p>'+
+        '<button class="btn-secondary" data-act="side-chat" data-worker="'+esc(id)+'" data-binding="'+esc(b.bindingId)+
+        '" data-next="'+(b.sideChatOptIn?'0':'1')+'">'+(b.sideChatOptIn?'停止新增獨立對話':'開啟獨立工作對話')+'</button></details>' : '')+
       '<div class="action-cluster">' +
       '<button class="btn-secondary" data-act="intake" data-worker="'+esc(id)+'" data-binding="'+esc(b.bindingId)+
         '" data-next="'+(b.intakePaused?'0':'1')+'">'+(b.intakePaused?'恢復接單':'暫停接單')+'</button>' +
@@ -582,10 +587,10 @@ export function buildUiClientScript(labelsJson) {
     if (!isReadyBinding(b)) return '尚未連接';
     if (b.intakePaused) return '接單已暫停';
     if (!b.recentContact) return '近期無回報';
-    return b.waitingForPoll ? '等待查收' : '在線';
+    return b.sideChatEnabled ? '獨立對話' : b.waitingForPoll ? '等待查收' : '在線';
   }
   function isLiveBinding(b) {
-    return !!(isReadyBinding(b) && !b.intakePaused && b.recentContact && !b.waitingForPoll);
+    return !!(isReadyBinding(b) && !b.intakePaused && b.recentContact && (b.sideChatEnabled || !b.waitingForPoll));
   }
   function ownWorkers() {
     const map = state.summary?.workers || {};
@@ -3681,7 +3686,9 @@ export function buildUiClientScript(labelsJson) {
       state.composer.lastNote = res.deduplicated ? '已找到同一請求回執，未重複建立任務。' : '已建立追蹤任務，可到「任務」查看即時進度。';
       state.selectedTaskId = res.task?.taskId || state.selectedTaskId;
       state.composerOpen = false;
-      showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
+      if (res.attempt?.sessionId && !res.deduplicated && !res.doorbell?.sent)
+        pushAlert('已建單，獨立對話通知未確認','請先核對進度，避免重複交辦。','warn');
+      else showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
       await refreshAll();
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500;
@@ -5003,6 +5010,15 @@ export function buildUiClientScript(labelsJson) {
         await refreshAll();
         showToast('已移除本機同步憑證');
       } catch (err) { pushAlert('無法移除憑證', err.message, 'warn'); }
+    } else if (act==='side-chat') {
+      const enabled=el.dataset.next==='1';
+      if (enabled && !confirm('允許新交辦在這位 Muse 開啟獨立對話並傳送取件通知？既有排隊工作不重送。')) return;
+      try {
+        await api('/native/side-chat',{method:'POST',body:{workerId:el.dataset.worker,bindingId:el.dataset.binding,
+          previous:!enabled,enabled,confirm:enabled}});
+        await refreshAll();
+        showToast(enabled?'新交辦將使用獨立對話':'已停止新增獨立對話');
+      } catch(err) { pushAlert('獨立對話設定未更新',err.message,'warn'); }
     } else if (act==='profile-sync') {
       const enabled=el.dataset.enabled==='1';
       if (!confirm(enabled?'允許下次接入時同步個人資料？目前仍須等待來源回應。':
