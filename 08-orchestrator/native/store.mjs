@@ -54,12 +54,27 @@ function atomicWriteJson(filePath, value) {
   replaceFile(tmp, filePath);
 }
 
+// Local operator holds survive restarts without mutating or resubmitting any task.
+function readHolds(dir) {
+  if (!dir) return new Set();
+  let ids;
+  try { ids = JSON.parse(readFileSync(join(dir, 'queue-holds.json'), 'utf8')); }
+  catch (err) {
+    if (err.code === 'ENOENT') return new Set();
+    throw err;
+  }
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim()))
+    throw Error('invalid-queue-holds');
+  return new Set(ids);
+}
+
 export class NativeProtocolStore {
   constructor(dataDir) {
     if (!dataDir || typeof dataDir !== 'string') {
       throw new Error('NativeProtocolStore requires dataDir');
     }
     this.dataDir = dataDir;
+    this.queueHolds = readHolds(dataDir);
     this.statePath = join(dataDir, 'native-protocol.json');
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   }

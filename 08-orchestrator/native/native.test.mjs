@@ -89,7 +89,7 @@ test('suppressed wake rechecks the same owner queue head once and respects all f
     () => { ledger.tasks[0].grantId = 'expired'; }, () => { ledger.tasks[0].ownerMemberId = 'other'; },
   ]) {
     reset();
-    assert.equal((await ring()).reason, 'worker-already-awake');
+    assert.equal((await ring()).reason, 'detector-online');
     time += 60_000;
     change();
     await protocol.recheckDoorbells();
@@ -110,6 +110,37 @@ test('suppressed wake rechecks the same owner queue head once and respects all f
   time += 16 * 60_000;
   await protocol.recheckDoorbells();
   assert.deepEqual(sent, ['one']);
+});
+
+test('a live detector without a poll receives one bounded recovery signal, never extra mail',async()=>{
+  for(const polled of [false,true]){
+    let time=Date.parse('2026-12-21T00:00:00Z');
+    const bindingId='00000000-0000-0000-0000-000000000001';
+    const b={bindingId,generation:1,workerId:'omi',ownerMemberId:'owner',status:'ready',backgroundReplyVerified:true};
+    const state={bindings:{[bindingId]:b}};
+    const task={taskId:'one',currentAttemptId:'a',ownerMemberId:'owner',status:'queued',
+      attempts:[{attemptId:'a',worker:'omi',stopState:'none',status:'queued',createdAt:new Date(time).toISOString()}]};
+    const protocol=createNativeMuseProtocol({now:()=>time,store:{getActiveBindingForWorker:()=>b,
+      publicBinding:v=>v,load:()=>state,mutate:fn=>fn(state)},ledger:{load:()=>({tasks:[task]})},
+      doorbellConfig:()=>assert.fail('unexpected mail')});
+    async function signal(){
+      let ref;
+      await protocol.handlePublicRequest({method:'GET',url:'/api/omnimuse/v1/signal',headers:{'x-omnimuse-binding':bindingId}},
+        {writeHead(status){assert.equal(status,200)},end(data){ref=JSON.parse(data).signal?.reference}});
+      assert.ok(ref);
+      return ref;
+    }
+    const first=await signal();
+    assert.equal((await protocol.maybeRingDoorbell('omi','one')).reason,'detector-online');
+    time+=60_000;
+    if(polled) b.lastPollAt=new Date(time).toISOString();
+    assert.equal(await signal(),first);
+    await protocol.recheckDoorbells();
+    const next=await signal();
+    assert.equal(next===first,polled);
+    await protocol.recheckDoorbells();
+    assert.equal(await signal(),next);
+  }
 });
 
 function makeTempDir(prefix) {

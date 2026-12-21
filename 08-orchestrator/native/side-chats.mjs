@@ -56,7 +56,7 @@ export function createSideChats({ledger,store,bindingId,send}) {
   function fallback(taskId,attemptId,reason) {
     const state=ledger.load(),task=state.tasks.find(t=>t.taskId===taskId);
     const a=task?.attempts.find(v=>v.attemptId===attemptId);
-    if (!a?.interactive || !a.sessionId || !a.claimDeadline || a.externalRef ||
+    if (store.queueHolds?.has(attemptId) || !a?.interactive || !a.sessionId || !a.claimDeadline || a.externalRef ||
         task.currentAttemptId!==attemptId || task.status!=='queued' || a.status!=='queued' ||
         a.stopState!=='none' || state.paused.active || task.grantId || a.grantId ||
         task.ownerMemberId!=='owner' || task.executorMemberId!=='owner') return false;
@@ -89,6 +89,7 @@ export function createSideChats({ledger,store,bindingId,send}) {
   async function notify(taskId,attemptId,event='claim') {
     const state=ledger.load(), task=state.tasks.find(t=>t.taskId===taskId);
     const a=task?.attempts.find(t=>t.attemptId===attemptId);
+    if (store.queueHolds?.has(attemptId)) return {sent:false,reason:'attempt-on-hold'};
     if (!a?.sessionId) return null;
     const b=store.getActiveBindingForWorker(a.worker);
     if (!enabled(b) || state.paused.active || b.bindingId!==a.bindingId || b.generation!==a.generation ||
