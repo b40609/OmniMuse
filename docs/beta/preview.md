@@ -26,3 +26,14 @@
 請記下裝置與瀏覽器、從哪一頁開始、操作步驟、預期及實際結果。請勿公開私人對話、配對資料、內網網址或未遮蔽的個人畫面。
 
 [回到首頁](../../README.md) · [自架方式](../../07-paperclip/service/README.md) · [真人首用驗收](../../08-orchestrator/HUMAN-ACCEPTANCE.md)
+
+## 維護者建立內部試用包
+
+在 Windows 使用 Node.js 26、Python 3.11 以上與已安裝 WebKit 的 Playwright。從專案根目錄執行，輸出目錄必須是專案外的新目錄。
+
+~~~powershell
+python -B 08-orchestrator/verify-package.py
+python -B 08-orchestrator/pack-demo.py (Join-Path $env:LOCALAPPDATA ("OmniMuse/demo-" + (Get-Date -Format yyyyMMdd-HHmmss)))
+~~~
+
+打包器只讀取目前 Git 提交的 [明列檔案](../../08-orchestrator/demo-files.txt)，未提交的變更不會入包。試用包會替換兩處私網預設值，檢查已知私人路徑和識別碼。解壓後通過 Windows 啟動器、暖色及深色示範才會輸出 ZIP。保留同目錄的 manifest.txt 和測試紀錄，失敗時查閱對應的 log。試用包仍含工作室照片、頭像和品牌圖形，僅供內部驗收。

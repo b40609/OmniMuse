@@ -9,6 +9,7 @@ from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parent
 check_mobile = runpy.run_path(str(root / "verify-mobile-ui.py"))["check_studio_mobile"]
+demo_root = Path(os.environ.get("OMNI_VERIFY_DEMO_ROOT", root.parent)) / "08-orchestrator"
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 if out:
     out.mkdir(parents=True, exist_ok=True)
@@ -16,7 +17,7 @@ if out:
 
 @contextmanager
 def preview():
-    server = subprocess.Popen(["node", "serve-isolated-preview.mjs"], cwd=root, stdout=subprocess.PIPE,
+    server = subprocess.Popen(["node", "serve-isolated-preview.mjs"], cwd=demo_root, stdout=subprocess.PIPE,
                               env={**os.environ, "OMNI_PREVIEW_PORT": "0", "OMNIMUSE_ORIGINALS_DIR": "invalid-relative-path"})
     try:
         url = server.stdout.readline().decode().strip()
