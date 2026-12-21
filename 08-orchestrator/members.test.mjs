@@ -3000,3 +3000,65 @@ test('an ACP fallback with no successor emits another distinct reminder after 40
   assert.equal(await signal(),undefined);
   assert.equal(ledger.getTask(task.taskId).attempts.length,1);
 });
+
+test('interrupted ACP fallback asks only for an existing receipt, never repeats the work',async t=>{
+  const {srv,w,submit,publicHost,owner}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const signal=async()=> (await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}})).json.signal?.reference;
+  const {ledger}=srv.handler;
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal(await signal(),undefined);
+  const age=ms=>{
+    const state=ledger.load();
+    state.tasks.at(-1).attempts[0].updatedAt=new Date(Date.now()-ms).toISOString();
+    ledger.save(state);
+  };
+  age(16000);
+  const ref=await signal();
+  assert.ok(ref);
+  assert.equal(await signal(),ref);
+  const poll=await w.poll();
+  assert.deepEqual(poll.pendingReceipts,[ids]);
+  assert.deepEqual(poll.queuedTasks,[]);
+  assert.deepEqual(poll.resumedTasks,[]);
+  assert.equal(poll.claimRequest,undefined);
+  assert.doesNotMatch(JSON.stringify(poll),/promptBody|T3 ACP: 中文/);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  await owner('pause',{reason:'hold'});
+  assert.equal(await signal(),undefined);
+  assert.equal((await w.poll()).pendingReceipts,undefined);
+  await owner('resume',{});
+  age(61000);
+  assert.ok(await signal());
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'已完成'})).status,200);
+  assert.equal((await w.poll()).pendingReceipts,undefined);
+  assert.equal(ledger.getTask(task.taskId).attempts.length,1);
+});
+
+test('ACP fallback resolves a supplement before requesting a missing receipt',async t=>{
+  const {w,submit,owner,srv}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const claim=await w.cmd('task.claim',ids);
+  assert.match(claim.json.instruction,/task.complete/);
+  const id=crypto.randomUUID();
+  assert.equal((await owner('tasks/'+ids.taskId+'/supplement',{
+    ...ids,id,text:'僅核對原結果',previous:null,bindingId:w.bindingId
+  })).status,200);
+  const {ledger}=srv.handler;
+  const state=ledger.load();
+  state.tasks.at(-1).attempts[0].updatedAt=new Date(Date.now()-61000).toISOString();
+  ledger.save(state);
+  const poll=await w.poll();
+  assert.match(poll.instruction,/task.progress/);
+  assert.equal(poll.resumedTasks[0].supplements[0].id,id);
+  assert.equal(poll.pendingReceipts,undefined);
+  assert.equal(poll.claimRequest,undefined);
+  const complete={...ids,summary:'已核對'};
+  assert.equal((await w.cmd('task.complete',complete)).status,409);
+  assert.equal((await w.cmd('task.progress',{...ids,supplement:{id,status:'accepted',reason:'只核對'}})).status,200);
+  assert.equal((await w.cmd('task.complete',complete)).status,200);
+  assert.equal(ledger.getTask(ids.taskId).attempts.length,1);
+});

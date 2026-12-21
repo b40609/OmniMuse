@@ -185,6 +185,22 @@ function pendingSupplements(task, cur, binding) {
   return (cur.supplements || []).filter(s=>s.status === 'pending');
 }
 
+// An interrupted wake can lose its context immediately after claim. Ask only
+// for an existing result. Never repeat a prompt, action or claim on this path.
+function pendingReceipt(task, cur, binding, nowMs) {
+  if (!cur.interactive || !cur.fallbackReason || cur.sessionId || cur.stopState !== 'none' ||
+      !binding.backgroundReplyVerified || binding.intakePaused || binding.status !== 'ready' ||
+      task.ownerMemberId!==OWNER_MEMBER_ID || binding.ownerMemberId!==OWNER_MEMBER_ID ||
+      task.executorMemberId!==OWNER_MEMBER_ID || task.grantId || cur.grantId || task.pendingQuestion ||
+      task.team || task.teamRoot || task.roomId || task.roomReview || cur.automatic ||
+      task.status!=='in_progress' || cur.status!=='in_progress' ||
+      cur.externalRef?.bindingId!==binding.bindingId || cur.externalRef.generation!==binding.generation ||
+      pendingSupplements(task,cur,binding).length || task.answeredQuestions?.some(q=>!q.consumedAt)) return null;
+  const age=nowMs-Date.parse(cur.updatedAt);
+  if (!(age>=15_000)) return null;
+  return age < 60_000 ? 0 : age < 180_000 ? 1 : 2 + Math.floor((age-180_000)/300_000);
+}
+
 function nativePrompt(task, attempt) {
   const prompt = buildTaskPromptBody(task, attempt);
   if (/翻譯|翻成|潤飾|改寫|改錯字|逐字抄/u.test(task.prompt)) return prompt;
@@ -238,6 +254,8 @@ function computeSignalReference({ binding, state, head, queueSince, observedAt, 
     } else if (task === head) {
       tokens.push(`queued:${task.taskId}:${cur.attemptId}:${queueRetry(cur.interactive)}` + (recovery ? ':recheck' : ''));
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
+      const receipt=pendingReceipt(task,cur,binding,nowMs);
+      if (receipt!==null) tokens.push('receipt:'+cur.attemptId+':'+cur.updatedAt+':'+receipt);
       for (const change of pendingSupplements(task,cur,binding))
         tokens.push('supplement:' + change.id + ':' + retry(change.at));
       const answer = resumeAnswers(task, cur, binding, memberStore, nowMs).at(-1);
@@ -374,6 +392,7 @@ export function createNativeMuseProtocol({
     const queuedTasks = [];
     const head = queueHead(ledgerState, binding, nowMs);
     const resumedTasks = [];
+    const pendingReceipts = [];
     const stopRequests = [];
     const delegatedResults = [];
 
@@ -431,6 +450,8 @@ export function createNativeMuseProtocol({
       } else {
         const unconsumed = resumeAnswers(task, cur, binding, memberStore, nowMs);
         const supplements = pendingSupplements(task,cur,binding);
+        if (pendingReceipt(task,cur,binding,nowMs)!==null)
+          pendingReceipts.push({taskId:task.taskId,attemptId:cur.attemptId});
         if (unconsumed.length > 0 || supplements.length) {
           resumedTasks.push({
             taskId: task.taskId,
@@ -448,6 +469,13 @@ export function createNativeMuseProtocol({
     }
 
     const response = {
+      ...(pendingReceipts.length && !stopRequests.length && !queuedTasks.length && !resumedTasks.length ? {
+        pendingReceipts,
+        instruction:'本件已接單。僅核對原執行結果，不得重新 claim、重做或對外操作。已有結果時用原 taskId、attemptId 和穩定 commandKey 呼叫 task.complete。結果未知時保留原狀，勿猜測或代填。',
+      } : {}),
+      ...(resumedTasks.some(item=>item.supplements?.length) && !stopRequests.length && !queuedTasks.length ? {
+        instruction:'對 resumedTasks 中有待處理補充的原工作，先核對授權及已完成的步驟，勿重新接單或重做。用原 taskId、attemptId 呼叫 task.progress，附 supplement 物件，填入該補充的 id、status（accepted 或 declined）及 reason。處理完補充再交件。',
+      } : {}),
       ...(queuedTasks.length && !stopRequests.length ? {
         nextAction: 'task.claim',
         claimRequest: {
@@ -732,6 +760,9 @@ export function createNativeMuseProtocol({
               nativeMessage:'Optional existing assistant message created at or after claimedAt only. Use {id,version} from authorized history for identical text. Never send a message for verification.'}:{})
           }}:{}),
         promptBody: delivery(updated.task, updated.attempt, nowMs),
+        ...(attempt.interactive && attempt.fallbackReason && !attempt.sessionId && !task.team ? {
+          instruction:'本件已接單。依 promptBody 在授權範圍內處理，直接用原 taskId、attemptId 呼叫 task.complete，將完整答案放在 summary。遇到待決事項用 task.ask。不要另發訊息或重複執行。',
+        } : {}),
         ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
       });
     }
@@ -1174,7 +1205,8 @@ export function createNativeMuseProtocol({
         const auth = oauth.authenticateBearer(req.headers.authorization, nowMs);
         const body = await readBody(req, MAX_API_BODY);
         const response=handlePoll(auth, body, nowMs);
-        if (response.queuedTasks.length) observeTransport(auth,'poll',response.queuedTasks.length,response.queuedTasks[0]);
+        const offered=response.queuedTasks[0] ?? response.resumedTasks[0] ?? response.pendingReceipts?.[0];
+        if (offered) observeTransport(auth,'poll',response.queuedTasks.length,offered);
         sendJson(res, 200, response);
         return true;
       }

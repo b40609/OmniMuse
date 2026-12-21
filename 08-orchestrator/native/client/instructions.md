@@ -27,6 +27,7 @@ On any `OMNIMUSE_WAKE` event for this binding:
 4. **Independent conversations**: For a targeted OmniMuse side-chat notice, skip general polling. Use exactly its taskId, attemptId and sessionId on every command. Call task.claim before starting, or task.resume for a follow-up on the same attempt. Use only the returned work. Never open a replacement or retry an uncertain send. On a mismatch, stop and report it. The main conversation may use team.open for independent assignments when enabled, and team.brief for progress.
 
 5. **Claim and execute in-scope work (`queuedTasks` or `resumedTasks`)**:
+   - Entries in `pendingReceipts` only request a missing result. Never claim or execute them again. If you already have the verified result for that exact task and attempt, submit it with the original completion key and identical summary. If unknown, leave it pending. Never send a separate message.
    - Only `queuedTasks[0]` offers a new assignment. An empty `team.jobs` does not mean the queue is empty. Never claim a task from a status inquiry. Resume already claimed work without creating another assignment.
    - Claim a `queued` task with a stable key before executing:
    ```sh
