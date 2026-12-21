@@ -212,7 +212,8 @@ export function buildUiClientScript(labelsJson) {
     const profile = profileFor(id) || web;
     const name = workerLabel(id);
     const cls = large ? 'avatar-svg avatar-lg' : 'avatar-svg';
-    const image = profile?.avatar;
+    const isMochi = String(id || '').toLowerCase() === 'mochi' || /麻糬/.test(name);
+    const image = isMochi ? null : profile?.avatar;
     if (image && /^data:image\\/(png|jpeg|webp);base64,/.test(image)) {
       return '<img class="' + cls + '" src="' + esc(image) + '" alt="' + esc(name) +
         (web ? ' 的 Muse 網頁頭像' : ' 的原生頭像') + '">';
@@ -544,8 +545,8 @@ export function buildUiClientScript(labelsJson) {
     state.toastTimer = setTimeout(() => { state.toast = ''; renderToastOnly(); }, 2400);
   }
 
-  function pushAlert(title, detail, kind, taskId) {
-    state.alerts = [{ id: String(Date.now()) + Math.random(), title, detail: detail || '', kind: kind || 'warn', taskId: taskId || null }, ...state.alerts].slice(0, 2);
+  function pushAlert(title, detail, kind, taskId, key) {
+    state.alerts = [{ id: String(Date.now()) + Math.random(), title, detail: detail || '', kind: kind || 'warn', taskId: taskId || null, key: key || null }, ...state.alerts].slice(0, 2);
     render();
   }
 
@@ -583,10 +584,16 @@ export function buildUiClientScript(labelsJson) {
   function isReadyBinding(b) {
     return !!(b && b.ownerMemberId === 'owner' && b.status === 'ready' && b.backgroundReplyVerified === true);
   }
+  function contactAgeMin(b) {
+    const t = Date.parse(b?.lastSignalAt || b?.lastPollAt || '');
+    return Number.isNaN(t) ? Infinity : (Date.now() - t) / 60000;
+  }
   function connectionLabel(b) {
     if (!isReadyBinding(b)) return '尚未連接';
     if (b.intakePaused) return '接單已暫停';
-    if (!b.recentContact) return '近期無回報';
+    const age = contactAgeMin(b);
+    if (age > 120) return '近期無回報';
+    if (age > 30) return '待回報';
     return b.sideChatEnabled ? '獨立對話' : b.waitingForPoll ? '等待查收' : '在線';
   }
   function isLiveBinding(b) {
@@ -607,6 +614,7 @@ export function buildUiClientScript(labelsJson) {
   }
   function workerLabel(id) {
     if (!id) return '未指定';
+    if (id === primaryId()) return 'Omi';
     const w = state.summary?.workers?.[id];
     const profile = profileFor(id);
     if (profile?.alias) return profile.alias;
@@ -812,6 +820,8 @@ export function buildUiClientScript(labelsJson) {
       }
       const priorStatus = new Map((state.tasks || []).map(t => [t.taskId, t.status]));
       state.tasks = tasksRes.tasks || [];
+      const pb = activeBinding(primaryId());
+      state.alerts = state.alerts.filter(a => !(a.key === 'pairing' && isReadyBinding(pb) && pb.identityKey));
       state.alerts = state.alerts.filter(a => !a.taskId ||
         !state.tasks.some(t => t.taskId === a.taskId && ['done','blocked','failed','stopped','cancelled'].includes(t.status)));
       const justDone = state.tasks.filter(t => t.status === 'done' && priorStatus.has(t.taskId) && priorStatus.get(t.taskId) !== 'done');
@@ -2584,21 +2594,24 @@ export function buildUiClientScript(labelsJson) {
         ).length;
         const lastRaw = b?.lastSignalAt || b?.lastPollAt || null;
         const lastLabel = lastRaw ? (Date.now() - Date.parse(lastRaw) < 120000 ? '剛剛回報' : fmtTimeShort(lastRaw) + ' 回報') : '';
-        const dotCls = live ? 'live' : rdy ? 'idle' : 'off';
+        const ageMin = contactAgeMin(b);
+        const fresh = rdy && ageMin <= 30;
+        const stale = rdy && ageMin > 120;
+        const dotCls = (live || fresh) ? 'live' : rdy ? 'idle' : 'off';
 
-        const line1 = '<div class="asst-line ' + (live ? 'ok' : rdy ? 'warn' : 'muted') + '">' +
+        const line1 = '<div class="asst-line ' + ((live || fresh) ? 'ok' : stale ? 'warn' : 'muted') + '">' +
           '<span class="asst-dot-box" aria-hidden="true"><span class="asst-dot ' + dotCls + '"></span></span>' +
-          '<span>' + (live ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? connectionLabel(b) + ' · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
+          '<span>' + ((live || fresh) ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? connectionLabel(b) + ' · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
 
         const line2 = b?.identityKey
           ? '<div class="asst-line ok"><span class="asst-ico">' + ICONS.check + '</span><span>身分已驗證</span></div>'
-          : (rdy && !live && !b.intakePaused
+          : (stale && !b.intakePaused
               ? '<div class="asst-line warn"><span class="asst-ico">' + ICONS.moon + '</span><span>請確認助理是否仍能接收任務</span></div>'
               : '<div class="asst-line muted"><span class="asst-ico">' + ICONS.circle + '</span><span>' + (rdy ? '僅任務配對 · 未綁官方 Gadget' : '尚未完成身分驗證') + '</span></div>');
 
         const line3 = activeCount > 0
           ? '<div class="asst-line ink"><span class="asst-ico">' + ICONS.tasks + '</span><span>正在處理 ' + activeCount + ' 項任務</span></div>'
-          : (web ? '<div class="asst-line muted"><span class="asst-ico">' + ICONS.globe + '</span><span>頭像來自 Muse 網頁（' + esc(web.name || web.alias || '') + '）</span></div>' : '');
+          : '';
 
         const primaryBtn = rdy
           ? '<button type="button" class="btn-primary asst-main-btn" data-act="pin-and-home" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">派工作</button>'
@@ -2622,7 +2635,7 @@ export function buildUiClientScript(labelsJson) {
               '<div class="asst-name-row"><strong>' + esc(workerLabel(w.id)) + '</strong>' +
                 (isPrimary ? '<span class="status-tag">主助理</span>' : (b?.automatic ? '<span class="status-tag">自動分工</span>' : '')) +
               '</div>' +
-              '<p class="muted">' + esc(w.specialty || (isPrimary ? '報價與策略助理' : '自有助理')) + '</p>' +
+              '<p class="muted">' + esc(isPrimary ? '主控助理' : (w.specialty || '自有助理')) + '</p>' +
             '</div>' +
           '</div>' +
           '<div class="asst-status-lines">' + line1 + line2 + line3 + '</div>' +
@@ -3580,7 +3593,7 @@ export function buildUiClientScript(labelsJson) {
       else state.sheet = 'pair-wizard';
       await refreshAll();
     } catch (err) {
-      pushAlert('無法產生連接指令', err.message, 'danger');
+      const cur = activeBinding(workerId); if (!(isReadyBinding(cur) && cur.identityKey)) pushAlert('無法產生連接指令', err.message, 'danger', null, 'pairing');
     }
   }
 
