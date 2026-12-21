@@ -1622,7 +1622,11 @@ export function buildUiClientScript(labelsJson) {
               '</div>' +
               (previewData
                 ? '<div class="alert-banner ok mt-md" id="workspace-preview"><div class="alert-body"><strong>已預覽本次附加範圍（記憶模式：' + esc(previewData.mode || state.summary?.desk?.mode || 'normal') + '）</strong>' +
-                    (previewData.preview.length ? previewData.preview.map(r => '<p>' + esc(r.field) + ' · ' + esc(r.value) + '</p>').join('') : '<p>沒有附加資料</p>') +
+                    (previewData.preview.length ? previewData.preview.map(r => {
+                      const source = {personal:'個人偏好', assistant:'助理偏好', project:'專案偏好', once:'僅限本次', decision:'已確認事項', reference:'正式參考'}[r.scope];
+                      return '<p>' + esc(source || '其他來源') + ' · ' + esc(r.field) + ' · ' + esc(r.value) + '</p>';
+                    }).join('') : '<p>沒有附加資料</p>') +
+                    (draft.once.trim() ? '<p>本次做法優先於同欄位的偏好，不會改寫原設定。</p>' : '') +
                     '<p>僅供指定的自有助理，禁止轉交。</p>' +
                   '</div></div>'
                 : '<p class="muted mt-sm">目前不會自動附加任何工作偏好或正式參考；按上方按鈕預覽確認後才會帶入。</p>') +

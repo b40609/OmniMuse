@@ -434,3 +434,30 @@ test('D13.02 D07.03 追蹤防重複、確認及停止',()=>{
  change('ack',{id,key});assert.equal(view().tracks[0].changed,false);
  change('stopTrack',{id});assert.deepEqual(view().tracks,[]);
 });
+
+test('D06.02 D12.02 D12.09 逐欄核對偏好來源、單次覆寫、還原與過期',()=>{
+  const {pair,ctx,view,change,advance}=fixture();
+  const who=pair(), other=pair('muse-trial');
+  const fields=['格式','語言','核對方式','其他'];
+  const read=(options={})=>resolveRequest(ctx(),{...who,project:'甲',...options}).preview;
+  for (const scope of ['personal','assistant','project']) {
+    for (const field of fields) {
+      change('rule',{...who,scope,field,project:scope==='project'?'甲':'',value:scope+field});
+    }
+    assert.deepEqual(read(),fields.map(field=>({scope,field,value:scope+field})));
+  }
+  assert.deepEqual(read(other),[]);
+  assert.ok(read({project:'乙'}).every(r=>r.scope==='assistant'));
+  for (const field of fields) {
+    const override=read({field,once:'臨時'});
+    assert.equal(override.length,4);
+    assert.deepEqual(override.find(r=>r.field===field),{field,value:'臨時',scope:'once'});
+    assert.deepEqual(override.filter(r=>r.field!==field),read().filter(r=>r.field!==field));
+    const current=view().rules.find(r=>r.scope==='project' && r.field===field);
+    assert.equal(current.inherited,'assistant'+field);
+    change('reset',{id:current.id,inherited:current.inherited});
+    assert.equal(read().find(r=>r.field===field).scope,'assistant');
+  }
+  advance(3*86400000);
+  assert.deepEqual(read(),[]);
+});

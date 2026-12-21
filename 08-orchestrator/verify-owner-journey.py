@@ -163,6 +163,9 @@ def check_workspace(page, call, writes):
     page.locator(".alias-input").first.fill("報價助理")
     click("save-alias")
     page.locator("main strong").filter(has_text="報價助理").first.wait_for()
+    assert page.title().startswith("OmniMuse ")
+    primary = page.locator(".sidebar-foot .agent-chip").filter(has_text="主助理 ·")
+    assert primary.count() == 1 and "報價助理" in primary.text_content()
     open_sheet_menu("desk")
     page.locator("summary").filter(has_text="外觀與每日摘要").click()
     page.click('[data-field="accent"][data-val="mint"]')
@@ -203,6 +206,7 @@ def check_workspace(page, call, writes):
     page.wait_for_selector("#workspace-preview")
     preview = page.locator("#workspace-preview").inner_text()
     assert "改用季費" in preview and "採用按月" not in preview
+    assert "已確認事項" in preview
     page.uncheck("#composer-decisions")
     assert "請重新預覽" in page.locator("#workspace-preview").inner_text()
     page.fill("#composer-project", "")
