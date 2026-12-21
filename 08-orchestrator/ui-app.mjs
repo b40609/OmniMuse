@@ -3767,6 +3767,14 @@ export function buildUiClientScript(labelsJson) {
     btn.disabled = state.composer.submitting || draft.needsConfirmation || !draft.text.trim() || paused || targetOffline || targetNotReady || info.isLent || (draft.privateOnly && (info.isLent || info.mode === 'project'));
   }
 
+  document.addEventListener('pointerdown', function(e) {
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    el.classList.add('is-pressed');
+    const clear = () => { el.classList.remove('is-pressed'); removeEventListener('pointerup', clear); removeEventListener('pointercancel', clear); };
+    addEventListener('pointerup', clear); addEventListener('pointercancel', clear);
+  }, true);
+
   // Global delegated click handler (strict CSP, zero inline onclick)
   document.addEventListener('click', async function(e) {
     const el = e.target.closest('[data-act]');
@@ -4304,8 +4312,8 @@ export function buildUiClientScript(labelsJson) {
       state.composerOpen = false;
       state.brainDrawer = null;
       state.mobileDetail = null;
-      render();
-      window.scrollTo(0, 0);
+      document.querySelectorAll('[data-act="go-tab"]').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === state.tab));
+      requestAnimationFrame(() => { render(); window.scrollTo(0, 0); });
       if (el.dataset.section==='schedule') document.getElementById('schedule-section')?.scrollIntoView();
       if (el.dataset.section === 'roster') {
         const roster = document.querySelector('.team-roster');
@@ -5124,14 +5132,20 @@ export function buildUiClientScript(labelsJson) {
         await refreshAll();
       } catch(err) { pushAlert('未重設能力紀錄',err.message,'warn'); }
     } else if (act === 'toggle-auto') {
+      const workerId = el.getAttribute('data-worker');
+      const enabled = el.getAttribute('data-next') === '1';
+      const peers = [...document.querySelectorAll('[data-act="toggle-auto"]')].filter(b => b.getAttribute('data-worker') === workerId);
+      const apply = on => peers.forEach(b => { b.textContent = on ? '退出自動分工' : '允許自動分工'; b.setAttribute('data-next', on ? '0' : '1'); });
+      apply(enabled);
+      peers.forEach(b => { b.disabled = true; b.setAttribute('aria-busy', 'true'); });
       try {
         await api('/native/automatic', {
           method: 'POST',
-          body: { workerId: el.getAttribute('data-worker'), bindingId: el.getAttribute('data-bid'), enabled: el.getAttribute('data-next') === '1' }
+          body: { workerId, bindingId: el.getAttribute('data-bid'), enabled }
         });
         showToast('已更新自動分工權限');
-        await refreshAll();
-      } catch (err) { pushAlert('變更失敗', err.message, 'danger'); }
+      } catch (err) { apply(!enabled); pushAlert('變更失敗', err.message, 'danger'); }
+      finally { peers.forEach(b => { b.disabled = false; b.removeAttribute('aria-busy'); }); }
     } else if (act === 'set-primary') {
       const previousPrimary=primaryId();
       const previousBinding=activeBinding(previousPrimary)?.bindingId ?? null;

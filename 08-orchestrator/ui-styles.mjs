@@ -787,7 +787,11 @@ h3 { font-size: 14.5px; line-height: 1.4; font-weight: 650; }
   transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
 }
 .btn-primary:active:not(:disabled),
-.btn-secondary:active:not(:disabled) { transform: scale(0.98); }
+.btn-secondary:active:not(:disabled),
+[data-act].is-pressed { transform: scale(0.97); opacity: 0.75; }
+[data-act][aria-busy="true"] { opacity: 0.6; pointer-events: none; }
+.action-cluster .btn-ghost, .action-cluster .btn-secondary { flex: 1 1 auto; white-space: nowrap; }
+.asst-more-panel .btn-ghost { width: 100%; white-space: nowrap; justify-content: flex-start; }
 
 .btn-primary {
   background: var(--sea-solid);
@@ -2733,4 +2737,8 @@ main > .artifact-workspace .composer-textarea { min-height: 104px; line-height: 
 /* 效能/體感：消除點擊延遲與即時按壓回饋 */
 button, [data-act] { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 button:active, [data-act]:active { opacity: .72; transform: scale(.985); }
+
+@media (max-width: 720px) {
+  .drawer-scrim, .sheet-scrim, .mobile-tabbar, .glass-nav { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+}
 `;
