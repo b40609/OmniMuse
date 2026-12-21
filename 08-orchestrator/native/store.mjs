@@ -252,6 +252,7 @@ export class NativeProtocolStore {
     copy.isPrimary = copy.workerId === (this.primaryWorker?.() || 'omi');
     delete copy.ownerProfile;
     delete copy.queueWake;
+    delete copy.lastOfferedAttemptId;
     delete copy.ticketHash;
     return copy;
   }

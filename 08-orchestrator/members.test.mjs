@@ -155,13 +155,20 @@ test('team.brief reads only current primary work, never polls, claims or caches 
   const queued = (await brief()).json;
   assert.equal(queued.total,0);
   assert.equal(queued.queuedCount,1);
+  assert.equal(queued.queueOfferPreparedAt,undefined);
   assert.equal((await brief('active','不存在')).json.queuedCount,1);
   assert.doesNotMatch(JSON.stringify(queued),/報價|私人原文/);
   const poll = await omi.poll();
   assert.equal(poll.queuedTasks[0].taskId,task.taskId);
   assert.equal(poll.nextAction,'task.claim');
   assert.equal(srv.handler.nativeStore.getBinding(omi.bindingId).lastPollQueuedCount,1);
-  assert.equal((await brief()).json.queuedCount,1);
+  const offered=(await brief()).json;
+  assert.equal(offered.queuedCount,1);
+  const publicBinding=srv.handler.nativeStore.getBinding(omi.bindingId);
+  assert.equal(publicBinding.lastOfferedAttemptId,undefined);
+  assert.equal(offered.queueOfferPreparedAt,publicBinding.lastPollAt);
+  assert.ok(!JSON.stringify(offered).includes(attempt.attemptId));
+  assert.equal((await brief('pending')).json.queueOfferPreparedAt,undefined);
   assert.equal((await omi.cmd('task.claim',ids)).status,200);
   assert.equal((await brief()).json.queuedCount,0);
   assert.equal((await brief('active','台北')).json.total,1);
@@ -210,6 +217,12 @@ test('a beacon alone cannot clear an overdue queue, and only the current attempt
   const attempt = { attemptId: 'new', worker: 'helper', createdAt: ago(300000), stopState: 'none' };
   const task = { currentAttemptId: 'new', status: 'queued', attempts: [attempt] };
   const eligible = () => canAutoAssign(binding, 'owner', { tasks: [task] }, now);
+  assert.equal(eligible(), false);
+  // A detector heartbeat must not make an hour-old unanswered poll look current.
+  attempt.createdAt = ago(4_200_000);
+  binding.lastPollAt = ago(3_600_000);
+  assert.equal(eligible(), false);
+  binding.lastPollAt = ago(300_000);
   assert.equal(eligible(), false);
   binding.lastPollAt = ago(1000);
   assert.equal(eligible(), true);
@@ -2378,7 +2391,7 @@ test('原生回執讀取中失去權限或撤銷連線，晚到的內容不回�
   assert.equal((await open()).status,409);
 });
 
-test('Python worker CLI preserves claim, command key and unverified receipt across retries', async t => {
+test('Python worker CLI polls a mixed queue in order and preserves the claim and receipt across retries', async t => {
   const summary='報價已整理，等待確認';
   let createdAt;
   const reader={
@@ -2389,17 +2402,27 @@ test('Python worker CLI preserves claim, command key and unverified receipt acro
   const {owner,pair,srv}=await teamFixture(t,{muse:reader});
   const w=await pair({workerId:'omi'});
   srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  await owner('native/team',{bindingId:w.bindingId,enabled:true});
+  assert.equal((await w.cmd('team.connect')).status,200);
   const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
     includeMemory:false,allowSharing:false,title:'報價',prompt:'核對',kind:'background',requireContact:true,requireReady:true});
   const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  // One team request sits behind two ordinary requests, followed by a fourth job.
+  const rest=[];
+  for (const title of ['第二件','第三件','第四件']) {
+    const extra=title==='第三件' ? {teamMode:'smart'} : {requestedTarget:'omi'};
+    const r=await owner('tasks',{title,prompt:title,kind:'background',...extra});
+    assert.equal(r.status,201);
+    rest.push({taskId:r.json.task.taskId,attemptId:r.json.attempt.attemptId});
+  }
   // Substitute only the local profile, vault and transport. Pairing stays in the Node fixture.
   const received=[];
   const relay=http.createServer(async (req,res)=>{
     const chunks=[];
     for await (const part of req) chunks.push(part);
     const payload=JSON.parse(Buffer.concat(chunks));
-    received.push(payload);
-    const result=await w.cmd(payload.command,payload,payload.commandKey);
+    if (req.url==='/commands') received.push(payload);
+    const result=req.url==='/poll' ? await w.pollResponse() : await w.cmd(payload.command,payload,payload.commandKey);
     res.writeHead(result.status,{'content-type':'application/json'});
     res.end(JSON.stringify(result.json));
   });
@@ -2416,18 +2439,29 @@ client.load_profile = lambda bid: dict(bindingId=bid, origin='https://muse.examp
 client.load_authd = lambda: SimpleNamespace(add_surrogate_to_request=lambda *a, **kw: None, read_json_response=json.load)
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def local(req, timeout):
-    assert req.full_url == 'https://muse.example.test/api/omnimuse/v1/commands'
-    return opener.open('http://127.0.0.1:'+port, data=req.data, timeout=timeout)
+    path = '/poll' if sys.argv[-1]=='poll' else '/commands'
+    assert req.full_url == 'https://muse.example.test/api/omnimuse/v1'+path
+    return opener.open('http://127.0.0.1:'+port+path, data=req.data, timeout=timeout)
 client.HTTP.open = local
 client.main()
 `;
   async function cli(key,body) {
     const {stdout}=await promisify(execFile)('python',['-B','-X','utf8','-c',script,
       String(relay.address().port),JSON.stringify({...ids,...body,bindingId:'stale',commandKey:'stale',clientVersion:'stale'}),
-      '--binding',w.bindingId,'command','--key',key],{cwd:new URL('.',import.meta.url),timeout:15000});
+      '--binding',w.bindingId,...(key ? ['command','--key',key] : ['poll'])],{cwd:new URL('.',import.meta.url),timeout:15000});
     return JSON.parse(stdout);
   }
+  const poll=await cli();
+  assert.equal(poll.nextAction,'task.claim');
+  assert.deepEqual(poll.queuedTasks.map(x=>x.taskId),[ids.taskId]);
+  assert.deepEqual(poll.team.jobs.map(x=>x.taskId),[]);
+  assert.doesNotMatch(JSON.stringify(poll),/第二件|第三件|第四件/);
+  const brief=()=>w.cmd('team.brief',{view:'active'},'read-progress');
+  assert.equal((await brief()).json.queuedCount,4);
   const claim=await cli('cli-claim',{command:'task.claim'});
+  assert.equal((await brief()).json.queuedCount,3);
+  assert.equal((await brief()).json.queueOfferPreparedAt,undefined);
+  assert.equal((await brief()).json.total,1);
   assert.match(claim.deliveryOptions.nativeMessage,/claimedAt/);
   createdAt=Date.parse(claim.deliveryOptions.claimedAt);
   assert.ok(Number.isFinite(createdAt));
@@ -2436,4 +2470,20 @@ client.main()
   assert.deepEqual(received.map(x=>x.commandKey),['cli-claim','cli-done','cli-done']);
   assert.ok(received.every(x=>x.bindingId===w.bindingId && x.clientVersion!=='stale'));
   assert.equal((await owner('native/conversation',{...ids,mode:'receipt'})).json.text,summary);
+  for (const item of rest) {
+    const next=await w.poll();
+    assert.equal(next.queuedTasks.length,1);
+    assert.equal(next.queuedTasks[0].attemptId,item.attemptId);
+    assert.deepEqual(next.team.jobs,[]);
+    const claimed=await w.cmd('task.claim',item);
+    assert.equal(claimed.status,200);
+    if (item===rest[1]) {
+      assert.equal(claimed.json.coordination.next,'team.plan');
+      assert.deepEqual((await w.poll()).team.jobs.map(x=>x.taskId),[item.taskId]);
+      assert.equal((await w.cmd('team.plan',{...item,steps:[]})).status,200);
+    }
+    assert.equal((await w.cmd('task.complete',{...item,summary:'整理完成'})).status,200);
+  }
+  assert.equal((await brief()).json.queuedCount,0);
+  assert.deepEqual((await w.poll()).queuedTasks,[]);
 });

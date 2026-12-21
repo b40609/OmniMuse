@@ -82,7 +82,7 @@ function authorizedTask(state, task, binding, memberStore, nowMs) {
 
 // Only summarize work this exact binding has already taken. A status question
 // must not count as a poll, claim a queue item, or expose another inbox.
-function primaryBrief(state, binding, store, memberStore, nowMs, body) {
+function primaryBrief(state, binding, store, memberStore, nowMs, body, lastOfferedAttemptId) {
   if (!coordinator(binding) || !binding.teamConnected || state.primaryWorkerId !== binding.workerId) {
     return { status: 403, payload: { error: 'coordinator-disabled' } };
   }
@@ -101,6 +101,7 @@ function primaryBrief(state, binding, store, memberStore, nowMs, body) {
   const normalize = text => text.normalize('NFKC').toLowerCase().replaceAll('臺', '台');
   const term = normalize(query.trim());
   let queuedCount = 0;
+  let offerPrepared = false;
   const items = [];
   const byId = new Map(state.tasks.map(task => [task.taskId, task]));
   for (const task of state.tasks) {
@@ -113,7 +114,10 @@ function primaryBrief(state, binding, store, memberStore, nowMs, body) {
     if (task.status === 'queued') {
       if (view === 'active' && cur?.bindingId === binding.bindingId && sameRecipient(cur, binding) &&
           cur.status === 'queued' && cur.stopState === 'none' && !cur.externalRef && !cur.grantId &&
-          authorizedTask(state, task, binding, memberStore, nowMs)) queuedCount++;
+          authorizedTask(state, task, binding, memberStore, nowMs)) {
+        queuedCount++;
+        if (cur.attemptId === lastOfferedAttemptId) offerPrepared = true;
+      }
       continue;
     }
     if (!sameRecipient(cur, binding) || cur.externalRef?.bindingId !== binding.bindingId ||
@@ -138,6 +142,7 @@ function primaryBrief(state, binding, store, memberStore, nowMs, body) {
     Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return { status: 200, payload: { ok: true, command: 'team.brief', view, scope: 'current-primary-active-only',
     ...(view === 'active' ? { queuedCount } : {}),
+    ...(offerPrepared ? { queueOfferPreparedAt: binding.lastPollAt } : {}),
     total: items.length, items: items.slice(0, 10) } };
 }
 
@@ -437,6 +442,7 @@ export function createNativeMuseProtocol({
       b.lastWorkerActivityAt = new Date(nowMs).toISOString();
       if (b.backgroundReplyVerified) b.lastPollAt = b.lastWorkerActivityAt;
       b.lastPollQueuedCount = queuedTasks.length;
+      b.lastOfferedAttemptId = queuedTasks[0]?.attemptId ?? null;
     });
     return response;
   }
@@ -463,7 +469,8 @@ export function createNativeMuseProtocol({
       throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
     }
     // Never persist or replay private questions. Recheck access and current state on every read.
-    if (command === 'team.brief') return primaryBrief(ledger.load(), binding, store, memberStore, nowMs, body);
+    if (command === 'team.brief') return primaryBrief(ledger.load(), binding, store, memberStore, nowMs, body,
+      preState.bindings[auth.bindingId].lastOfferedAttemptId);
     const existingReceipt = store.lookupReceiptInState(preState, auth.bindingId, auth.generation, commandKey);
     if (existingReceipt) {
       if (existingReceipt.requestHash !== requestHash) {
