@@ -544,8 +544,8 @@ export function buildUiClientScript(labelsJson) {
     state.toastTimer = setTimeout(() => { state.toast = ''; renderToastOnly(); }, 2400);
   }
 
-  function pushAlert(title, detail, kind) {
-    state.alerts = [{ id: String(Date.now()) + Math.random(), title, detail: detail || '', kind: kind || 'warn' }, ...state.alerts].slice(0, 2);
+  function pushAlert(title, detail, kind, taskId) {
+    state.alerts = [{ id: String(Date.now()) + Math.random(), title, detail: detail || '', kind: kind || 'warn', taskId: taskId || null }, ...state.alerts].slice(0, 2);
     render();
   }
 
@@ -810,7 +810,12 @@ export function buildUiClientScript(labelsJson) {
           state.composer.target='to:'+oldPrimary;
         silent=false;
       }
+      const priorStatus = new Map((state.tasks || []).map(t => [t.taskId, t.status]));
       state.tasks = tasksRes.tasks || [];
+      state.alerts = state.alerts.filter(a => !a.taskId ||
+        !state.tasks.some(t => t.taskId === a.taskId && ['done','blocked','failed','stopped','cancelled'].includes(t.status)));
+      const justDone = state.tasks.filter(t => t.status === 'done' && priorStatus.has(t.taskId) && priorStatus.get(t.taskId) !== 'done');
+      if (justDone.length) showToast('已交件：' + justDone.map(t => t.title).join('、'));
       if (document.querySelector('.source-links') &&
           JSON.stringify(state.library?.links)!==JSON.stringify(tasksRes.library?.links)) silent=false;
       state.library = tasksRes.library || state.library;
@@ -901,6 +906,17 @@ export function buildUiClientScript(labelsJson) {
     if (t.status === 'stopped' || t.status === 'cancelled') return '已停止';
     if (t.status === 'failed') return '失敗';
     return t.status || '處理中';
+  }
+
+  function fmtElapsed(t) {
+    const start = +new Date(t.createdAt || t.updatedAt);
+    if (!start) return '';
+    const active = ['queued','dispatched','in_progress','waiting_input'].includes(t.status);
+    const end = active ? Date.now() : +new Date(t.updatedAt || t.createdAt);
+    const sec = Math.max(0, Math.round((end - start) / 1000));
+    const label = sec < 60 ? sec + ' 秒' : sec < 3600 ? Math.floor(sec/60) + ' 分 ' + (sec%60) + ' 秒'
+      : Math.floor(sec/3600) + ' 小時 ' + Math.floor((sec%3600)/60) + ' 分';
+    return (active ? '已等 ' : '耗時 ') + label;
   }
 
   function stageIndexOf(t) {
@@ -1430,7 +1446,7 @@ export function buildUiClientScript(labelsJson) {
         const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
         const tagCls = t.status === 'waiting_input' ? 'warm' : t.status === 'blocked' ? 'danger' : t.status === 'done' ? 'ok' : 'neutral';
         rightCol += '<button type="button" class="flat-row" data-act="open-task" data-task="' + esc(t.taskId) + '">' +
-          '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+          '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + ' · ' + fmtElapsed(t) + '</small></div>' +
           '<span class="status-tag ' + tagCls + '">' + esc(taskStatusLabel(t)) + '</span>' +
         '</button>';
       }
@@ -1966,7 +1982,7 @@ export function buildUiClientScript(labelsJson) {
           const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
           const sel = !phone && state.mobileDetail !== 'room' && state.selectedTaskId === t.taskId;
           return '<button type="button" class="flat-row" data-act="select-task" data-task="' + esc(t.taskId) + '" aria-current="' + sel + '">' +
-            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + ' · ' + fmtElapsed(t) + '</small></div>' +
             '<span class="status-tag '+(t.status==='blocked'?'danger':t.status==='waiting_input'?'warm':t.status==='done'?'ok':'neutral')+'">' + esc(taskStatusLabel(t)) + '</span>' +
           '</button>';
         }).join('') : '<div class="flat-row"><div class="row-main"><small>此篩選下尚無任務。</small></div></div>') +
@@ -2129,6 +2145,14 @@ export function buildUiClientScript(labelsJson) {
                     '</div>'
                   : '') +
               '</div>'
+            : '') +
+          (doneVer.length
+            ? '<section class="result-card-preview" aria-label="交件答案"><div class="result-card-head"><strong>答案</strong><span class="status-tag ok">已交件 · ' + fmtElapsed(task) + '</span></div>' +
+              '<p class="reading">' + esc(doneVer[doneVer.length - 1].summary) + '</p>' +
+              '<div class="action-cluster"><button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(doneVer[doneVer.length - 1].summary) + '">複製結果</button></div></section>'
+            : '') +
+          (['blocked','failed','stopped','cancelled'].includes(task.status)
+            ? '<div class="action-cluster mb-md"><button type="button" class="btn-primary" data-act="retry-task" data-task="' + esc(task.taskId) + '">重新交辦這件工作</button></div>'
             : '') +
           (flow?.html || '') +
           conversationPanel(task,cur) +
@@ -3687,7 +3711,7 @@ export function buildUiClientScript(labelsJson) {
       state.selectedTaskId = res.task?.taskId || state.selectedTaskId;
       state.composerOpen = false;
       if (res.attempt?.sessionId && !res.deduplicated && !res.doorbell?.sent)
-        pushAlert('已建單，獨立對話通知未確認','請先核對進度，避免重複交辦。','warn');
+        pushAlert('已建單，獨立對話通知未確認','請先核對進度，避免重複交辦。','warn', res.task.taskId);
       else showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
       await refreshAll();
     } catch (err) {
@@ -3839,6 +3863,18 @@ export function buildUiClientScript(labelsJson) {
         render();
         const details = document.getElementById('home-greeting')?.closest('details');
         if (details) details.open = true;
+      }
+    } else if (act === 'retry-task') {
+      const task = state.tasks.find(t => t.taskId === el.dataset.task);
+      if (task) {
+        const draft = getDraft();
+        draft.text = task.prompt || '';
+        draft.requestId = '';
+        draft.outcomeUnknown = false;
+        state.composerOpen = true;
+        render();
+        document.getElementById('main-composer-input')?.focus();
+        showToast('已帶入原委託，確認後送出即重新交辦');
       }
     } else if (act === 'open-composer') {
       state.brainDrawer = null;
