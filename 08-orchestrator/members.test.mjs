@@ -2704,3 +2704,117 @@ test('side chat: main opens independent work, uncertain delivery never causes a 
   assert.equal((await w.cmd('task.claim',ids)).status,409);
   assert.equal((await w.poll()).stopRequests.length,1);
 });
+
+async function acpFixture(t, fail) {
+  const sent=[];
+  const f=await teamFixture(t,{}, {sideChatSender:async notice=>{
+    sent.push(notice);
+    if(fail) throw Error(fail);
+  }});
+  const w=await f.pair({workerId:'omi'});
+  for(let i=0;i<5;i++) await f.owner('tasks',{title:'背景',prompt:'背景'+i,requestedTarget:'omi'});
+  const start=await f.owner('native/side-chat',{...role(w),previous:false,enabled:true,confirm:true});
+  assert.equal(start.status,200);
+  const submit=()=>f.owner('tasks',{title:'T3 ACP: 中文',prompt:'[T3 Code ACP] 中文',requestedTarget:'omi',
+    expectedBindingId:w.bindingId,kind:'background',live:true,requireReady:true,allowSharing:false,includeMemory:false});
+  return {...f,w,sent,submit};
+}
+
+test('om-mxwwvo3h regression: same attempt takes priority over five jobs, late side claim rejected',async t=>{
+  const {srv,w,sent,submit}=await acpFixture(t,'offline');
+  const {json:{task,attempt,doorbell}}=await submit();
+  assert.equal(doorbell.fallback,'queue');
+  assert.equal(attempt.sessionId,undefined);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const poll=await w.poll();
+  assert.equal(poll.queuedTasks[0].taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:sent[0].sessionId})).status,409);
+  const claim=await w.cmd('task.claim',ids,'once');
+  assert.equal(claim.status,200);
+  assert.equal((await w.cmd('task.claim',ids,'once')).json.replayed,true);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'已完成'})).status,200);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  assert.equal(srv.handler.ledger.listTasks().length,6);
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts.length,1);
+  assert.equal(srv.handler.ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+  assert.ok(srv.handler.nativeStore.getBinding(w.bindingId).lastPollAt);
+});
+
+test('ACP unattended side chat expires once and never requeues claimed or completed work',async t=>{
+  const {srv,w,submit}=await acpFixture(t);
+  const {json:{task,attempt}}=await submit();
+  const ledger=srv.handler.ledger;
+  assert.ok(attempt.sessionId);
+  const state=ledger.load();state.tasks.at(-1).attempts[0].claimDeadline=1;ledger.save(state);
+  for(let i=0;i<2;i++)assert.equal((await w.poll()).queuedTasks[0].taskId,task.taskId);
+  assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+  const other=(await submit()).json;
+  const ids={taskId:other.task.taskId,attemptId:other.attempt.attemptId,sessionId:other.attempt.sessionId};
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  const active=ledger.load();active.tasks.at(-1).attempts[0].claimDeadline=1;ledger.save(active);
+  await w.poll();
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'中文測試'})).status,200);
+  await w.poll();
+  assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+});
+
+test('ACP identity mismatch never falls back to a different route',async t=>{
+  const {w,submit}=await acpFixture(t,'binding-changed');
+  const {json:{task}}=await submit();
+  assert.equal(task.status,'blocked');
+  assert.notEqual((await w.poll()).queuedTasks[0].taskId,task.taskId);
+});
+
+test('ACP real adapter session/new and session/prompt, synthetic Muse only',{skip:!process.env.OMNI_TEST_ACP},async t=>{
+  const {srv,w}=await acpFixture(t,'offline');
+  const base='http://127.0.0.1:'+srv.privatePort;
+  const code=`
+import subprocess,sys,json
+proc=subprocess.Popen([sys.executable,'-B','-X','utf8',sys.argv[1]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8')
+def call(n,method,params):
+ proc.stdin.write(json.dumps(dict(jsonrpc='2.0',id=n,method=method,params=params))+'\\n');proc.stdin.flush()
+ while True:
+  line=json.loads(proc.stdout.readline())
+  if line.get('id')==n:return line['result']
+  u=line.get('params',{}).get('update',{})
+  if u.get('sessionUpdate')=='agent_message_chunk':print(u['content']['text'])
+try:
+ call(1,'initialize',{})
+ sid=call(2,'session/new',{'cwd':'synthetic'})['sessionId']
+ call(3,'session/prompt',{'sessionId':sid,'prompt':[{'type':'text','text':'中文問題'}]})
+finally:
+ proc.stdin.close();proc.wait(timeout=5)
+`;
+  const start=Date.now();
+  const result=promisify(execFile)('python',['-B','-X','utf8','-c',code,process.env.OMNI_TEST_ACP],{
+    timeout:20000,env:{...process.env,OMI_BACKEND_MODE:'omnimuse',OMI_OMNIMUSE_BASE:base,OMI_OMNIMUSE_ORIGIN:base,OMI_BINDING_ID:w.bindingId,OMI_TASK_TIMEOUT:'12',NO_PROXY:'127.0.0.1'}});
+  result.catch(()=>{});
+  while(srv.handler.ledger.listTasks().length<6 && Date.now()-start<5000)await new Promise(r=>setTimeout(r,50));
+  const job=(await w.poll()).queuedTasks[0];
+  assert.match(job.promptBody,/中文問題/);
+  const ids={taskId:job.taskId,attemptId:job.attemptId};
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'繁體中文回覆，測試完成。'})).status,200);
+  assert.match((await result).stdout,/繁體中文回覆，測試完成。/);
+  console.log('ACP mock elapsed ms',Date.now()-start);
+  assert.ok(Date.now()-start<60000);
+});
+
+test('om-mxwwvo3h-eef8e897 legacy side chat without a deadline remains untouched',async t=>{
+  const {srv,w,submit,sent}=await acpFixture(t,'offline');
+  const ledger=srv.handler.ledger;
+  const state=ledger.load();
+  // Only the old routing shape is reproduced. No account data or original prompt.
+  const old=state.tasks.at(-1);
+  old.taskId='om-mxwwvo3h-eef8e897';
+  old.currentAttemptId=old.taskId+'#a1';
+  old.attempts[0].attemptId=old.currentAttemptId;
+  old.attempts[0].sessionId='00000000-0000-4000-8000-000000000001';
+  ledger.save(state);
+  const snapshot=ledger.getTask(old.taskId);
+  const fresh=(await submit()).json;
+  assert.equal((await w.poll()).queuedTasks[0].taskId,fresh.task.taskId);
+  await srv.handler.native.recheckDoorbells();
+  assert.deepEqual(ledger.getTask(old.taskId),snapshot);
+  assert.equal(sent.length,1);
+});

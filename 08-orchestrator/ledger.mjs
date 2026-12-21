@@ -474,6 +474,7 @@ export class OrchestratorLedger {
       grantsByWorker = null,
       batch = null,
       sideChat = false,
+      interactive = false,
       workspace = null,
       sourcePin = null,
       team = null,
@@ -549,6 +550,8 @@ export class OrchestratorLedger {
     const attempt = {
       attemptId,
       sequence: 1,
+      ...(interactive && isOwner && !isCrossMember && !decision.grantId && !parentTaskId ?
+        {interactive:true, ...(sideChat ? {claimDeadline:nowMs+15000} : {})} : {}),
       ...(sideChat && isOwner && !isCrossMember && !decision.grantId && !parentTaskId ? {sessionId:randomUUID()} : {}),
       worker: decision.target,
       ...this.recipient(decision.target, input),

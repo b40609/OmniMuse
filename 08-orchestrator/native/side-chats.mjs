@@ -19,7 +19,8 @@ export function pairedSender(store,{lookup=fetchMuseVms,connect=openBinaryWebSoc
         !ownerVmMatches(binding,device.preferred_vm_id) || !valid()) throw Error('unverified-device');
     const {ok,vm}=await lookup({accessToken:device.access_token,apiBase:device.api_url_v2||DEFAULT_MUSE_API_BASE,
       wantVmId:device.preferred_vm_id,timeoutMs:8000});
-    if (!ok || !ownerVmMatches(binding,vm.vmId) || !valid()) throw Error('binding-changed');
+    if (!ok) throw Error('lookup-unavailable');
+    if (!ownerVmMatches(binding,vm.vmId) || !valid()) throw Error('binding-changed');
     const ws=await connect(buildNoiseUrl(vm,device.noise_host,false),
       {Authorization:'Bearer '+vm.vmAuthToken},{timeoutMs:8000});
     try {
@@ -50,6 +51,36 @@ export function sideChatOptions(env=process.env) {
 }
 
 export function createSideChats({ledger,store,bindingId,send}) {
+  // Move the same unclaimed attempt, never submit another job. Clearing sessionId
+  // fences late side-chat claims before the general poll can offer the work.
+  function fallback(taskId,attemptId,reason) {
+    const state=ledger.load(),task=state.tasks.find(t=>t.taskId===taskId);
+    const a=task?.attempts.find(v=>v.attemptId===attemptId);
+    if (!a?.interactive || !a.sessionId || !a.claimDeadline || a.externalRef ||
+        task.currentAttemptId!==attemptId || task.status!=='queued' || a.status!=='queued' ||
+        a.stopState!=='none' || state.paused.active || task.grantId || a.grantId ||
+        task.ownerMemberId!=='owner' || task.executorMemberId!=='owner') return false;
+    const b=store.getActiveBindingForWorker(a.worker);
+    if (!enabled(b) || b.bindingId!==a.bindingId || b.generation!==a.generation) return false;
+    if (['unverified-device','binding-changed','attempt-changed'].includes(reason)) {
+      ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:reason,
+        summary:'未能核對原接收者或工作狀態，已停止傳送，未改派。'});
+      return false;
+    }
+    delete a.sessionId;
+    delete a.claimDeadline;
+    a.fallbackReason=reason;
+    ledger.save(state);
+    ledger.appendEvent('interactive-queue-fallback',{taskId,attemptId,reason});
+    return true;
+  }
+  function expire(now) {
+    for (const task of ledger.load().tasks) {
+      if (task.status!=='queued') continue;
+      const a=task.attempts.find(v=>v.attemptId===task.currentAttemptId);
+      if (a?.claimDeadline && a.claimDeadline<=now) fallback(task.taskId,a.attemptId,'claim-timeout');
+    }
+  }
   function enabled(b) {
     const pin=typeof bindingId==='function' ? bindingId() : bindingId;
     return Boolean(b && send && (pin ? b.bindingId===pin : b.sideChatOptIn===true) && b.isPrimary && b.ownerMemberId==='owner' &&
@@ -79,15 +110,24 @@ export function createSideChats({ledger,store,bindingId,send}) {
           !snapshot.paused.active && current?.attemptId===attemptId && current.sessionId===a.sessionId &&
           current.status===a.status && current.stopState==='none';
       };
-      await send({sessionId:a.sessionId,message,binding:b,valid});
+      const sending=send({sessionId:a.sessionId,message,binding:b,valid});
+      if (a.interactive && event==='claim') {
+        let timer;
+        try {
+          await Promise.race([sending,new Promise((_,reject)=>{
+            timer=setTimeout(()=>reject(Error('send-timeout')),12000);
+          })]);
+        } finally { clearTimeout(timer); }
+      } else await sending;
     } catch (error) {
-      const reason=['unverified-device','binding-changed','attempt-changed','unconfirmed'].includes(error?.message)
+      const reason=['unverified-device','binding-changed','attempt-changed','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
         ? error.message : 'transport-error';
       ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason});
-      return {sent:false,reason:'side-chat-unconfirmed'};
+      const queued=event==='claim' && a.interactive && fallback(taskId,attemptId,reason);
+      return {sent:false,reason:'side-chat-unconfirmed',...(queued?{fallback:'queue'}:{})};
     }
     ledger.appendEvent('side-chat-notified',{taskId,attemptId,event});
     return {sent:true,channel:'side-chat'};
   }
-  return {enabled,notify};
+  return {enabled,notify,expire};
 }

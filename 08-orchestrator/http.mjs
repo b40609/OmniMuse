@@ -1587,8 +1587,15 @@ export function createOrchestratorHandler({
           memberId: OWNER_MEMBER_ID,
           sources: allowedSources(state,body.project),
         });
+        // Recognize the existing ACP envelope only after normal owner routing.
+        const interactive=body.live===true && body.requestedTarget==='omi' && preview.target==='omi' &&
+          state.primaryWorkerId==='omi' && !team && !workspace && !sourcePin && !body.parentTaskId &&
+          !body.routineId && !body.sourceVersion && body.allowSharing===false && body.includeMemory===false &&
+          body.requireReady===true && body.expectedBindingId===nativeStore.getActiveBindingForWorker('omi')?.bindingId &&
+          typeof body.title==='string' && body.title.startsWith('T3 ACP: ') &&
+          typeof body.prompt==='string' && body.prompt.startsWith('[T3 Code ACP] ');
         const submitted = ledger.submitTask(body, {
-          team, workspace, sourcePin, sideChat,
+          team, workspace, sourcePin, sideChat, interactive,
           contextSlice,
           actorMemberId: OWNER_MEMBER_ID,
           allowedWorkerIds,
@@ -1608,6 +1615,10 @@ export function createOrchestratorHandler({
             try {
               doorbell = await sideChats.notify(submitted.task.taskId, submitted.attempt.attemptId) ??
                 await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
+              if (interactive && sideChat) {
+                submitted.task=ledger.getTask(submitted.task.taskId);
+                submitted.attempt=submitted.task.attempts.find(a=>a.attemptId===submitted.task.currentAttemptId);
+              }
             } catch (err) {
               doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
             }

@@ -148,7 +148,7 @@ function primaryBrief(state, binding, store, memberStore, nowMs, body, lastOffer
 
 function queueHead(state, binding, memberStore, nowMs) {
   if (state.paused?.active || binding.intakePaused || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
-  let head = null;
+  let head = null, interactive = null, busy = false;
   for (const task of state.tasks) {
     if (['done', 'cancelled'].includes(task.status)) continue;
     const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
@@ -156,12 +156,13 @@ function queueHead(state, binding, memberStore, nowMs) {
     if (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown') return null;
     if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.sessionId) continue; // Independent conversations never occupy the legacy queue.
-    if (cur.status === 'in_progress') return null;
-    if (head || cur.status !== 'queued' || cur.stopState !== 'none') continue;
+    if (cur.status === 'in_progress') { busy=true; continue; }
+    if (cur.status !== 'queued' || cur.stopState !== 'none') continue;
     if (!authorizedTask(state,task,binding,memberStore,nowMs)) continue;
-    head = task;
+    if (cur.interactive) interactive ??= task;
+    else head ??= task;
   }
-  return head;
+  return busy ? null : interactive ?? head;
 }
 
 function resumeAnswers(task, cur, binding, memberStore, nowMs) {
@@ -313,6 +314,7 @@ export function createNativeMuseProtocol({
 
   // One check per suppressed live wake. Never scan old tasks for mail recipients.
   async function recheckDoorbells() {
+    sideChats?.expire(now());
     for (const [workerId, job] of deferred) {
       if (now() < job.due) continue;
       deferred.delete(workerId);
@@ -333,6 +335,7 @@ export function createNativeMuseProtocol({
       throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
     }
 
+    sideChats?.expire(nowMs);
     const ledgerState = ledger.load();
     const paused = Boolean(ledgerState.paused?.active);
     const challenge = (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs)
@@ -1059,6 +1062,7 @@ export function createNativeMuseProtocol({
           sendJson(res, 410, { version: 1, error: 'binding_revoked' });
           return true;
         }
+        sideChats?.expire(nowMs);
         const snapshot = ledger.load();
         const head = queueHead(snapshot, binding, memberStore, nowMs);
         const at = new Date(nowMs).toISOString();
