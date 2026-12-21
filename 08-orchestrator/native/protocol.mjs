@@ -972,6 +972,21 @@ export function createNativeMuseProtocol({
     if (!path.startsWith(basePath + '/')) return false;
     const sub = path.slice(basePath.length);
     const nowMs = now();
+    // Only record outcomes for authenticated owner work. Never retain payloads or headers.
+    function observeTransport(auth, operation, offered) {
+      if (!res.once || store.getBinding(auth.bindingId)?.ownerMemberId!==OWNER_MEMBER_ID) return;
+      let recorded=false;
+      const record=finished=>{
+        if (recorded) return;
+        recorded=true;
+        try {
+          ledger.appendEvent('native-transport',{worker:auth.workerId,operation,offered,
+            status:res.statusCode,finished});
+        } catch { /* Diagnostics must not change command execution. */ }
+      };
+      res.once('finish',()=>record(true));
+      res.once('close',()=>record(false));
+    }
 
     // Only /oauth/authorize accepts query string
     if (parsedUrl.search && sub !== '/oauth/authorize') {
@@ -1072,7 +1087,9 @@ export function createNativeMuseProtocol({
       if (req.method === 'POST' && sub === '/poll') {
         const auth = oauth.authenticateBearer(req.headers.authorization, nowMs);
         const body = await readBody(req, MAX_API_BODY);
-        sendJson(res, 200, handlePoll(auth, body, nowMs));
+        const response=handlePoll(auth, body, nowMs);
+        if (response.queuedTasks.length) observeTransport(auth,'poll',response.queuedTasks.length);
+        sendJson(res, 200, response);
         return true;
       }
       if (req.method === 'POST' && sub === '/commands') {
@@ -1082,6 +1099,7 @@ export function createNativeMuseProtocol({
         // On resume the client replays the same claim, which passes through here again.
         let sourceText='';
         if (typeof body.command==='string' && body.command.trim()==='task.claim') {
+          observeTransport(auth,'claim');
           if (typeof body.taskId!=='string' || typeof body.attemptId!=='string') {
             sendJson(res,400,{ok:false,error:'invalid-claim-identifiers'});
             return true;

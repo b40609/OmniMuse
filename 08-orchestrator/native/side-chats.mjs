@@ -12,7 +12,10 @@ import {openBinaryWebSocket,openGadgetNoiseSession,ServiceType} from './gadget-n
 export function pairedSender(store,{lookup=fetchMuseVms,connect=openBinaryWebSocket,open=openGadgetNoiseSession}={}) {
   return async ({sessionId,message,binding,valid})=>{
     const device=store.getWorker(binding.workerId);
-    if (!/^hatch-link:(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(device?.device_id) ||
+    const id=device?.device_id;
+    const nodeId=typeof id!=='string' ? null : /^gadget-[a-f0-9]{6}$/i.test(id) ? id :
+      /^hatch-link:(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(id) ? 'gadget-'+id.replaceAll(':','').slice(-6) : null;
+    if (!nodeId ||
         !ownerVmMatches(binding,device.preferred_vm_id) || !valid()) throw Error('unverified-device');
     const {ok,vm}=await lookup({accessToken:device.access_token,apiBase:device.api_url_v2||DEFAULT_MUSE_API_BASE,
       wantVmId:device.preferred_vm_id,timeoutMs:8000});
@@ -22,7 +25,6 @@ export function pairedSender(store,{lookup=fetchMuseVms,connect=openBinaryWebSoc
     try {
       const link=await open(ws,{timeoutMs:8000});
       if (!valid()) throw Error('attempt-changed');
-      const nodeId='gadget-'+device.device_id.replaceAll(':','').slice(-6);
       const response=await link.request({method:'POST',path:'/chat/stream',service:ServiceType.SERVICE_DAEMON,
         headers:[{key:'Content-Type',value:'application/json'},{key:'x-request-id',value:randomUUID()},{key:'x-app-id',value:'musegadget'}],
         body:Buffer.from(JSON.stringify({message,session_id:sessionId,output_modality:'text',device_id:nodeId})),
@@ -78,8 +80,10 @@ export function createSideChats({ledger,store,bindingId,send}) {
           current.status===a.status && current.stopState==='none';
       };
       await send({sessionId:a.sessionId,message,binding:b,valid});
-    } catch {
-      ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event});
+    } catch (error) {
+      const reason=['unverified-device','binding-changed','attempt-changed','unconfirmed'].includes(error?.message)
+        ? error.message : 'transport-error';
+      ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason});
       return {sent:false,reason:'side-chat-unconfirmed'};
     }
     ledger.appendEvent('side-chat-notified',{taskId,attemptId,event});

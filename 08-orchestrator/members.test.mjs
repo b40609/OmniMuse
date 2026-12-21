@@ -487,6 +487,8 @@ test('native queue serializes claims, gives fresh poll hints and respects pause,
   assert.notEqual(finalRetry, retry);
   assert.equal(await agedSignal(48 * 3600_000), finalRetry);
   assert.equal((await worker.cmd('task.claim', second)).status, 409);
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport')
+    .slice(-2).map(e=>[e.operation,e.status,e.finished]),[['poll',200,true],['claim',409,true]]);
   await owner('pause', { reason: 'hold' });
   assert.equal(await signal(), undefined);
   assert.equal((await worker.cmd('task.claim', first)).status, 409);

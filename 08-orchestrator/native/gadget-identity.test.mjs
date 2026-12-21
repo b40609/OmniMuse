@@ -567,6 +567,17 @@ test('side chat: paired adapter checks owner before transport and again before s
   let checks=0;
   await assert.rejects(send({...input,valid:()=>++checks<3}));
   assert.equal(closed,2);assert.equal(posts.length,1);
+  const worker=store.getWorker();
+  store.getWorker=()=>worker;
+  worker.device_id='gadget-a1b2c3';
+  await send(input);
+  assert.equal(posts[1].device_id,worker.device_id);
+  await assert.rejects(send({...input,binding:{...binding,identityKey:'wrong'}}),/unverified-device/);
+  for (const bad of ['gadget-', 'gadget-abcdeX', 'gadget-a1b2c3-extra', null, ['gadget-a1b2c3']]) {
+    worker.device_id=bad;
+    await assert.rejects(send(input),/unverified-device/);
+  }
+  assert.equal(posts.length,2);
   assert.deepEqual(sideChatOptions({}),{});
   assert.throws(()=>sideChatOptions({OMNIMUSE_GADGET_CLI:'relative'}));
   await sdkSender(process.execPath,async(path,args,opts)=>{
