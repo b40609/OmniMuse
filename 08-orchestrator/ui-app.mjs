@@ -1142,19 +1142,20 @@ export function buildUiClientScript(labelsJson) {
     const assistants = phone ? assistantIds() : [];
     const visible = assistants.length > 3 ? assistants.slice(0, 2) : assistants;
     const extra = assistants.length - visible.length;
+    const avatarLabels = [];
     const avatarStrip = visible.map(id => {
       const b = activeBinding(id);
       const live = isLiveBinding(b);
       const ready = isReadyBinding(b);
       const dotCls = live ? 'live' : ready ? 'idle' : 'off';
-      const stLabel = connectionLabel(b);
-      const label = esc(workerLabel(id)) + ' · ' + stLabel;
-      return '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" data-assistant="' +
-        esc(id) + '" title="' + label + '" aria-label="' + label + '">' +
-        portrait(id, false) + '<span class="avatar-dot ' + dotCls + '" aria-hidden="true"></span></button>';
-    }).join('') + (extra ? '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" ' +
-      'data-section="roster" aria-label="另有 ' + extra + ' 位助理，查看我的團隊">' +
-      '<span class="avatar-svg avatar-more">' + (extra > 99 ? '99+' : '+' + extra) + '</span></button>' : '');
+      avatarLabels.push(workerLabel(id) + ' · ' + connectionLabel(b));
+      return '<span class="today-face" aria-hidden="true">' + portrait(id, false) +
+        '<span class="avatar-dot ' + dotCls + '"></span></span>';
+    }).join('') + (extra ? '<span class="today-face avatar-svg avatar-more" aria-hidden="true">' +
+      (extra > 99 ? '99+' : '+' + extra) + '</span>' : '');
+    if (extra) avatarLabels.push('另有 ' + extra + ' 位助理');
+    if (assistants.length > 1) avatarLabels.push('查看我的團隊');
+    const avatarLabel = esc(avatarLabels.join('，'));
 
     const greeting = esc(greetingWord + (userName ? '，' + userName : ''));
     const art = state.preferences.art || 'studio';
@@ -1163,7 +1164,9 @@ export function buildUiClientScript(labelsJson) {
       : (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '');
     const mobileHero = '<header class="today-hero-bar">' +
       '<h1 class="today-brand"><img class="brand-logo" alt="" src="' + LABELS.logo + '">OmniMuse</h1>' +
-      '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
+      '<button type="button" class="today-avatars today-avatar-btn" data-act="go-tab" data-tab="muse" ' +
+        (assistants.length > 1 ? 'data-section="roster"' : 'data-assistant="' + esc(pid) + '"') +
+        ' title="' + avatarLabel + '" aria-label="' + avatarLabel + '">' + avatarStrip + '</button>' +
       '</header>' +
       (paused ? '<div class="alert-banner danger"><div class="alert-body">' + esc(state.summary.paused.reason || '派工暫停') +
         '</div><button type="button" class="btn-secondary" data-act="resume-all">恢復全域派工</button></div>' : '');

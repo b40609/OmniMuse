@@ -1656,17 +1656,12 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     color: var(--ink);
   }
   .today-brand .brand-logo { width: 1.25em; height: 1.25em; }
-  .today-avatars {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-  }
   .today-avatar-btn {
-    position: relative;
+    flex: none;
+    isolation: isolate;
     min-width: 44px;
     min-height: 44px;
-    padding: 2px;
+    padding: 2px 0;
     border: 0;
     background: transparent;
     border-radius: 999px;
@@ -1675,6 +1670,15 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
     justify-content: center;
     cursor: pointer;
   }
+  .today-face {
+    display: grid;
+    position: relative;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--paper);
+  }
+  .today-face + .today-face { margin-left: -6px; }
+  .today-face:first-child { z-index: 2; }
+  .today-face:nth-child(2) { z-index: 1; }
   .today-avatar-btn .avatar-svg {
     width: 40px;
     height: 40px;
@@ -1703,8 +1707,8 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .asst-card[data-assistant], .team-roster { scroll-margin-top: 12px; }
   .avatar-dot {
     position: absolute;
-    right: 2px;
-    bottom: 2px;
+    right: 5px;
+    bottom: -1px;
     width: 10px;
     height: 10px;
     border-radius: 999px;
@@ -2416,7 +2420,6 @@ button.flat-row:hover { background: var(--surface-raised); border-color: var(--h
   .studio-detail { grid-row: 1; }
 }
 @media (max-width: 699px) {
-  .today-avatars { gap: clamp(0px, 10vw - 32px, 8px); }
   .studio-scene { aspect-ratio: 2.55; margin-bottom: 14px; }
   .studio-welcome, .today-focus-card { padding: 15px; border-radius: 16px; margin-bottom: 24px; }
   .studio-welcome h2, .today-focus-card .focus-title { font-size: 20px; line-height: 1.45; }

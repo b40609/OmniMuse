@@ -62,17 +62,26 @@ def check_assistants(page, capture):
         route.fulfill(response=response, json=data)
 
     buttons = page.locator(".today-avatar-btn")
-    expect(buttons).to_have_count(3)
+    expect(buttons).to_have_count(1)
     expect(buttons.locator(".avatar-dot")).to_have_count(3)
-    buttons.nth(1).tap()
-    expect(page.locator('.asst-card[data-assistant="mochi"]')).to_be_focused()
+    assert buttons.evaluate("""button => {
+        const faces = [...button.querySelectorAll('.today-face')].map(el => el.getBoundingClientRect());
+        return button.offsetWidth === 108 && button.offsetHeight >= 44 &&
+            faces.every((r,i) => r.width === 40 && r.height === 40 && (!i || faces[i-1].right-r.left === 6)) &&
+            [...button.querySelectorAll('.avatar-dot')].every(dot => {
+                const r = dot.getBoundingClientRect();
+                return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === dot;
+            });
+    }""")
+    buttons.locator(".today-face").nth(1).tap()
+    expect(page.locator(".team-roster[open] summary")).to_be_focused()
     page.route("**/operator/api/status", project_team)
     page.reload(wait_until="networkidle")
     page.tap('.nav-btn:visible[data-tab="home"]')
-    expect(buttons).to_have_count(3)
-    expect(buttons.first).to_have_accessible_name("Omi · 在線")
-    expect(buttons.last).to_have_text("+10")
-    expect(buttons.last).to_have_accessible_name("另有 10 位助理，查看我的團隊")
+    expect(buttons).to_have_count(1)
+    expect(buttons.locator(".avatar-more")).to_have_text("+10")
+    label = buttons.get_attribute("aria-label")
+    assert label.startswith("Omi · 在線，") and label.endswith("另有 10 位助理，查看我的團隊")
     assert page.locator(".today-hero-bar").evaluate("""bar => {
         const box = selector => bar.querySelector(selector).getBoundingClientRect();
         const name = box('.today-brand'), heads = box('.today-avatars');
@@ -80,7 +89,7 @@ def check_assistants(page, capture):
             [...bar.querySelectorAll('button')].every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44);
     }""")
     capture("assistants")
-    buttons.last.tap()
+    buttons.locator(".avatar-more").tap()
     roster = page.locator(".team-roster[open]")
     expect(roster.locator("summary")).to_be_focused()
     expect(roster.locator("summary")).to_be_in_viewport()
@@ -134,7 +143,7 @@ with sync_playwright() as pw:
                 expect(brand).to_have_text("OmniMuse")
                 expect(page.locator(".today-hero-bar")).not_to_contain_text("在線")
                 expect(page.locator(".today-date")).to_have_count(0)
-                expect(page.locator(".today-avatar-btn").first).to_have_accessible_name("Omi · 在線")
+                assert page.locator(".today-avatar-btn").get_attribute("aria-label").startswith("Omi · 在線，麻糬 · ")
                 assert brand.locator("img").evaluate("img => img.complete && img.naturalWidth > 0")
                 assert brand.evaluate("el => el.getBoundingClientRect().right <= document.querySelector('.today-avatars').getBoundingClientRect().left")
                 page.evaluate("window.scrollTo({top:document.body.scrollHeight,behavior:'instant'})")
