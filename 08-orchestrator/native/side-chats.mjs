@@ -75,10 +75,32 @@ export function createSideChats({ledger,store,bindingId,send}) {
     return true;
   }
   function expire(now) {
-    for (const task of ledger.load().tasks) {
-      if (task.status!=='queued') continue;
+    const state=ledger.load();
+    if (state.paused.active) return;
+    for (const task of state.tasks) {
+      if (!['queued','in_progress'].includes(task.status)) continue;
       const a=task.attempts.find(v=>v.attemptId===task.currentAttemptId);
-      if (a?.claimDeadline && a.claimDeadline<=now) fallback(task.taskId,a.attemptId,'claim-timeout');
+      if (!a?.interactive || a.status!==task.status || store.queueHolds?.has(a.attemptId) ||
+          a.stopState!=='none' || task.grantId || a.grantId || task.ownerMemberId!=='owner' ||
+          task.executorMemberId!=='owner' || task.pendingQuestion) continue;
+      const active=a.status==='in_progress';
+      const ref=a.externalRef;
+      if (active ? (!ref || ref.bindingId!==a.bindingId || ref.generation!==a.generation) : !!ref) continue;
+      const b=store.getActiveBindingForWorker(a.worker);
+      if (!b || b.bindingId!==a.bindingId || b.generation!==a.generation || b.status!=='ready') continue;
+      // Preserve the existing ACP 30-minute idle ceiling after claim. A timeout
+      // fences late writes; it never asserts the remote worker stopped.
+      const age=now-Date.parse(active ? a.updatedAt : a.createdAt);
+      if (age >= (active ? 1_800_000 : 60_000)) {
+        const reason=active?'execution-idle-timeout':'unclaimed-timeout';
+        ledger.recordAttemptUpdate(task.taskId,a.attemptId,{status:'timed_out',error:reason,
+          summary:active?'工作逾時，原生執行結果未知，請核對後再處理。':'接單逾時，未執行。',
+          uncertainExternalAction:active,progressShareable:false},now);
+        ledger.appendEvent('native-dead-letter',{taskId:task.taskId,attemptId:a.attemptId,
+          reason,worker:a.worker,generation:a.generation},now);
+      } else if (!active && a.claimDeadline && a.claimDeadline<=now) {
+        fallback(task.taskId,a.attemptId,'claim-timeout');
+      }
     }
   }
   function enabled(b) {

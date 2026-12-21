@@ -421,7 +421,7 @@ async function nativeQueueFixture(t) {
   return { owner, worker, srv, signal, submit };
 }
 
-test('a long-waiting queue successor gets its own bounded wake window', async t => {
+test('a long-waiting queue successor keeps receiving reminders until claim', async t => {
   const { worker, srv, signal, submit } = await nativeQueueFixture(t);
   const first = await submit('first');
   const second = await submit('second');
@@ -456,13 +456,13 @@ test('a long-waiting queue successor gets its own bounded wake window', async t 
   assert.notEqual(retry,fresh);
   const last = await agedSignal(300000);
   assert.notEqual(last,retry);
-  assert.equal(await agedSignal(86400000),last);
+  assert.notEqual(await agedSignal(86400000),last);
   assert.equal((await worker.poll()).queuedTasks[0].attemptId,second.attemptId);
   assert.equal((await worker.cmd('task.claim',second)).status,200);
   assert.equal(await signal(),undefined);
 });
 
-test('quiet heads yield once, survive restart, and do not cycle when fresh work drains',async t=>{
+test('quiet heads yield, survive restart, and resume reminders when fresh work drains',async t=>{
   const {worker,srv,signal,submit}=await nativeQueueFixture(t);
   const first=await submit('first');
   await signal();
@@ -490,11 +490,14 @@ test('quiet heads yield once, survive restart, and do not cycle when fresh work 
   assert.equal((await worker.cmd('task.claim',third)).status,200);
   assert.deepEqual((await worker.poll()).queuedTasks,[]);
   await worker.cmd('task.complete',{...third,summary:'ok'});
-  assert.equal(await signal(),undefined);
-  assert.equal(await signal(),undefined);
+  const resumed=await signal();
+  assert.ok(resumed);
+  assert.equal(await signal(),resumed);
   assert.equal((await worker.poll()).claimRequest.attemptId,first.attemptId);
   const fresh=await submit('fresh');
-  assert.ok(await signal());
+  age(); await signal();
+  assert.equal((await worker.poll()).claimRequest.attemptId,second.attemptId);
+  age(); await signal();
   assert.equal((await worker.poll()).claimRequest.attemptId,fresh.attemptId);
 });
 
@@ -525,9 +528,9 @@ test('native queue serializes claims, gives fresh poll hints and respects pause,
   assert.notEqual(finalRetry, retry);
   assert.equal(await agedSignal(350_000), finalRetry);
   assert.equal((await worker.cmd('task.claim', second)).status, 409);
-  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport')
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport' && ['poll','claim'].includes(e.operation))
     .slice(-2).map(e=>[e.taskId,e.route]),[[first.taskId,'queue'],[second.taskId,'queue']]);
-  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport')
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport' && ['poll','claim'].includes(e.operation))
     .slice(-2).map(e=>[e.operation,e.status,e.finished]),[['poll',200,true],['claim',409,true]]);
   await owner('pause', { reason: 'hold' });
   assert.equal(await signal(), undefined);
@@ -2795,7 +2798,10 @@ test('unclaimed ACP fallback yields to ordinary work with no late side or queue 
   const next=(await w.poll()).claimRequest;
   assert.notEqual(next.taskId,task.taskId);
   assert.equal((await w.cmd('task.claim',{...stale,sessionId:sent[0].sessionId})).status,409);
-  assert.equal((await w.cmd('task.claim',stale)).status,409);
+  const conflict=await w.cmd('task.claim',stale);
+  assert.equal(conflict.status,409);
+  assert.equal(conflict.json.queued,true);
+  assert.equal(conflict.json.nextAction,'poll');
   assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport').slice(-2)
     .map(e=>[e.reason,e.sessionProvided]),[['conversation-mismatch',true],['not-current-queue-head',false]]);
   assert.equal((await w.cmd('task.claim',next)).status,200);
@@ -2866,7 +2872,7 @@ test('ACP fallback refreshes the detector twice before 30s and stops on claim',a
   assert.notEqual(second,first);
   const last=await signal(25000);
   assert.notEqual(last,second);
-  assert.equal(await signal(55000),last);
+  assert.equal(await signal(35000),last);
   assert.equal((await w.poll()).queuedTasks[0].taskId,task.taskId);
   assert.equal((await w.cmd('task.claim',{taskId:task.taskId,attemptId:attempt.attemptId})).status,200);
   assert.equal(await signal(),undefined);
@@ -2951,4 +2957,46 @@ test('om-mxwwvo3h-eef8e897 legacy side chat without a deadline remains untouched
   await srv.handler.native.recheckDoorbells();
   assert.deepEqual(ledger.getTask(old.taskId),snapshot);
   assert.equal(sent.length,1);
+});
+
+for(const claimed of [true,false]) test('ACP dead letter is terminal, auditable and never redispatched, claimed='+claimed,async t=>{
+  const {srv,w,submit}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  if(claimed) assert.equal((await w.cmd('task.claim',ids,'original')).status,200);
+  const {ledger}=srv.handler;
+  const state=ledger.load(),a=state.tasks.at(-1).attempts[0];
+  a.createdAt=a.updatedAt=new Date(Date.now()-(claimed?1801000:61000)).toISOString();
+  ledger.save(state);
+  await w.poll();await w.poll();
+  const dead=ledger.getTask(task.taskId);
+  assert.equal(dead.status,'blocked');
+  assert.equal(dead.attempts[0].status,'timed_out');
+  assert.equal(dead.attempts[0].uncertainExternalAction,claimed);
+  assert.equal((await w.cmd('task.claim',ids,'original')).status,409);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'late'})).status,409);
+  assert.equal(ledger.readEvents().filter(e=>e.type==='native-dead-letter').length,1);
+});
+
+test('an ACP fallback with no successor emits another distinct reminder after 40 seconds',async t=>{
+  const {srv,w,submit,publicHost}=await acpFixture(t,'offline');
+  const {json:{task}}=await submit();
+  const {ledger,nativeStore}=srv.handler;
+  const state=ledger.load();
+  for(const row of state.tasks.slice(0,5)) row.status=row.attempts[0].status='cancelled';
+  ledger.save(state);
+  const signal=async()=> (await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}})).json.signal?.reference;
+  await signal();
+  async function aged(ms){
+    nativeStore.mutate(s=>{s.bindings[w.bindingId].queueWake.since=new Date(Date.now()-ms).toISOString()});
+    return signal();
+  }
+  const a=await aged(26000),b=await aged(41000);
+  assert.ok(a && b && a!==b);
+  const cmd=(await w.poll()).claimRequest;
+  assert.equal(cmd.taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',cmd)).status,200);
+  assert.equal(await signal(),undefined);
+  assert.equal(ledger.getTask(task.taskId).attempts.length,1);
 });

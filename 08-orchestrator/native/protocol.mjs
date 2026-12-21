@@ -197,16 +197,22 @@ function nativePrompt(task, attempt) {
   return checks.length ? prompt + '\n\n## 核對原則\n' + checks.join('') : prompt;
 }
 
-function computeSignalReference({ binding, state, head, queueSince, recovery, memberStore = null, nowMs = Date.now() }) {
+function computeSignalReference({ binding, state, head, queueSince, observedAt, recovery, memberStore = null, nowMs = Date.now() }) {
   const { tasks } = state;
   const tokens = [];
-  // Two scheduled refreshes per event. A suppressed live doorbell can
+  // Resume and review events use two refreshes. A suppressed live doorbell can
   // independently request one recheck if the worker never polled.
   const retry = (since, interactive = false) => {
     const age = nowMs - Date.parse(since);
     // Two bounded detector refreshes inside the ACP reply window, no new attempt.
     if (interactive) return age >= 25_000 ? 2 : age >= 10_000 ? 1 : 0;
     return age >= 300_000 ? 2 : age >= 120_000 ? 1 : 0;
+  };
+  // Rotate the opaque reminder, never the attempt or its claim key.
+  const queueRetry = interactive => {
+    const age = Math.max(0, nowMs - Date.parse(queueSince));
+    const interval = interactive ? 15_000 : 300_000;
+    return retry(queueSince,interactive) + Math.floor(Math.max(0, (observedAt ? nowMs-Date.parse(observedAt) : age) - (interactive ? 25_000 : 300_000)) / interval);
   };
   if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs) {
     tokens.push(`challenge:${binding.challenge.nonce}`);
@@ -230,7 +236,7 @@ function computeSignalReference({ binding, state, head, queueSince, recovery, me
     } else if (cur.sessionId) {
       continue;
     } else if (task === head) {
-      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(queueSince,cur.interactive)}` + (recovery ? ':recheck' : ''));
+      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${queueRetry(cur.interactive)}` + (recovery ? ':recheck' : ''));
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
       for (const change of pendingSupplements(task,cur,binding))
         tokens.push('supplement:' + change.id + ':' + retry(change.at));
@@ -530,6 +536,7 @@ export function createNativeMuseProtocol({
         const task = ledger.getTask(body.taskId);
         const attempt = task?.attempts.find(a => a.attemptId === body.attemptId);
         if (task?.currentAttemptId !== body.attemptId || !sameRecipient(attempt, binding) ||
+            attempt.externalRef?.bindingId!==auth.bindingId || attempt.externalRef.generation!==auth.generation ||
             attempt.stopState !== 'none' || !['in_progress', 'waiting_input'].includes(attempt.status) ||
             !authorizedTask(ledger.load(),task,binding,memberStore,nowMs) ||
             (task.team && (!coordinator(binding) || !binding.teamConnected))) {
@@ -730,7 +737,8 @@ export function createNativeMuseProtocol({
     }
 
     if (['task.ask', 'task.progress', 'task.complete'].includes(command) &&
-        (attempt.status !== 'in_progress' || attempt.stopState !== 'none')) {
+        (attempt.status !== 'in_progress' || attempt.stopState !== 'none' ||
+         attempt.externalRef?.bindingId!==auth.bindingId || attempt.externalRef.generation!==auth.generation)) {
       return { status: 409, payload: { ok: false, error: 'active-claim-required' } };
     }
 
@@ -1020,7 +1028,7 @@ export function createNativeMuseProtocol({
           const attempt=task?.attempts?.find(a=>a.attemptId===target.attemptId);
           const binding=store.getBinding(auth.bindingId);
           const matched=attempt && binding && binding.generation===auth.generation && sameRecipient(attempt,binding);
-          ledger.appendEvent('native-transport',{worker:auth.workerId,operation,offered,
+          ledger.appendEvent('native-transport',{worker:auth.workerId,generation:auth.generation,operation,offered,
             ...(matched ? {taskId:task.taskId,attemptId:attempt.attemptId,
               route:attempt.sessionId?'side-chat':'queue',
               ...(operation==='claim' ? {sessionProvided:target.sessionId!==undefined} : {})} : {}),
@@ -1111,21 +1119,28 @@ export function createNativeMuseProtocol({
         const quiet = new Set((previous?.quiet || []).filter(id=>pending.has(id)));
         let head = eligibleQueue(snapshot, binding, memberStore, nowMs, holds, quiet);
         // Rotate only on a detector tick, never during a claim. Give the last
-        // reminder another 35s (ACP) or 60s (ordinary) before yielding.
+        // reminder another 15s (ACP) or 60s (ordinary) before yielding.
         if (head && previous?.attemptId === head.currentAttemptId) {
           const cur = head.attempts.find(a=>a.attemptId===head.currentAttemptId);
-          if (nowMs - Date.parse(previous.observedAt || previous.since) >= (cur.interactive ? 60_000 : 360_000)) {
+          if (nowMs - Date.parse(previous.observedAt || previous.since) >= (cur.interactive ? 40_000 : 360_000)) {
             const skipped = new Set(quiet).add(cur.attemptId);
             const next = eligibleQueue(snapshot, binding, memberStore, nowMs, holds, skipped);
-            if (next && !skipped.has(next.currentAttemptId)) {
+            if (next && skipped.has(next.currentAttemptId) && quiet.size) {
+              // The last fresh head expired. Start the next round behind it.
+              quiet.clear();
+              quiet.add(cur.attemptId);
+              head = eligibleQueue(snapshot,binding,memberStore,nowMs,holds,quiet);
+            } else if (next && !skipped.has(next.currentAttemptId)) {
               quiet.add(cur.attemptId);
               head = next;
             }
           }
         }
-        // A natural poll may still take a deferred job after fresh work drains.
-        // Never restart its detector window just because the queue wrapped.
-        if (quiet.has(head?.currentAttemptId)) head = null;
+        // Every still-eligible attempt gets another turn after a full round.
+        if (quiet.has(head?.currentAttemptId)) {
+          quiet.clear();
+          head = eligibleQueue(snapshot, binding, memberStore, nowMs, holds, quiet);
+        }
         let wake = previous;
         if (head && previous?.attemptId !== head.currentAttemptId) {
           const cur = head.attempts.find(a => a.attemptId === head.currentAttemptId);
@@ -1135,6 +1150,14 @@ export function createNativeMuseProtocol({
           wake = { attemptId: cur.attemptId, since: legacy ? cur.createdAt : at,
             ...(legacy ? {observedAt:at} : {}), quiet: [...quiet] };
         }
+        const ref = computeSignalReference({ binding, state:snapshot, head, queueSince:wake?.since, observedAt:wake?.observedAt, recovery:wake?.recovery, memberStore, nowMs });
+        if (head && ref && previous?.reference !== ref) {
+          wake = {...wake,reference:ref};
+          try {
+            ledger.appendEvent('native-wake-offered',{taskId:head.taskId,attemptId:head.currentAttemptId,
+              worker:binding.workerId,generation:binding.generation},nowMs);
+          } catch { /* A diagnostics failure must not suppress the wake. */ }
+        }
         store.mutate(s => {
           const b = s.bindings[bindingId];
           if (!b || b.generation !== binding.generation) return;
@@ -1142,7 +1165,6 @@ export function createNativeMuseProtocol({
           // Keep the same clock across a pause or a temporarily blocked queue.
           b.queueWake = wake ?? null;
         });
-        const ref = computeSignalReference({ binding, state: snapshot, head, queueSince: wake?.since, recovery:wake?.recovery, memberStore, nowMs });
         sendJson(res, 200, { version: 1, signal: ref ? { reference: ref } : null });
         return true;
       }
@@ -1192,12 +1214,30 @@ export function createNativeMuseProtocol({
               throw new PolicyError('revision-refused','指定來源的連線或版本已變更。');
           }
         }
-        const result = await handleCommand(auth, body, sourceText ? now() : nowMs);
+        if (typeof body.command==='string' && ['task.complete','task.progress','task.ask'].includes(body.command.trim()))
+          observeTransport(auth,body.command.trim().slice(5),undefined,body);
+        if (typeof body.command==='string' && body.command.trim().startsWith('task.')) sideChats?.expire(now());
+        const result = await handleCommand(auth, body, now());
+        if (sourceText && result.status===200 && result.payload.command==='task.claim') result.payload.promptBody+=sourceText;
+        // A stale side-chat or displaced head cannot claim. Only offer a fresh
+        // poll for the same still-authorized, unclaimed queue attempt.
+        if (result.status===409 && typeof body.command==='string' && body.command.trim()==='task.claim' &&
+            ['conversation-mismatch','not-current-queue-head'].includes(result.payload.error)) {
+          const state=ledger.load(),b=store.getBinding(auth.bindingId);
+          const task=state.tasks.find(t=>t.taskId===body.taskId);
+          const a=task?.attempts.find(v=>v.attemptId===body.attemptId);
+          if (b && b.generation===auth.generation && b.status==='ready' && !b.intakePaused && !state.paused.active &&
+              a && sameRecipient(a,b) && task.currentAttemptId===a.attemptId && !a.sessionId && !a.externalRef &&
+              task.status==='queued' && a.status==='queued' && a.stopState==='none' && !holds.has(a.attemptId) &&
+              authorizedTask(state,task,b,memberStore,now())) {
+            result.payload.nextAction='poll';
+            result.payload.queued=true;
+            ledger.appendEvent('native-claim-deferred',{taskId:task.taskId,attemptId:a.attemptId,reason:result.payload.error});
+          }
+        }
         if (typeof body.command==='string' && body.command.trim()==='task.claim' && ['conversation-mismatch','conversation-inactive',
           'not-current-queue-head','attempt-on-hold','claim-no-longer-active','idempotency-key-payload-mismatch',
           'cannot-claim-from-in_progress'].includes(result.payload.error)) claimFailure=result.payload.error;
-        if (sourceText && result.status===200 && result.payload.command==='task.claim')
-          result.payload.promptBody+=sourceText;
         // A hint is neither a claim nor a cached instruction to run another job.
         if (result.status === 200 && result.payload.command === 'task.complete' &&
             result.payload.status === 'done' && !result.payload.replayed) {
