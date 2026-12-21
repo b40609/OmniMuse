@@ -1416,7 +1416,8 @@ export function buildUiClientScript(labelsJson) {
     }
     rightCol += '</div>';
 
-    const tracks = state.summary?.desk?.tracks || [];
+    const tracks = (state.summary?.desk?.tracks || []).filter(t => !t.paused && !t.expired);
+    const activeRoutines = state.routines.filter(r => r.enabled);
     rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="schedule">管理排程 ›</button></div><div class="flat-list">';
     const reminders = state.library.reminders || [];
     for (const item of reminders) {
@@ -1424,14 +1425,14 @@ export function buildUiClientScript(labelsJson) {
         '</strong><small>工作區提醒 · ' + fmtTime(item.due) + (item.due <= Date.now() ? ' · 已到時間' : '') +
         '</small></div><button class="btn-ghost" data-act="finish-reminder" data-id="' + esc(item.id) + '">標記完成</button></div>';
     }
-    if (!state.routines.length && !tracks.length && !reminders.length) {
-      rightCol += '<div class="flat-row"><div class="row-main"><small>尚無排程或變更追蹤。</small></div></div>';
+    if (!activeRoutines.length && !tracks.length && !reminders.length) {
+      rightCol += '<div class="flat-row"><div class="row-main"><small>目前沒有待執行的排程或追蹤。</small></div></div>';
     } else {
-      for (const r of state.routines.slice(0, 4)) {
+      for (const r of activeRoutines.slice(0, 4)) {
         const nextStr = r.next ? fmtTime(r.next) : '未排定';
         rightCol += '<div class="flat-row">' +
           '<div class="row-main"><strong>' + esc(r.name) + '</strong><small>本機 · ' + esc(r.schedule?.timeZone || 'Asia/Taipei') + ' · 下次 ' + esc(nextStr) + '</small></div>' +
-          '<span class="status-tag ' + (r.enabled ? 'ok' : 'neutral') + '">' + (r.enabled ? '待命' : '已暫停') + '</span>' +
+          '<span class="status-tag ok">待命</span>' +
         '</div>';
       }
       for (const tr of tracks.slice(0, 3)) {
@@ -1455,7 +1456,7 @@ export function buildUiClientScript(labelsJson) {
     end.setDate(end.getDate()+(evening?2:1));
     const recent = allDels.filter(d=>Date.parse(d.attempt.updatedAt)>=+since && Date.parse(d.attempt.updatedAt)<=+now);
     const upcoming = [...reminders.map(r=>({at:r.due,title:r.label})),
-      ...state.routines.filter(r=>r.next).map(r=>({at:r.next.due,title:r.name}))]
+      ...activeRoutines.filter(r=>r.next).map(r=>({at:r.next.due,title:r.name}))]
       .filter(r=>r.at<+end).sort((a,b)=>a.at-b.at);
     const digest = state.preferences.digest && (recent.length || unreadDels.length || decisions.length || activeTasks.length || upcoming.length || blockers.length)
       ? '<details class="inline-details"><summary>' + (morning?'晨間簡報':evening?'晚間回顧':'本日工作摘要') + ' · ' + decisions.length + ' 件待決 · ' + unreadDels.length +
@@ -2411,6 +2412,17 @@ export function buildUiClientScript(labelsJson) {
         row.first+' / '+row.total+' 件未要求修訂。</p>').join('')+'</section>';
   }
 
+  function renderSkillPolicy(w, b, rdy) {
+    return (rdy && state.summary.assignmentSkills?.length ? '<details class="inline-details"><summary>分工能力與排除條件</summary>'+
+      '<p>本人設定 · '+(b.skillPolicy?fmtTime(b.skillPolicy.updatedAt):'尚未設定')+'。適用於團隊分工，直接交辦另行指定。實績請看私人能力紀錄。</p>'+
+      state.summary.assignmentSkills.map(skill=>'<div class="action-cluster">'+esc(skill.title)+
+        [['','一般'],['prefer','專長'],['exclude','排除']].map(([v,label])=>'<label><input type="radio" data-skill="'+esc(skill.id)+
+          '" name="skill-'+esc(b.bindingId)+'-'+esc(skill.id)+'" value="'+v+'" '+
+          ((b.skillPolicy?.choices[skill.id]||'')===v?'checked':'')+'>'+label+'</label>').join('')+'</div>').join('')+
+      '<button class="btn-secondary" data-act="save-skills" data-worker="'+esc(w.id)+'" data-binding="'+esc(b.bindingId)+
+      '" data-revision="'+(b.skillPolicy?.revision||0)+'">儲存分工條件</button></details>':'');
+  }
+
   function renderAssistantPage() {
     const pid = primaryId();
     const pName = workerLabel(pid);
@@ -2566,6 +2578,7 @@ export function buildUiClientScript(labelsJson) {
               '<div class="asst-more-panel">' + moreItems + profileDetails(w.id) + '</div>' +
             '</details>' +
           '</div>' +
+          (!isPrimary ? renderSkillPolicy(w, b, rdy) : '') +
           (isPrimary && state.teamInstruction
             ? '<div class="decision-facts mt-sm"><strong>主助理' + esc(LABELS.teamInstr) + '：</strong><textarea class="composer-textarea mt-sm" readonly rows="4">' + esc(state.teamInstruction) + '</textarea><button type="button" class="btn-secondary mt-sm" data-act="copy-text" data-val="' + esc(state.teamInstruction) + '">複製協作指令</button></div>'
             : '') +
@@ -2685,14 +2698,7 @@ export function buildUiClientScript(labelsJson) {
                 (b?.automatic ? '<span class="status-tag">已開放自動分工</span>' : '<span class="status-tag neutral">僅供指定</span>') +
               '</strong>' +
               '<small>' + esc(w.specialty ? '專長：' + w.specialty + ' · ' : '') + '每日上限 ' + esc(w.selfBudget?.dailyTaskCap || 40) + ' 次</small>' +
-              (rdy && state.summary.assignmentSkills?.length ? '<details class="inline-details"><summary>分工能力與排除條件</summary>'+
-                '<p>本人設定 · '+(b.skillPolicy?fmtTime(b.skillPolicy.updatedAt):'尚未設定')+'。適用於團隊分工，直接交辦另行指定。實績請看私人能力紀錄。</p>'+
-                state.summary.assignmentSkills.map(skill=>'<div class="action-cluster">'+esc(skill.title)+
-                  [['','一般'],['prefer','專長'],['exclude','排除']].map(([v,label])=>'<label><input type="radio" data-skill="'+esc(skill.id)+
-                    '" name="skill-'+esc(b.bindingId)+'-'+esc(skill.id)+'" value="'+v+'" '+
-                    ((b.skillPolicy?.choices[skill.id]||'')===v?'checked':'')+'>'+label+'</label>').join('')+'</div>').join('')+
-                '<button class="btn-secondary" data-act="save-skills" data-worker="'+esc(w.id)+'" data-binding="'+esc(b.bindingId)+
-                '" data-revision="'+(b.skillPolicy?.revision||0)+'">儲存分工條件</button></details>':'')+
+              renderSkillPolicy(w, b, rdy) +
               profileDetails(w.id) +
               (rdy && state.summary.reviewedSkills?.[b.bindingId]?.length ?
                 '<details class="inline-details"><summary>私人能力紀錄</summary>' +
@@ -5177,7 +5183,9 @@ export function buildUiClientScript(labelsJson) {
           (timing.prepareMinutes ? ' 希望交付，提前 ' + timing.prepareMinutes + ' 分鐘開始' : ' 開始') +
           '，錯過後 ' + timing.graceMinutes + ' 分鐘內可補跑一次' +
           (timing.freshMinutes ? '，資料時效 ' + timing.freshMinutes + ' 分鐘' : '') +
-          '\\n' + prompt + '\\n本機定時交辦，不另建原生排程。對外操作須另行授權。')) return;
+          '\\n' + prompt + '\\n助理可讀取以上指示' +
+          (state.routineDraft.sourceVersion ? '與指定版本的關聯，不自動附上原文' : '') +
+          '。本機會建立任務並記錄交件，不另建原生排程。寄送、付款等對外操作須另行授權。')) return;
         await api('/routines', {
           method: 'POST',
           body: { name, prompt, sourceVersion:state.routineDraft.sourceVersion, requestedTarget: who, expectedBindingId:el.dataset.binding, schedule: { type:cycle, daysOfWeek:days, time, timeZone, ...timing } }
@@ -5521,6 +5529,11 @@ export function buildUiClientScript(labelsJson) {
       getDraft().privateOnly = t.checked;
       if (!t.checked) state.composer.deskPreview = null;
       render();
+      const details = document.getElementById('composer-preview-details');
+      if (details) {
+        details.open = true;
+        document.getElementById('composer-private-only')?.focus({preventScroll:true});
+      }
     } else if (t.classList.contains('seg-chk')) {
       const aid = t.getAttribute('data-attempt');
       const idx = Number(t.getAttribute('data-idx'));

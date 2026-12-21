@@ -190,6 +190,12 @@ def walk(browser, device, origin):
     assert prompt
     page.click("#composer-preview-details > summary")
     page.check("#composer-private-only")
+    assert page.is_visible("#composer-project")
+    assert page.evaluate("document.activeElement.id") == "composer-private-only"
+    page.uncheck("#composer-private-only")
+    assert page.is_visible("#composer-project") and not page.is_checked("#composer-private-only")
+    page.check("#composer-private-only")
+    assert page.input_value("#main-composer-input") == prompt
     fixture("sleep")
     assert "近期無回報" in page.text_content(".sidebar-foot")
     refresh()
@@ -263,12 +269,20 @@ def walk(browser, device, origin):
     check("result")
     page.locator(".paragraph .reading").first.click()
     assert not page.locator(".seg-chk:checked").count()
+    marker = page.locator('[data-act="mark-read-pos"]').last
+    position = marker.get_attribute("data-pos")
+    assert int(position) > 0
+    marker.click()
+    page.wait_for_selector(f'.paragraph.saved-position[data-pos="{position}"]')
+    page.fill(".rev-input", "保留原幣與計費期")
     page.locator(".seg-chk").first.check()
     page.click('[data-act="reading-focus"]')
     assert "USD 600" in page.inner_text(".focus-reader")
     assert not page.locator(".seg-chk").count()
     page.click('[data-act="reading-focus"]')
     assert page.locator(".seg-chk").first.is_checked()
+    assert page.input_value(".rev-input") == "保留原幣與計費期"
+    assert page.locator(".paragraph.saved-position").get_attribute("data-pos") == position
     page.locator(".seg-chk").first.uncheck()
     page.get_by_text("複製全文", exact=True).click()
     assert page.evaluate("window.testClip") == chr(10).join(

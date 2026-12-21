@@ -290,3 +290,23 @@ test('D07.08 D14.11 原件變更段落定位與受影響衍生段落計算，換
   bindingId='rebound';
   assert.equal(library.view(tasks,[]).impact.summary,undefined);
 });
+
+test('D09.04 D13.02 到期重開兩端同一提醒，處理後不再出現',()=>{
+ const dir=temp(), t=root(), now=Date.now();
+ t.attempts[0].status=t.status='waiting_input';
+ t.pendingQuestion={requestId:'a',question:'年繳？'};
+ const question=JSON.stringify([t.taskId,t.currentAttemptId,'a']);
+ const change=(body,at)=>new OwnerLibrary(dir).change([t],[],body,at);
+ const view=at=>new OwnerLibrary(dir).view([t],[],undefined,at).notices;
+ change({action:'defer',question,later:true},now);
+ assert.equal(view(now+3599999).length,0);
+ const end=now+3600000, row=view(end);
+ assert.equal(row.length,1);
+ for(const ms of [0,1,30000])assert.deepEqual(view(end+ms).map(n=>n.id),[row[0].id]);
+ change({action:'dismiss',notice:row[0].id},end+30001);
+ assert.deepEqual(view(end+86400000),[]);
+});
+test('D12.03 D01.03 歧義無自動生效，付款寄送不變成偏好',()=>{
+ for(const s of ['就那樣','換回去','下次付款給他','以後寄給大家','請記住我的密碼'])assert.equal(suggestedAction(s),null);
+ assert.equal(suggestedAction('以後用繁中').field,'語言');
+});

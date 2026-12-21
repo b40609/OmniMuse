@@ -218,6 +218,19 @@ def walk(browser, device, origin):
         impact.append(dialog.message)
         dialog.accept()
 
+    skills = owner.locator("details").filter(
+        has=owner.locator('[data-act="save-skills"][data-worker="fixture-second"]')
+    ).filter(has_text="分工能力與排除條件").last
+    skills.locator("summary").first.click()
+    assert "尚未設定" in skills.inner_text()
+    exclude = skills.locator('[data-skill="explore"][value="exclude"]')
+    exclude.check()
+    with owner.expect_response("**/api/native/skills") as saved:
+        skills.locator('[data-act="save-skills"]').click()
+    assert saved.value.ok
+    skills.locator('[data-revision="1"]').wait_for(state="attached")
+    assert exclude.is_checked()
+    assert "本人設定" in skills.text_content() and "尚未設定" not in skills.text_content()
     owner.locator(".other-muse").filter(
         has=owner.locator('[data-act="set-primary"][data-worker="fixture-second"]')
     ).locator(".asst-more > summary").click()
@@ -237,7 +250,9 @@ def walk(browser, device, origin):
     assert owner.input_value("#main-composer-input") == "僅給第二位助理"
     assert owner.is_checked("#composer-private-only")
     owner.reload(wait_until="networkidle")
-    assert "松子" in owner.text_content(".sidebar-foot")
+    primary = owner.locator(".sidebar-foot .agent-chip").filter(has_text="主助理 ·")
+    assert primary.count() == 1 and "松子" in primary.text_content()
+    assert primary.locator(".monogram").text_content() == "松"
     owner.click('[data-act="open-composer"]:visible')
     assert not owner.input_value("#main-composer-input")
     guest.click('.mob-nav [data-tab="access"]')

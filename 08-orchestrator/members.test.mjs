@@ -2487,3 +2487,85 @@ client.main()
   assert.equal((await brief()).json.queuedCount,0);
   assert.deepEqual((await w.poll()).queuedTasks,[]);
 });
+
+test('D02.02 D06.01 D06.07 D10.02 私人暱稱與原生更名互不覆寫',async t=>{
+ const {owner,pair,srv}=await teamFixture(t), w=await pair({workerId:'omi'}), st=srv.handler.nativeStore;
+ const sync=name=>st.confirmIdentity(w.bindingId,'fixture','first',{name});
+ sync('松');const before=st.getBinding(w.bindingId);
+ assert.equal((await owner('native/alias',{...role(w),alias:'私人小名',previous:''})).status,200);
+ assert.equal(st.ownerProfiles()[w.bindingId].name,'松');
+ sync('柏');const after=st.getBinding(w.bindingId),profile=st.ownerProfiles()[w.bindingId];
+ assert.equal(profile.alias,'私人小名');assert.equal(profile.name,'柏');assert.ok(!profile.description);
+ assert.ok(before.identityKey);assert.equal(before.identityKey,after.identityKey);
+ assert.equal(st.primaryWorker(),w.workerId);assert.equal(after.ownerMemberId,before.ownerMemberId);
+});
+test('D11.01 D11.02 D11.03 D08.07 專長與自動分工權限分開',async t=>{
+ const {owner,pair,srv}=await teamFixture(t);await pair({workerId:'omi'});
+ const status=async()=> (await owner('status')).json;
+ assert.deepEqual((await status()).teamHelperIds,[]);
+ const w=await pair({workerId:'muse-trial',automatic:false});
+ const get=async()=> (await status()).nativeBindings.find(b=>b.bindingId===w.bindingId);
+ const before=await get();assert.ok(!before.automatic);
+ const save=revision=>owner('native/skills',{...role(w),revision,choices:{explore:'exclude'}});
+ assert.equal((await save(0)).status,200);assert.equal((await save(0)).status,409);
+ const b=await get();assert.ok(!b.automatic);assert.equal(b.skillPolicy.choices.explore,'exclude');
+ assert.ok(Date.parse(b.skillPolicy.updatedAt)); assert.equal(b.ownerMemberId,before.ownerMemberId);
+ for(const enabled of [true,false]){
+ assert.equal((await owner('native/automatic',{...role(w),enabled})).status,200);
+ assert.equal((await get()).automatic,enabled);
+ }
+});
+test('D11.08 D05.02 不同專案反向主持，插話只進入指定輪次',async t=>{
+ const {owner,host,speaker,create,change,claim}=await roomFixture(t);
+ assert.equal((await create({project:'甲'})).status,200);
+ assert.equal((await create({project:'乙',host:role(speaker),speakers:[role(host)]})).status,200);
+ const room=async p=>(await owner('status')).json.rooms.find(x=>x.project===p);
+ assert.equal((await room('乙')).host.workerId,speaker.workerId);
+ for(const [p,w] of [['甲',speaker],['乙',host]]){
+ assert.equal((await change(await room(p),'note',{note:p+'限制'})).status,200);
+ assert.equal((await change(await room(p),'round',{speaker:w.workerId})).status,200);
+ const {prompt,...ids}=await claim(w);assert.ok(prompt.includes(p+'限制'));
+ assert.ok(!prompt.includes((p==='甲'?'乙':'甲')+'限制'));
+ assert.equal((await w.cmd('task.complete',{...ids,summary:'已覆核'})).status,200);
+ }
+});
+
+test('D10.05 同一助理重新接入原帳號不增加人數，原連線立即失效',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const store=srv.handler.nativeStore;
+  const first=await pair({workerId:'omi'});
+  store.confirmIdentity(first.bindingId,'fixture','same');
+  const before=(await owner('status')).json;
+  const next=await pair({workerId:'omi'});
+  store.confirmIdentity(next.bindingId,'fixture','same');
+  const after=(await owner('status')).json;
+  assert.deepEqual(Object.keys(after.workers),Object.keys(before.workers));
+  assert.equal(after.primaryWorkerId,first.workerId);
+  assert.equal(store.getBinding(first.bindingId).status,'revoked');
+  assert.equal(store.getBinding(next.bindingId).identityKey,store.getBinding(first.bindingId).identityKey);
+  assert.equal(store.getActiveBindingForWorker('omi').bindingId,next.bindingId);
+  assert.notEqual((await first.pollResponse()).status,200);
+  assert.equal((await next.pollResponse()).status,200);
+});
+
+test('D08.07 D11.07 單人完成後增員，分工理由、實收對象與交辦範圍一致',async t=>{
+  const {owner,pair}=await teamFixture(t);
+  const main=await pair({workerId:'omi'});
+  const solo=await owner('tasks',{title:'單人整理',prompt:'私人草稿',requestedTarget:'omi',kind:'background',live:true});
+  const job=(await main.poll()).queuedTasks[0];
+  assert.equal(job.taskId,solo.json.task.taskId);
+  const ids={taskId:job.taskId,attemptId:job.attemptId};
+  assert.equal((await main.cmd('task.claim',ids)).status,200);
+  assert.equal((await main.cmd('task.complete',{...ids,summary:'整理完畢'})).status,200);
+  const helper=await pair({workerLabel:'合成助手',specialty:'比較價格'});
+  await owner('native/team',{bindingId:main.bindingId,enabled:true});
+  assert.equal((await main.cmd('team.connect')).status,200);
+  const plan=await main.cmd('team.start',{goal:'比較月費，私人上限五千',steps:[{prompt:'查甲的月費',criterion:'列出金額'}]});
+  assert.equal(plan.status,200);
+  const step=plan.json.steps[0];
+  assert.equal(step.workerId,helper.workerId);
+  assert.match(step.reason,/專長符合/);
+  const inbox=await helper.poll();
+  assert.deepEqual(inbox.queuedTasks.map(t=>t.taskId),[step.taskId]);
+  assert.doesNotMatch(JSON.stringify(inbox),/私人草稿|私人上限|專長符合/);
+});

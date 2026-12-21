@@ -386,3 +386,51 @@ test('D14.12 alternate original directory deduplicates, verifies file types, rev
   store.relocate(file.sha256,false);
   assert.equal(store.usage().count,1);
 });
+
+test('D13.05 派送失敗與重試可由同一識別追查，已成功重播不再派送',async()=>{
+  const {ledger,routines}=fixture();
+  const {routineId}=routines.create({name:'摘要',prompt:'PRIVATE_INPUT',requestedTarget:'omi',
+    schedule:{type:'interval',intervalMinutes:15}});
+  const requestId=randomUUID();
+  let calls=0;
+  const run=()=>routines.runRoutine(routineId,{ledger,manual:true,requestId,submitAndWake:async body=>{
+    if (++calls===1) throw new Error('offline');
+    return ledger.submitTask(body);
+  }});
+  assert.equal((await run()).triggered,false);
+  const {task}=await run();
+  assert.equal((await run()).deduplicated,true);
+  assert.equal(calls,2);
+  const events=ledger.readEvents().filter(e=>e.routineId===routineId && e.slotKey==='manual:'+requestId);
+  assert.deepEqual(events.map(e=>e.type),['routine-dispatch-started','routine-failed','routine-dispatch-started','routine-triggered']);
+  assert.equal(events.at(-1).taskId,task.taskId);
+  assert.ok(!JSON.stringify(events).includes('PRIVATE_INPUT'));
+});
+
+test('D07.06 D12.09 跨日重載只接續目前決定與下一步',()=>{
+ const {view,ctx,change,advance}=fixture();
+ change('plan',{title:'年度報價',project:'甲',steps:'詢價\n比價\n核定'});
+ const id=view().plans[0].id;
+ change('step',{id,index:0,value:'已取得三份'});
+ change('decision',{id,value:'三家'});
+ change('decision',{id,value:'四家',supersedes:0});
+ change('sleep',{id});advance(90000000);
+ assert.equal(view().plans[0].sleeping,true);
+ assert.throws(()=>change('step',{id,index:1,value:'比價'}));
+ change('sleep',{id});
+ const p=view().plans[0];
+ assert.equal(p.title,'年度報價');assert.equal(p.steps.find(s=>!s.done).title,'比價');
+ assert.equal(p.notes.at(-1).value,'四家');assert.equal(p.notes.at(-1).supersedes,0);
+ change('step',{id,index:1,value:'完成'});assert.equal(view().plans[0].steps.find(s=>!s.done).title,'核定');
+ assert.equal(ctx().state.tasks.length,0);
+});
+test('D13.02 D07.03 追蹤防重複、確認及停止',()=>{
+ const {pair,publish,view,change,ledger}=fixture();
+ const {ref,task}=publish(pair());change('track',{ref});assert.throws(()=>change('track',{ref}));
+ const id=view().tracks[0].id;change('toggleTrack',{id});assert.equal(view().tracks[0].paused,true);
+ change('toggleTrack',{id});ledger.requestRevision(task.taskId,{feedback:'重查'});
+ const key=view().tracks[0].key;
+ for(let i=0;i<3;i++){assert.equal(view().tracks.length,1);assert.equal(view().tracks[0].key,key)}
+ change('ack',{id,key});assert.equal(view().tracks[0].changed,false);
+ change('stopTrack',{id});assert.deepEqual(view().tracks,[]);
+});
