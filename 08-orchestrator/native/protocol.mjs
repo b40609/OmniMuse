@@ -484,7 +484,7 @@ export function createNativeMuseProtocol({
           attemptId: queuedTasks[0].attemptId,
           commandKey: 'claim:' + queuedTasks[0].attemptId,
         },
-        instruction: '先用 queuedTasks[0] 的 taskId、attemptId 和固定 commandKey claim:<attemptId> 呼叫 task.claim。收到成功回執後才執行授權範圍內的工作。輪詢不代表接單。',
+        instruction: '先用 queuedTasks[0] 的 taskId、attemptId 和固定 commandKey claim:<attemptId> 呼叫 task.claim。收到成功回執後才執行授權範圍內的工作。輪詢不代表接單。若接單後安全檢查未通過，立即停止，不重試。僅在允許回報時，用原 taskId、attemptId 呼叫 task.complete，填 disposition="blocked"、error="safety-review"、summary="安全檢查未通過，工作已停止"，勿附被攔內容。',
       } : {}),
       ok: true,
       version: 1,

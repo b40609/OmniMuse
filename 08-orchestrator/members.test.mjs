@@ -3062,3 +3062,23 @@ test('ACP fallback resolves a supplement before requesting a missing receipt',as
   assert.equal((await w.cmd('task.complete',complete)).status,200);
   assert.equal(ledger.getTask(ids.taskId).attempts.length,1);
 });
+
+for (const route of ['side', 'queue']) test('ACP safety stop is terminal and never reoffers the attempt: '+route,async t=>{
+  const {srv,w,submit,sent}=await acpFixture(t,route==='queue'?'offline':undefined);
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  if(route==='side') ids.sessionId=attempt.sessionId;
+  const guidance=route==='side'?sent[0].message:(await w.poll()).instruction;
+  assert.match(guidance,/safety-review/);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  const stop={...ids,disposition:'blocked',error:'safety-review',summary:'安全檢查未通過，工作已停止'};
+  assert.equal((await w.cmd('task.complete',stop,'stop-once')).json.disposition,'blocked');
+  assert.equal((await w.cmd('task.complete',stop,'stop-once')).json.replayed,true);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'late'})).status,409);
+  const actual=srv.handler.ledger.getTask(task.taskId);
+  assert.equal(actual.status,'blocked');
+  assert.equal(actual.attempts.length,1);
+  assert.equal(actual.attempts[0].error,'safety-review');
+  assert.equal(JSON.stringify(await w.poll()).includes(task.taskId),false);
+  assert.equal(sent.length,1);
+});

@@ -122,7 +122,8 @@ export function createSideChats({ledger,store,bindingId,send}) {
     const request={command,taskId,attemptId,sessionId:a.sessionId};
     const message='OmniMuse 獨立工作對話。只處理此項，不輪詢其他工作。使用已安裝的 OmniMuse 技能與綁定 '+b.bindingId+
       '，以固定 commandKey '+command+':'+attemptId+' 呼叫 '+JSON.stringify(request)+
-      '。收到成功回執後才執行。後續指令都必須帶上同一組 taskId、attemptId、sessionId。用 task.complete 交件。不得擴權或自行外發。';
+      '。收到成功回執後才執行。後續指令都必須帶上同一組 taskId、attemptId、sessionId。用 task.complete 交件。不得擴權或自行外發。'+
+      '若接單後安全檢查未通過，立即停止，不重試。僅在允許回報時，用 task.complete 回報 disposition="blocked"、error="safety-review"、summary="安全檢查未通過，工作已停止"。不得複述被攔內容。';
     try {
       const valid=()=>{
         const snapshot=ledger.load();
