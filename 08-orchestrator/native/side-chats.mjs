@@ -50,6 +50,16 @@ export function sideChatOptions(env=process.env) {
   return {sideChatBinding:pin,sideChatSender:cli ? sdkSender(cli) : null};
 }
 
+// Only the private echo fixture has an extended observation window. Never
+// infer permission from a substring, a caller-supplied timeout or a retry.
+function isReceiptProbe(task,a) {
+  return a.sequence===1 && a.worker==='omi' && task.kind==='background' &&
+    task.sourceTrust==='owner' && !task.contextSlice && !task.team && !task.project &&
+    !task.roomId && !task.sourcePin && !task.parentTaskId && !task.routineId &&
+    task.title==='T3 ACP: 私人純回填驗收' &&
+    /^\[T3 Code ACP\] 私人純回填驗收。僅在本件以 task\.complete 回覆「春山[0-9]{4}」。禁止其他操作。(?![\s\S])/u.test(task.prompt);
+}
+
 export function createSideChats({ledger,store,bindingId,send}) {
   // Move the same unclaimed attempt, never submit another job. Clearing sessionId
   // fences late side-chat claims before the general poll can offer the work.
@@ -91,7 +101,8 @@ export function createSideChats({ledger,store,bindingId,send}) {
       // Preserve the existing ACP 30-minute idle ceiling after claim. A timeout
       // fences late writes; it never asserts the remote worker stopped.
       const age=now-Date.parse(active ? a.updatedAt : a.createdAt);
-      if (age >= (active ? 1_800_000 : 60_000)) {
+      const deadlineMs=active ? 1_800_000 : isReceiptProbe(task,a) ? 180_000 : 60_000;
+      if (age >= deadlineMs) {
         const reason=active?'execution-idle-timeout':'unclaimed-timeout';
         ledger.recordAttemptUpdate(task.taskId,a.attemptId,{status:'timed_out',error:reason,
           summary:active?'工作逾時，原生執行結果未知，請核對後再處理。':'接單逾時，未執行。',

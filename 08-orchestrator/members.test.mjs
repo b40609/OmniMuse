@@ -3082,3 +3082,24 @@ for (const route of ['side', 'queue']) test('ACP safety stop is terminal and nev
   assert.equal(JSON.stringify(await w.poll()).includes(task.taskId),false);
   assert.equal(sent.length,1);
 });
+
+for(const extra of ['', '另做一件事', '\n']) test('private echo timeout requires the entire fixed request '+JSON.stringify(extra),async t=>{
+  const {srv,w,owner}=await acpFixture(t,'offline');
+  const {task,attempt}=(await owner('tasks',{title:'T3 ACP: 私人純回填驗收',
+    prompt:'[T3 Code ACP] 私人純回填驗收。僅在本件以 task.complete 回覆「春山1234」。禁止其他操作。'+extra,
+    requestedTarget:'omi',expectedBindingId:w.bindingId,kind:'background',live:true,
+    requireReady:true,allowSharing:false,includeMemory:false})).json;
+  const {ledger}=srv.handler;
+  const age=async ms=>{
+    const state=ledger.load();
+    state.tasks.at(-1).attempts[0].createdAt=new Date(Date.now()-ms).toISOString();
+    ledger.save(state);
+    await w.poll();
+    return ledger.getTask(task.taskId).attempts[0].status;
+  };
+  assert.equal(await age(61000),extra.trim()?'timed_out':'queued');
+  if(extra.trim()) return;
+  assert.equal(await age(179000),'queued');
+  assert.equal(await age(180001),'timed_out');
+  assert.equal((await w.cmd('task.claim',{taskId:task.taskId,attemptId:attempt.attemptId})).status,409);
+});
