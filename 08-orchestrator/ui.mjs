@@ -1,6 +1,7 @@
 // Private Owner Console HTML — Scheme A
 // Zero external dependencies, strict SHA-256 CSP, zero inline event handlers, zero native <select>
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,7 +78,13 @@ export const ORCHESTRATOR_UI_HTML = `<!doctype html>
 </html>
 `;
 
-export function renderOrchestratorPage(res) {
+const ORCHESTRATOR_UI_GZIP = gzipSync(ORCHESTRATOR_UI_HTML, { level: 9 });
+export function renderOrchestratorPage(res, req) {
+  if (/\bgzip\b/.test(req?.headers?.['accept-encoding'] || '')) {
+    res.writeHead(200, { ...ORCHESTRATOR_UI_HEADERS, 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    res.end(ORCHESTRATOR_UI_GZIP);
+    return;
+  }
   res.writeHead(200, ORCHESTRATOR_UI_HEADERS);
   res.end(ORCHESTRATOR_UI_HTML);
 }

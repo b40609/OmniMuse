@@ -2729,4 +2729,8 @@ main > .artifact-workspace .composer-textarea { min-height: 104px; line-height: 
   #desk-restore-file { min-height: 44px; max-width: min(100%, 240px); }
   #desk-restore-file::file-selector-button { min-height: 44px; }
 }
+
+/* 效能/體感：消除點擊延遲與即時按壓回饋 */
+button, [data-act] { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+button:active, [data-act]:active { opacity: .72; transform: scale(.985); }
 `;

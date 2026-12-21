@@ -391,6 +391,7 @@ export function buildUiClientScript(labelsJson) {
       '<p>頭像　' + (p.avatar ? '來源提供' : '未取得') + '</p>' + sync + '</details>';
   }
 
+  const decodedProfileImages = new Set();
   function checkProfileImages(root) {
     for (const panel of root.querySelectorAll('.profile-check')) {
       const status = panel.querySelector('.profile-state[data-decode]');
@@ -406,7 +407,8 @@ export function buildUiClientScript(labelsJson) {
         }
       };
       if (!image) finish(false);
-      else image.decode().then(() => finish(image.naturalWidth && image.naturalHeight), () => finish(false));
+      else if (decodedProfileImages.has(image.src)) finish(true);
+      else image.decode().then(() => { decodedProfileImages.add(image.src); finish(image.naturalWidth && image.naturalHeight); }, () => finish(false));
     }
   }
 
@@ -627,7 +629,9 @@ export function buildUiClientScript(labelsJson) {
   function ownRootTasks() {
     return (state.tasks || []).filter(t => !t.redacted && (t.ownerMemberId || 'owner') === 'owner' && !t.teamRoot && !t.roomReview);
   }
+  let deliveriesCache = null;
   function allDeliveries() {
+    if (deliveriesCache && deliveriesCache.tasks === state.tasks && deliveriesCache.library === state.library) return deliveriesCache.value;
     const out = [];
     for (const task of ownRootTasks()) {
       const doneAttempts = (task.attempts || []).filter(a => a.status === 'done' && a.summary && a.summary.trim());
@@ -636,7 +640,9 @@ export function buildUiClientScript(labelsJson) {
         out.push({ task, attempt: a, versionNum: meta?.number || (idx + 1), meta, isCurrent: a.attemptId === task.currentAttemptId });
       });
     }
-    return out.sort((x, y) => Date.parse(y.attempt.updatedAt) - Date.parse(x.attempt.updatedAt));
+    out.sort((x, y) => Date.parse(y.attempt.updatedAt) - Date.parse(x.attempt.updatedAt));
+    deliveriesCache = { tasks: state.tasks, library: state.library, value: out };
+    return out;
   }
   function pendingQuestions() {
     const qs = state.summary?.attention?.questions || [];
@@ -782,6 +788,11 @@ export function buildUiClientScript(labelsJson) {
       ]);
       if (seq<lastApplied) return;
       lastApplied=seq;
+      const sigSource = JSON.stringify([status, tasksRes, routinesRes, membersRes, eventsRes]);
+      let sig = sigSource.length;
+      for (let i = 0; i < sigSource.length; i++) sig = (sig * 31 + sigSource.charCodeAt(i)) | 0;
+      const unchanged = silent && state.summary && sig === state.lastRefreshSig && Date.now() - (state.lastRenderAt || 0) < 60000;
+      state.lastRefreshSig = sig;
       const priorQuestions = pendingQuestions().map(q => q.qKey);
       const priorKey = state.summary ? currentDraftKey() : null;
       const priorLive = state.summary && isLiveBinding(resolveComposerTarget().binding);
@@ -885,7 +896,8 @@ export function buildUiClientScript(labelsJson) {
       if (!state.selectedAttemptId && dels.length) state.selectedAttemptId = dels[0].attempt.attemptId;
 
       if (!state.sheet && priorLive !== isLiveBinding(resolveComposerTarget().binding)) silent = false;
-      if (!silent) render();
+      if (unchanged) { /* 資料未變更且 60 秒內已渲染：跳過全頁重渲染，時間標籤最多延遲 60 秒 */ }
+      else if (!silent) render();
       else {
         const ae = document.activeElement;
         const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
@@ -3395,6 +3407,7 @@ export function buildUiClientScript(labelsJson) {
   }
 
   function render() {
+    state.lastRenderAt = Date.now();
     hideInspection();
     applyTheme();
     const root = document.getElementById('omnimuse-root');

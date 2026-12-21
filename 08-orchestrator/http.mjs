@@ -5,6 +5,7 @@
 import { readyOwner, checkWrite, projectName, deskView, changeDesk, resolveRequest, pinRequest, attachment } from './continuity.mjs';
 import { transfer } from './transfer.mjs';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
 import { createSideChats, pairedSender } from './native/side-chats.mjs';
 import { reviewedSkills } from './native/assignment.mjs';
@@ -47,8 +48,14 @@ const JSON_HEADERS = Object.freeze({
 
 function sendJson(res, status, payload) {
   if (res.headersSent || res.destroyed) return;
+  const body = JSON.stringify(payload);
+  if (body.length > 8192 && /\bgzip\b/.test(res.req?.headers?.['accept-encoding'] || '')) {
+    res.writeHead(status, { ...JSON_HEADERS, 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    res.end(gzipSync(body));
+    return;
+  }
   res.writeHead(status, JSON_HEADERS);
-  res.end(JSON.stringify(payload));
+  res.end(body);
 }
 
 async function readJsonBody(req, limit=MAX_BODY_BYTES) {
@@ -416,7 +423,7 @@ export function createOrchestratorHandler({
     const path = parsedUrl.pathname;
 
     if (req.method === 'GET' && path === '/operator/orchestrator') {
-      renderOrchestratorPage(res);
+      renderOrchestratorPage(res, req);
       return true;
     }
 
