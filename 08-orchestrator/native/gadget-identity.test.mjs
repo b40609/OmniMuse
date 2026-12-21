@@ -309,7 +309,9 @@ test('end-to-end Noise XX Gadget sync: name, avatar, refresh, ETag, corruption r
   const handler = createOrchestratorHandler({
     dataDir: dir,
     routineTickMs: 0,
-    gadgetSyncOptions: { allowLoopback: true }, enableDefaultSourceReaders:true,
+    // Pairing writes must stay in this fixture even when a service path is inherited.
+    gadgetSyncOptions: { allowLoopback: true, credentialsFile: join(dir, 'gadget-credentials.json') },
+    enableDefaultSourceReaders:true,
   });
 
   try {
