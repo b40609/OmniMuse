@@ -2783,6 +2783,18 @@ test('om-mxwwvo3h regression: same attempt takes priority over five jobs, late s
   assert.ok(srv.handler.nativeStore.getBinding(w.bindingId).lastPollAt);
 });
 
+test('rejected device token is recorded as its own reason and the same attempt stays claimable',async t=>{
+  const {srv,w,submit}=await acpFixture(t,'auth-rejected');
+  const {json:{task,attempt,doorbell}}=await submit();
+  assert.equal(doorbell.fallback,'queue');
+  assert.deepEqual(srv.handler.ledger.readEvents()
+    .filter(e=>['side-chat-unconfirmed','interactive-queue-fallback'].includes(e.type)).map(e=>e.reason),
+  ['auth-rejected','auth-rejected']);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await w.poll()).claimRequest.attemptId,attempt.attemptId);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+});
+
 test('unclaimed ACP fallback yields to ordinary work with no late side or queue claim',async t=>{
   const {srv,w,submit,sent,publicHost}=await acpFixture(t,'offline');
   const {json:{task,attempt}}=await submit();

@@ -4,12 +4,12 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {fetchMuseVms,ownerVmMatches,buildNoiseUrl,DEFAULT_MUSE_API_BASE} from './gadget-identity.mjs';
+import {fetchMuseVms,refreshMuseDeviceToken,ownerVmMatches,buildNoiseUrl,DEFAULT_MUSE_API_BASE} from './gadget-identity.mjs';
 import {openBinaryWebSocket,openGadgetNoiseSession,ServiceType} from './gadget-noise.mjs';
 
 // Windows pairing uses the node id defined by DeviceIdentity in win-gadget-pair.py.
 // Recheck ownership and the exact live attempt after each asynchronous boundary.
-export function pairedSender(store,{lookup=fetchMuseVms,connect=openBinaryWebSocket,open=openGadgetNoiseSession}={}) {
+export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDeviceToken,connect=openBinaryWebSocket,open=openGadgetNoiseSession}={}) {
   return async ({sessionId,message,binding,valid})=>{
     const device=store.getWorker(binding.workerId);
     const id=device?.device_id;
@@ -17,9 +17,26 @@ export function pairedSender(store,{lookup=fetchMuseVms,connect=openBinaryWebSoc
       /^hatch-link:(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(id) ? 'gadget-'+id.replaceAll(':','').slice(-6) : null;
     if (!nodeId ||
         !ownerVmMatches(binding,device.preferred_vm_id) || !valid()) throw Error('unverified-device');
-    const {ok,vm}=await lookup({accessToken:device.access_token,apiBase:device.api_url_v2||DEFAULT_MUSE_API_BASE,
-      wantVmId:device.preferred_vm_id,timeoutMs:8000});
-    if (!ok) throw Error('lookup-unavailable');
+    const apiBase=device.api_url_v2||DEFAULT_MUSE_API_BASE;
+    const find=accessToken=>lookup({accessToken,apiBase,wantVmId:device.preferred_vm_id,timeoutMs:8000});
+    let found=await find(device.access_token);
+    // Same single refresh as the identity and brain syncs. Without it, an expired
+    // device token silently sends every later side chat to the queue.
+    if (!found.ok && found.authFailed) {
+      const latest=store.getWorker(binding.workerId);
+      if (latest?.device_id!==id || latest.preferred_vm_id!==device.preferred_vm_id || !valid()) throw Error('binding-changed');
+      if (latest.access_token!==device.access_token) found=await find(latest.access_token);
+      else if (latest.refresh_token) {
+        const renewed=await refresh({refreshToken:latest.refresh_token,deviceId:id,apiBase,
+          sdkToken:latest.sdk_token,timeoutMs:8000});
+        if (renewed.ok) {
+          store.updateCacheMeta(binding.workerId,{access_token:renewed.access_token,refresh_token:renewed.refresh_token});
+          found=await find(renewed.access_token);
+        }
+      }
+    }
+    if (!found.ok) throw Error(found.authFailed ? 'auth-rejected' : 'lookup-unavailable');
+    const {vm}=found;
     if (!ownerVmMatches(binding,vm.vmId) || !valid()) throw Error('binding-changed');
     const ws=await connect(buildNoiseUrl(vm,device.noise_host,false),
       {Authorization:'Bearer '+vm.vmAuthToken},{timeoutMs:8000});
@@ -155,7 +172,7 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
         } finally { clearTimeout(timer); }
       } else await sending;
     } catch (error) {
-      const reason=['unverified-device','binding-changed','attempt-changed','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
+      const reason=['unverified-device','binding-changed','attempt-changed','auth-rejected','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
         ? error.message : 'transport-error';
       ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason});
       // A daemon response without an acknowledgement can still have delivered

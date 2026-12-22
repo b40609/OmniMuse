@@ -587,3 +587,65 @@ test('side chat: paired adapter checks owner before transport and again before s
     assert.equal(opts.shell,false);
   })(input);
 });
+
+test('side chat: expired device token is renewed once, other lookup failures never renew',async()=>{
+  const {pairedSender}=await import('./side-chats.mjs');
+  const vmId='synthetic',sessionId='09a0fceb-325f-4d4c-90c6-ff0011223344';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const setup=({good,renewed,denied={ok:false,authFailed:true,status:401},onLookup})=>{
+    const worker={preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai',
+      access_token:'old',refresh_token:'refresh-old',sdk_token:'sdk'};
+    const log={lookups:[],refreshes:[],posts:0};
+    const store={getWorker:()=>({...worker}),updateCacheMeta:(_id,patch)=>Object.assign(worker,patch)};
+    const send=pairedSender(store,{
+      lookup:async({accessToken})=>{
+        log.lookups.push(accessToken);
+        onLookup?.(worker);
+        return accessToken===good ? {ok:true,vm:{vmId}} : denied;
+      },
+      refresh:async request=>{ log.refreshes.push(request); return renewed; },
+      connect:async()=>({close(){}}),
+      open:async()=>({request:async()=>{ log.posts++; return {status:200,body:Buffer.from('{"ok":true}')}; }}),
+    });
+    return {worker,log,run:(valid=()=>true)=>send({binding,sessionId,message:'synthetic',valid})};
+  };
+  const tokens={ok:true,access_token:'new',refresh_token:'refresh-new'};
+
+  const expired=setup({good:'new',renewed:tokens});
+  await expired.run();
+  assert.deepEqual(expired.log.lookups,['old','new']);
+  assert.equal(expired.log.refreshes.length,1);
+  assert.equal(expired.log.refreshes[0].refreshToken,'refresh-old');
+  assert.equal(expired.log.refreshes[0].deviceId,'gadget-a1b2c3');
+  assert.deepEqual([expired.worker.access_token,expired.worker.refresh_token],['new','refresh-new']);
+  assert.equal(expired.log.posts,1);
+  await expired.run();
+  assert.equal(expired.log.refreshes.length,1);
+
+  const rejected=setup({good:'never',renewed:{ok:false,status:401}});
+  await assert.rejects(rejected.run(),/^Error: auth-rejected$/);
+  assert.equal(rejected.worker.access_token,'old');
+  assert.equal(rejected.log.posts,0);
+
+  const stillRejected=setup({good:'never',renewed:tokens});
+  await assert.rejects(stillRejected.run(),/^Error: auth-rejected$/);
+  assert.equal(stillRejected.log.refreshes.length,1);
+
+  const outage=setup({good:'never',renewed:tokens,denied:{ok:false,authFailed:false,status:503}});
+  await assert.rejects(outage.run(),/^Error: lookup-unavailable$/);
+  assert.equal(outage.log.refreshes.length,0);
+
+  // Another sync renewed the pair while this lookup was in flight.
+  const raced=setup({good:'new',renewed:tokens,onLookup:w=>{ w.access_token='new'; }});
+  await raced.run();
+  assert.equal(raced.log.refreshes.length,0);
+
+  const repaired=setup({good:'new',renewed:tokens,onLookup:w=>{ w.device_id='gadget-ffffff'; }});
+  await assert.rejects(repaired.run(),/^Error: binding-changed$/);
+  assert.equal(repaired.log.refreshes.length,0);
+
+  let checks=0;
+  const withdrawn=setup({good:'new',renewed:tokens});
+  await assert.rejects(withdrawn.run(()=>++checks<2),/^Error: binding-changed$/);
+  assert.equal(withdrawn.log.refreshes.length,0);
+});
