@@ -12,7 +12,7 @@ async function pause(ms, signal) {
   catch (error) { if (error.name !== 'AbortError') throw error; }
 }
 
-function probe(port, path, host, signal) {
+export function probe(port, path, host, signal) {
   return new Promise(resolve => {
     const req = http.get({ hostname: LOOPBACK, port, path, headers: { host }, agent: false,
       signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) }, res => {
