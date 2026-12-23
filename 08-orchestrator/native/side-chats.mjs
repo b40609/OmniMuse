@@ -197,19 +197,26 @@ export function createSideChats({ledger,store,bindingId,send,wake,ring}) {
     ledger.appendEvent('muse-wake-wait',{taskId,attemptId,worker:a.worker});
     return true;
   }
-  // Without a mail that can still wake the host there is nothing to wait for. End
-  // the attempt: a later poll must not run work the owner has already sent elsewhere.
+  // Without a mail that can still wake the host there is nothing to wait for, so the work
+  // ends: a later poll must not run what the owner has already sent elsewhere. Pause and
+  // the other fences stop the mail, but its outcome is stored either way. Otherwise work
+  // whose mail failed would run on resuming, or later be reported as mailed.
   async function ringForWake(taskId,attemptId,worker) {
     const mailing=state=>{
-      const a=unclaimed(state,taskId,attemptId);
-      return a?.wake?.state==='mailing' ? a : null;
+      const task=state.tasks.find(t=>t.taskId===taskId);
+      const a=task?.attempts.find(v=>v.attemptId===attemptId);
+      return task?.currentAttemptId===attemptId && a?.status==='queued' && !a.externalRef &&
+        a.wake?.state==='mailing' ? a : null;
     };
     let result;
-    try { result=await ring?.(worker,taskId,()=>Boolean(mailing(ledger.load()))); }
-    catch { /* The mail transport must not decide delivery. */ }
+    try {
+      result=await ring?.(worker,taskId,()=>{
+        const state=ledger.load();
+        return Boolean(mailing(state) && unclaimed(state,taskId,attemptId));
+      });
+    } catch { /* The mail transport must not decide delivery. */ }
     const mailedAt=result?.sent || result?.reason==='cooldown-active' ? result.sentAt : null;
-    // Claimed, stopped, paused, unpaired or expired while the mail was on its way:
-    // leave the record alone. The stored deadline still applies.
+    // Claimed or ended while the mail was on its way: leave the record alone.
     const state=ledger.load(),a=mailing(state);
     if (!a) return;
     if (mailedAt && mailedAt+WAKE_WAIT_MS>Date.now()) {
@@ -217,8 +224,10 @@ export function createSideChats({ledger,store,bindingId,send,wake,ring}) {
       ledger.save(state);
       return;
     }
+    a.wake={...a.wake,state:'unsent'};
+    ledger.save(state);
     ledger.appendEvent('muse-wake-unavailable',{taskId,attemptId,reason:result?.reason ?? 'doorbell-failed'});
-    ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:'muse-suspended',summary:SUSPENDED_SUMMARY});
+    expire(Date.now());
   }
   function expire(now) {
     const state=ledger.load();
@@ -227,13 +236,20 @@ export function createSideChats({ledger,store,bindingId,send,wake,ring}) {
       if (!['queued','in_progress'].includes(task.status)) continue;
       const a=task.attempts.find(v=>v.attemptId===task.currentAttemptId);
       if (a?.wake && a.status==='queued') {
-        if (a.wake.deadline>now || a.stopState!=='none' || store.queueHolds?.has(a.attemptId)) continue;
-        // A binding that no longer holds this attempt cannot claim it either.
+        const {state:mail,since,deadline}=a.wake;
+        if ((mail!=='unsent' && deadline>now) || a.stopState!=='none' || store.queueHolds?.has(a.attemptId)) continue;
+        // A binding that no longer holds this attempt cannot claim it either. A paused
+        // intake cannot claim it yet, and this runs again before it can.
         const b=store.getActiveBindingForWorker(a.worker);
-        if (!b || b.bindingId!==a.bindingId || b.generation!==a.generation || b.status!=='ready') continue;
+        if (!b || b.bindingId!==a.bindingId || b.generation!==a.generation || b.status!=='ready' || b.intakePaused) continue;
+        if (mail==='unsent') {
+          ledger.recordAttemptUpdate(task.taskId,a.attemptId,{status:'failed',error:'muse-suspended',summary:SUSPENDED_SUMMARY},now);
+          continue;
+        }
         // A signal since the wait began means the host did wake and only the claim is missing.
-        const awake=Date.parse(b.lastSignalAt)>a.wake.since;
-        const reason=awake?'unclaimed-timeout':'muse-wake-timeout';
+        // Still mailing here means the process ended first, so nobody knows whether it went out.
+        const awake=Date.parse(b.lastSignalAt)>since;
+        const reason=awake?'unclaimed-timeout':mail==='mailed'?'muse-wake-timeout':'muse-wake-unconfirmed';
         ledger.recordAttemptUpdate(task.taskId,a.attemptId,{status:'timed_out',error:reason,
           summary:awake?'接單逾時，未執行。':SUSPENDED_SUMMARY,progressShareable:false},now);
         ledger.appendEvent('native-dead-letter',{taskId:task.taskId,attemptId:a.attemptId,

@@ -3483,24 +3483,87 @@ for(const [label,change] of Object.entries(fences)) test('sleeping Muse: '+label
   fail(Error('smtp-timeout'));
   await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(f.mails.length,1);
-  assert.deepEqual([await first.now(),await second.now()],before);
+  // Only the mail outcome is noted. The work itself is neither ended nor moved.
+  assert.deepEqual([await first.now(),await second.now()],before.map(a=>({...a,wake:{...a.wake,state:'unsent'}})));
   for(const job of [first,second]) assert.notEqual((await f.w.cmd('task.claim',job.ids)).status,200);
 });
 
-test('sleeping Muse: resuming a pause past the deadline runs nothing',async t=>{
+// A pause or a closed intake is temporary, so the outcome has to be there when it ends.
+const interruptions={
+  '暫停':[f=>f.ledger.pause('test'),f=>f.ledger.resume()],
+  '停止接單':[f=>f.nativeStore.mutate(s=>{s.bindings[f.w.bindingId].intakePaused=true;}),
+    f=>f.nativeStore.mutate(s=>{s.bindings[f.w.bindingId].intakePaused=false;})],
+};
+for(const [label,[begin,end]] of Object.entries(interruptions)) {
+  test('sleeping Muse: a mail that fails during '+label+' ends the work on resuming',async t=>{
+    let fail;
+    const f=await sleepingMuse(t,{sender:()=>new Promise((_,reject)=>{fail=reject;})});
+    const first=await f.dispatch('甲'),second=await f.dispatch('乙');
+    begin(f);
+    fail(Error('smtp-error-535'));
+    await new Promise(resolve=>setTimeout(resolve,20));
+    // The first mail failed, the second was never sent.
+    assert.equal(f.mails.length,1);
+    for(const job of [first,second]) assert.deepEqual([(await job.now()).status,(await job.now()).error],['queued',null]);
+    end(f);
+    // Well inside the deadline, and the claim comes before any poll.
+    assert.equal((await f.w.cmd('task.claim',first.ids)).status,409);
+    for(const job of [first,second]) await f.closed(job,'muse-suspended');
+  });
+
+  test('sleeping Muse: a mail that succeeds during '+label+' still counts on resuming',async t=>{
+    let sent;
+    const f=await sleepingMuse(t,{sender:()=>new Promise(resolve=>{sent=resolve;})});
+    const job=await f.dispatch();
+    begin(f);
+    sent();
+    await new Promise(resolve=>setTimeout(resolve,20));
+    const {wake}=await job.now();
+    assert.deepEqual([wake.state,wake.deadline-wake.mailedAt],['mailed',WAKE_WAIT_MS]);
+    assert.deepEqual(await f.offered(),[]);
+    end(f);
+    assert.deepEqual(await f.offered(),[job.ids.taskId]);
+    assert.equal((await f.w.cmd('task.claim',job.ids)).status,200);
+    assert.equal((await f.w.cmd('task.complete',{...job.ids,summary:'ok'})).status,200);
+    assert.equal(f.mails.length,1);
+  });
+
+  test('sleeping Muse: '+label+' past the deadline leaves the work alone, resuming ends it',async t=>{
+    const f=await sleepingMuse(t);
+    const job=await f.dispatch();
+    begin(f);
+    job.edit({wake:{...(await job.now()).wake,deadline:Date.now()-1}});
+    assert.deepEqual(await f.offered(),[]);
+    assert.deepEqual([(await job.now()).status,(await job.now()).error],['queued',null]);
+    end(f);
+    assert.deepEqual(await f.offered(),[]);
+    await f.closed(job,'muse-wake-timeout','timed_out');
+  });
+}
+
+test('sleeping Muse: a failed mail ends the work even after side chats are turned off',async t=>{
   let fail;
   const f=await sleepingMuse(t,{sender:()=>new Promise((_,reject)=>{fail=reject;})});
-  const first=await f.dispatch('甲'),second=await f.dispatch('乙');
-  f.ledger.pause('test');
-  fail(Error('smtp-timeout'));
+  const job=await f.dispatch();
+  // The binding stays ready, so the ordinary queue would still offer this work.
+  f.nativeStore.mutate(s=>{s.bindings[f.w.bindingId].sideChatOptIn=false;});
+  fail(Error('smtp-error-535'));
   await new Promise(resolve=>setTimeout(resolve,20));
-  assert.equal(f.mails.length,1);
-  for(const job of [first,second]) {
-    const a=await job.now();
-    assert.deepEqual([a.status,a.error],['queued',null]);
-    job.edit({wake:{...a.wake,deadline:Date.now()-1}});
-  }
-  f.ledger.resume();
-  assert.deepEqual(await f.offered(),[]);
-  for(const job of [first,second]) await f.closed(job,'muse-wake-timeout','timed_out');
+  await f.closed(job,'muse-suspended');
+});
+
+test('sleeping Muse: a restart while mailing ends without claiming that a mail was sent',async t=>{
+  const f=await sleepingMuse(t,{sender:()=>new Promise(()=>{})});
+  const job=await f.dispatch();
+  assert.equal((await job.now()).wake.state,'mailing');
+  // The mail promise dies with the process. Only the stored record is left.
+  const srv=await startStandaloneServer({dataDir:f.ledger.dataDir,publicOrigin:'https://'+f.publicHost,
+    publicHost:f.publicHost,privatePort:0,publicPort:0,sourceReaders:{}});
+  t.after(()=>srv.close());
+  const {ledger,native}=srv.handler;
+  const row=()=>ledger.getTask(job.ids.taskId).attempts[0];
+  assert.deepEqual([row().status,row().wake.state],['queued','mailing']);
+  job.edit({wake:{...row().wake,deadline:Date.now()-1}});
+  await native.recheckDoorbells();
+  assert.deepEqual([row().status,row().error,row().summary],['timed_out','muse-wake-unconfirmed',SUSPENDED_SUMMARY]);
 });
