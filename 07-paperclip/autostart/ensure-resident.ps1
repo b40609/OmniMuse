@@ -251,6 +251,8 @@ try {
 
   # 1) Paperclip supervisor check / start
   $status = Get-PaperclipStatus -NodeExe $nodeExe -CliPath $cliPath
+  # Supervisor runs at another privilege level: observable, but never start a second one.
+  $accessDenied = $null -ne $status -and $null -ne $status.PSObject.Properties['accessDenied'] -and $status.accessDenied -eq $true
   if ($null -ne $status -and $status.running -eq $true -and $status.ready -eq $true) {
     $paperclipResult = @{
       action = 'already-ready'
@@ -312,6 +314,12 @@ try {
         launcherPid = $launcherPid
       }
     }
+  }
+
+  if ($accessDenied) {
+    $paperclipResult.accessDenied = $true
+    # ready only covers what loopback can show. Record the rest so a silent Serve failure is traceable.
+    if ($null -ne $status.PSObject.Properties['unverified']) { $paperclipResult.unverified = @($status.unverified) }
   }
 
   # 2) WSL resident-wake.sh watch check / start (retired in native-only mode)

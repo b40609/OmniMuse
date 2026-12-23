@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkOrigin } from './proxy.mjs';
+import { checkOrigin, LOOPBACK, PORTS } from './proxy.mjs';
 import { validateTunnel } from './network.mjs';
-import { supervise } from './supervisor.mjs';
+import { probe, supervise } from './supervisor.mjs';
 
 function channel(home) {
   if (process.platform !== 'win32') return join(home, 'supervisor.sock');
@@ -22,6 +22,9 @@ function request(path, action) {
     socket.on('data', chunk => { response += chunk; });
     socket.on('error', error => {
       if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) resolve({ running: false });
+      // The channel exists but belongs to another privilege level (for example a
+      // supervisor started from an elevated session). That is not "stopped".
+      else if (['EPERM', 'EACCES'].includes(error.code)) resolve({ running: true, ready: false, pid: null, accessDenied: true });
       else reject(error);
     });
     socket.on('end', () => {
@@ -29,6 +32,27 @@ function request(path, action) {
       catch (error) { reject(error); }
     });
   });
+}
+
+// The control channel is closed to us, so judge readiness from the loopback listeners only.
+// Serve, log writes and the supervisor mode cannot be confirmed this way.
+async function observe(state, { privateOrigin, tunnelFile, ports = PORTS }) {
+  const unverified = ['serve', 'logs', 'mode'];
+  let authority;
+  // Still report a running supervisor. No output would read as "stopped" to the watchdog.
+  try { authority = checkOrigin(privateOrigin); }
+  catch { return { ...state, ready: false, unverified: [...unverified, 'origin'] }; }
+  const signal = AbortSignal.timeout(5000);
+  // Both proxies refuse a request without their expected host, which also identifies them.
+  const refuses = (port, status) => fetch('http://' + LOOPBACK + ':' + port + '/', { signal, redirect: 'manual' })
+    .then(async res => { await res.body?.cancel(); return res.status === status; }, () => false);
+  const [privateProxy, publicProxy, runtime, tunnel] = await Promise.all([
+    refuses(ports.private, 403),
+    refuses(ports.public, 404),
+    process.env.OMNIMUSE_NATIVE_ONLY === '1' || probe(ports.upstream, '/api/health', authority, signal),
+    !tunnelFile || probe(ports.metrics, '/ready', LOOPBACK, signal),
+  ]);
+  return { ...state, ready: privateProxy && publicProxy && runtime && tunnel, unverified };
 }
 
 async function run(path, config, dependencies) {
@@ -89,8 +113,11 @@ export async function main(dependencies) {
     throw error;
   }
   if (!starting) {
-    const state = await request(path, action);
-    if (action === 'stop' && (state.components?.serve === 'restore-failed' || state.shutdownFailed)) {
+    let state = await request(path, action);
+    if (action === 'status' && state.accessDenied) {
+      state = await observe(state, { privateOrigin, tunnelFile, ports: dependencies?.ports });
+    }
+    if (action === 'stop' && (state.accessDenied || state.components?.serve === 'restore-failed' || state.shutdownFailed)) {
       process.exitCode = 1;
     }
     return print(state);
@@ -108,6 +135,11 @@ export async function main(dependencies) {
   if (action === 'run') return run(path, { home, privateOrigin, tunnelFile, ...mode }, dependencies);
 
   let state = await request(path, 'status');
+  if (state.accessDenied) {
+    // Never start a second supervisor next to one we cannot control.
+    process.exitCode = 1;
+    return print(await observe(state, { privateOrigin, tunnelFile, ports: dependencies?.ports }));
+  }
   let child;
   if (!state.running) {
     child = spawn(process.execPath, [process.argv[1], 'run', ...flags], {

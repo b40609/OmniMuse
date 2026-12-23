@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import http from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import net from 'node:net';
 import { supervise } from './supervisor.mjs';
@@ -65,6 +67,57 @@ async function eventually(check) {
 function readTrace(home) {
   return readFileSync(join(home, 'lifecycle.txt'), 'utf8').trim().split('\n');
 }
+
+// Same symptom as a supervisor started elevated: the pipe exists, but this user may not open it.
+test('CLI reports a supervisor behind a denied pipe as running and never starts another', {
+  timeout: 40_000, skip: process.platform !== 'win32',
+}, async t => {
+  const ports = await localPorts();
+  const home = temporaryHome();
+  const name = 'omnimuse-' + createHash('sha256').update(realpathSync(home).toLowerCase()).digest('hex').slice(0, 32);
+  const holder = spawn('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $acl = [IO.Pipes.PipeSecurity]::new()
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $acl.AddAccessRule([IO.Pipes.PipeAccessRule]::new($system, 'FullControl', 'Allow'))
+    $pipe = [IO.Pipes.NamedPipeServerStreamAcl]::Create('${name}', 'InOut', 1, 'Byte', 'Asynchronous', 0, 0, $acl)
+    [Console]::Out.WriteLine('ready')
+    [Console]::In.ReadLine() | Out-Null
+    $pipe.Dispose()`], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const servers = [];
+  t.after(async () => {
+    holder.stdin.end('\n');
+    if (holder.exitCode === null) await once(holder, 'exit');
+    for (const server of servers) server.close();
+  });
+  await once(holder.stdout, 'data');
+  const env = { ...process.env, OMNIMUSE_HOME: home, OMNIMUSE_PRIVATE_ORIGIN: origin, OMNIMUSE_NATIVE_ONLY: '1',
+    OMNIMUSE_TUNNEL_FILE: join(home, 'tunnel.auth'), TEST_PORTS: JSON.stringify(ports) };
+  const command = async (action, extra = {}) => {
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, [cli, action],
+        { windowsHide: true, timeout: 10000, env: { ...env, ...extra } });
+      return { code: 0, ...JSON.parse(stdout) };
+    } catch (error) { return { code: error.code, ...JSON.parse(error.stdout) }; }
+  };
+  const down = { running: true, ready: false, pid: null, accessDenied: true, unverified: ['serve', 'logs', 'mode'] };
+  assert.deepEqual(await command('status'), { code: 0, ...down });
+  const listen = async (port, status) => {
+    const server = http.createServer((_req, res) => res.writeHead(status).end());
+    servers.push(server);
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+  };
+  await listen(ports.private, 403);
+  assert.equal((await command('status')).ready, false, 'tunnel is still down');
+  await listen(ports.metrics, 200);
+  assert.equal((await command('status')).ready, false, 'public proxy is still down');
+  await listen(ports.public, 404);
+  assert.deepEqual(await command('status'), { code: 0, ...down, ready: true });
+  assert.deepEqual(await command('status', { OMNIMUSE_PRIVATE_ORIGIN: 'https://wrong.example' }),
+    { code: 0, ...down, unverified: ['serve', 'logs', 'mode', 'origin'] });
+  assert.deepEqual(await command('start'), { code: 1, ...down, ready: true });
+  assert.deepEqual(await command('stop'), { code: 1, running: true, ready: false, pid: null, accessDenied: true });
+});
 
 test('real CLI processes, idempotence, runtime crash and health recovery, EOF shutdown', { timeout: 30_000 }, async t => {
   const ports = await localPorts();

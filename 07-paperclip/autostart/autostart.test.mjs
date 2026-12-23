@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -119,6 +119,47 @@ test('ensure-resident.ps1 reports would-start in DryRun when paperclip is stoppe
     assert.equal(payload.wake.action, 'skipped-by-flag')
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('ensure-resident.ps1 never starts a second paperclip when status is access-denied', { skip: process.platform !== 'win32' }, () => {
+  for (const ready of [true, false]) {
+    const root = mkdtempSync(join(tmpdir(), 'omnimuse-autostart-denied-'))
+    try {
+      const home = join(root, 'home')
+      const rel = join(root, 'release')
+      const svcDir = join(rel, '07-paperclip', 'service')
+      const startedFile = join(root, 'started')
+      mkdirSync(home, { recursive: true })
+      mkdirSync(svcDir, { recursive: true })
+      writeFileSync(
+        join(svcDir, 'cli.mjs'),
+        `import { writeFileSync } from 'node:fs';
+if (process.argv[2] === 'start') writeFileSync(${JSON.stringify(startedFile)}, '1');
+console.log(JSON.stringify({ running: true, ready: ${ready}, pid: null, accessDenied: true, unverified: ['serve', 'logs', 'mode'] }));
+`,
+        'utf8',
+      )
+      const envFile = join(root, 'env.ps1')
+      writeFileSync(
+        envFile,
+        `$env:OMNIMUSE_HOME = '${home.replace(/'/g, "''")}'\n$release = '${rel.replace(/'/g, "''")}'\n`,
+        'utf8',
+      )
+      // Not a dry run: a regression would really launch the stub.
+      const res = runPwsh(['-File', ensureScript, '-EnvFile', envFile, '-LogFile', join(root, 'log.jsonl'), '-WaitTimeoutSec', '15', '-SkipWake', '-Json'])
+      const payload = JSON.parse(res.stdout)
+      assert.equal(res.code, ready ? 0 : 1, res.stderr || res.stdout)
+      assert.equal(payload.paperclip.action, ready ? 'already-ready' : 'running-not-ready')
+      assert.equal(payload.paperclip.accessDenied, true)
+      assert.deepEqual(payload.paperclip.unverified, ['serve', 'logs', 'mode'])
+      const logged = JSON.parse(readFileSync(join(root, 'log.jsonl'), 'utf8').trim())
+      assert.deepEqual(logged.paperclip.unverified, ['serve', 'logs', 'mode'])
+      assert.equal(payload.paperclip.pid, null)
+      assert.equal(existsSync(startedFile), false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   }
 })
 
