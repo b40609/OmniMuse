@@ -3337,3 +3337,170 @@ test('suspended Muse never overrides work that changed while connecting',async t
   assert.notEqual(a.error,'muse-suspended');
   assert.notEqual(a.stopState,'none');
 });
+
+// Fixture mail only. Nothing leaves the process.
+const WAKE_WAIT_MS=5*60_000;
+async function sleepingMuse(t,{sender=async()=>{},email='fixture@muse.ai',configured=true,mode='muse-suspended'}={}) {
+  const mails=[],state={mode,sends:0};
+  const dir=makeTempDir('omnimuse-doorbell-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const doorbellEnvFile=join(dir,'mail-fixture.txt');
+  writeFileSync(doorbellEnvFile,configured ?
+    'OMNIMUSE_DOORBELL_MODE=resend\nOMNIMUSE_RESEND_API_KEY=fixture\nOMNIMUSE_DOORBELL_FROM=fixture@example.test\n' : '');
+  const f=await teamFixture(t,{},{doorbellEnvFile,
+    doorbellSender:async(_cfg,mail)=>{mails.push(mail);await sender(mail);},
+    queueWakeSender:async()=>{throw Error('unconfirmed');},
+    sideChatSender:async()=>{state.sends++;if(state.mode) throw Error(state.mode);}});
+  const w=await f.pair({workerId:'omi',doorbellEmail:email});
+  assert.equal((await f.owner('native/side-chat',{...role(w),previous:false,enabled:true,confirm:true})).status,200);
+  const {ledger,nativeStore}=f.srv.handler;
+  const dispatch=async(prompt='查住宿',web=false)=>{
+    const started=Date.now();
+    const {json}=await f.owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,kind:'background',live:true,requireReady:true,
+      ...(web ? {title:prompt,prompt} : {title:'T3 ACP: '+prompt,prompt:'[T3 Code ACP] '+prompt,allowSharing:false,includeMemory:false})});
+    const ids={taskId:json.task.taskId,attemptId:json.task.currentAttemptId};
+    return {ids,doorbell:json.doorbell,ms:Date.now()-started,
+      now:async()=>(await f.owner('tasks/'+ids.taskId)).json.task.attempts[0],
+      edit:patch=>{const s=ledger.load();Object.assign(s.tasks.find(v=>v.taskId===ids.taskId).attempts[0],patch);ledger.save(s);}};
+  };
+  const offered=async()=>(await w.poll()).queuedTasks.map(v=>v.taskId);
+  const closed=async(job,error,status='failed')=>{
+    const a=await job.now();
+    assert.deepEqual([a.status,a.error],[status,error]);
+    if(error.startsWith('muse-')) assert.equal(a.summary,SUSPENDED_SUMMARY);
+    assert.equal((await offered()).includes(job.ids.taskId),false);
+    assert.equal((await w.cmd('task.claim',job.ids)).status,409);
+    assert.equal(ledger.getTask(job.ids.taskId).status,'blocked');
+  };
+  return {...f,w,mails,state,ledger,nativeStore,dispatch,offered,closed};
+}
+
+for(const web of [false,true]) test('sleeping Muse: one mail, then the queued '+(web?'web':'T3')+' work runs exactly once after waking',async t=>{
+  const f=await sleepingMuse(t);
+  // A signal seconds before the host was suspended must not suppress the mail.
+  f.nativeStore.mutate(s=>{s.bindings[f.w.bindingId].lastSignalAt=new Date().toISOString();});
+  const job=await f.dispatch('查住宿',web);
+  assert.deepEqual(job.doorbell,{sent:false,reason:'muse-suspended'});
+  assert.deepEqual([f.mails.length,f.state.sends],[1,1]);
+  const waiting=await job.now();
+  assert.deepEqual([waiting.status,waiting.sessionId,waiting.wake.state],['queued',undefined,'mailed']);
+  assert.equal(waiting.wake.deadline-waiting.wake.mailedAt,WAKE_WAIT_MS);
+  assert.doesNotMatch(JSON.stringify(f.mails),/查住宿/);
+
+  // The ordinary 60 s claim limit does not cut the wait short.
+  job.edit({createdAt:new Date(Date.now()-120_000).toISOString()});
+  assert.deepEqual(await f.offered(),[job.ids.taskId]);
+  const claims=await Promise.all(['one','two'].map(key=>f.w.cmd('task.claim',job.ids,key)));
+  assert.deepEqual(claims.map(r=>r.status).sort(),[200,409]);
+  // Once claimed, the work outlives the wake deadline.
+  job.edit({wake:{...waiting.wake,deadline:1}});
+  assert.equal((await f.w.cmd('task.complete',{...job.ids,summary:'ok'})).status,200);
+  assert.equal((await f.w.cmd('task.claim',job.ids,'three')).status,409);
+  assert.deepEqual(await f.offered(),[]);
+  assert.deepEqual([(await job.now()).status,f.mails.length,f.state.sends],['done',1,1]);
+});
+
+for(const woke of [false,true]) test('sleeping Muse: work past the wake deadline never runs, '+(woke?'awake but unclaimed':'still asleep'),async t=>{
+  const f=await sleepingMuse(t);
+  const job=await f.dispatch();
+  const {wake}=await job.now();
+  if(woke) f.nativeStore.mutate(s=>{s.bindings[f.w.bindingId].lastSignalAt=new Date(wake.since+1000).toISOString();});
+  job.edit({wake:{...wake,deadline:Date.now()-1}});
+  // A late claim closes the work by itself, without waiting for the timer.
+  assert.equal((await f.w.cmd('task.claim',job.ids)).status,409);
+  await f.closed(job,woke?'unclaimed-timeout':'muse-wake-timeout','timed_out');
+  assert.equal(f.mails.length,1);
+});
+
+for(const [label,options,mails] of [
+  ['the mail fails',{sender:async()=>{throw Error('smtp-error-535');}},1],
+  ['mail is not configured',{configured:false},0],
+  ['no wake address is set',{email:null},0],
+]) test('sleeping Muse: reports at once when '+label,async t=>{
+  const f=await sleepingMuse(t,options);
+  const job=await f.dispatch();
+  await f.closed(job,'muse-suspended');
+  assert.deepEqual([f.mails.length,f.state.sends],[mails,1]);
+});
+
+test('sleeping Muse: jobs share one mail, its cooldown and its deadline',async t=>{
+  const f=await sleepingMuse(t);
+  const [a,b]=await Promise.all([f.dispatch('甲'),f.dispatch('乙')]);
+  const c=await f.dispatch('丙');
+  assert.equal(f.mails.length,1);
+  const waits=await Promise.all([a,b,c].map(async j=>(await j.now()).wake));
+  assert.equal(new Set(waits.map(v=>v.deadline)).size,1);
+  assert.ok(waits.every(v=>v.state==='mailed'));
+
+  // Inside the cooldown but past its own wait, the old mail did not help.
+  const age=patch=>f.nativeStore.mutate(s=>Object.assign(s.doorbell.omi,patch));
+  age({lastSentAt:Date.now()-10*60_000});
+  await f.closed(await f.dispatch('丁'),'muse-suspended');
+  age({lastSentAt:Date.now()-16*60_000,dailyCount:24});
+  await f.closed(await f.dispatch('戊'),'muse-suspended');
+  assert.equal(f.mails.length,1);
+});
+
+test('sleeping Muse: a slow mail never delays the response or overrides claimed work',async t=>{
+  const gates=[];
+  const f=await sleepingMuse(t,{sender:()=>new Promise((_,reject)=>gates.push(reject))});
+  const first=await f.dispatch('甲');
+  assert.ok(first.ms<5000);
+  const {wake}=await first.now();
+  assert.deepEqual([wake.state,wake.deadline-wake.since],['mailing',WAKE_WAIT_MS]);
+  assert.equal((await f.w.cmd('task.claim',first.ids)).status,200);
+  gates[0](Error('smtp-timeout'));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal((await first.now()).status,'in_progress');
+  assert.equal((await f.w.cmd('task.complete',{...first.ids,summary:'ok'})).status,200);
+
+  const second=await f.dispatch('乙');
+  assert.equal((await second.now()).status,'queued');
+  gates[1](Error('smtp-timeout'));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  await f.closed(second,'muse-suspended');
+});
+
+for(const mode of [null,'transport-error']) test('awake Muse gets no mail: '+(mode ?? 'delivered'),async t=>{
+  const f=await sleepingMuse(t,{mode});
+  const job=await f.dispatch();
+  const a=await job.now();
+  assert.deepEqual([f.mails.length,a.status,a.wake],[0,'queued',undefined]);
+  assert.equal(job.doorbell.sent,!mode);
+  assert.equal(job.doorbell.fallback,mode ? 'queue' : undefined);
+  assert.equal((await f.w.cmd('task.claim',{...job.ids,...(mode?{}:{sessionId:a.sessionId})})).status,200);
+});
+
+for(const [label,change] of Object.entries(fences)) test('sleeping Muse: '+label+' stops the mail and the work',async t=>{
+  let fail;
+  const f=await sleepingMuse(t,{sender:()=>new Promise((_,reject)=>{fail=reject;})});
+  // The second job waits for the first mail. That one fails, so the second would send its own.
+  const first=await f.dispatch('甲'),second=await f.dispatch('乙');
+  assert.equal(f.mails.length,1);
+  const before=[await first.now(),await second.now()];
+  assert.deepEqual(before.map(a=>[a.status,a.wake.state]),[['queued','mailing'],['queued','mailing']]);
+  change(f.srv.handler,f.w.bindingId);
+  fail(Error('smtp-timeout'));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(f.mails.length,1);
+  assert.deepEqual([await first.now(),await second.now()],before);
+  for(const job of [first,second]) assert.notEqual((await f.w.cmd('task.claim',job.ids)).status,200);
+});
+
+test('sleeping Muse: resuming a pause past the deadline runs nothing',async t=>{
+  let fail;
+  const f=await sleepingMuse(t,{sender:()=>new Promise((_,reject)=>{fail=reject;})});
+  const first=await f.dispatch('甲'),second=await f.dispatch('乙');
+  f.ledger.pause('test');
+  fail(Error('smtp-timeout'));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(f.mails.length,1);
+  for(const job of [first,second]) {
+    const a=await job.now();
+    assert.deepEqual([a.status,a.error],['queued',null]);
+    job.edit({wake:{...a.wake,deadline:Date.now()-1}});
+  }
+  f.ledger.resume();
+  assert.deepEqual(await f.offered(),[]);
+  for(const job of [first,second]) await f.closed(job,'muse-wake-timeout','timed_out');
+});

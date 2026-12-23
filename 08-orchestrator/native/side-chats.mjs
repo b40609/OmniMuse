@@ -4,6 +4,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {fetchMuseVms,refreshMuseDeviceToken,ownerVmMatches,buildNoiseUrl,DEFAULT_MUSE_API_BASE} from './gadget-identity.mjs';
 import {openBinaryWebSocket,openGadgetNoiseSession,ServiceType} from './gadget-noise.mjs';
 import {openHistorySocket} from './source-readers.mjs';
@@ -13,6 +14,10 @@ import {openHistorySocket} from './source-readers.mjs';
 // limit, which leaves the queue its own share of the 60 s ceiling.
 const CONNECT_BUDGET_MS=9000;
 const CONNECT_DELAYS_MS=[1000,2000,4000];
+// One wake mail covers this long. Earlier mails were followed by a claim within
+// 35 to 49 s. The limit leaves margin for a slow start, ends before the 15 min
+// mail cooldown and leaves T3 most of its 30 min wait for the work itself.
+export const WAKE_WAIT_MS=5*60_000;
 const SUSPENDED_SUMMARY='Muse 正在休眠，請先打開 Muse App 再重派。';
 
 // The daemon acknowledges with a 2xx naming the stored user message, at the top
@@ -145,13 +150,13 @@ export function isLateSideClaim(task,attempt,body) {
     attempt.stopState==='none');
 }
 
-export function createSideChats({ledger,store,bindingId,send,wake}) {
-  // An unclaimed side chat may be moved or ended only while the owner's own, unpaused
+export function createSideChats({ledger,store,bindingId,send,wake,ring}) {
+  // Unclaimed work may be moved, mailed for or ended only while the owner's own, unpaused
   // binding still holds it. Pause, revocation, a new pairing and a stop all win.
   function unclaimed(state,taskId,attemptId) {
     const task=state.tasks.find(t=>t.taskId===taskId);
     const a=task?.attempts.find(v=>v.attemptId===attemptId);
-    if (store.queueHolds?.has(attemptId) || !a?.sessionId || a.externalRef ||
+    if (store.queueHolds?.has(attemptId) || !a || a.externalRef ||
         task.currentAttemptId!==attemptId || task.status!=='queued' || a.status!=='queued' ||
         a.stopState!=='none' || state.paused.active || task.grantId || a.grantId ||
         task.ownerMemberId!=='owner' || task.executorMemberId!=='owner') return null;
@@ -163,7 +168,7 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
   // the message keeps its key in lateSessionId, so whichever route claims first wins.
   function fallback(taskId,attemptId,reason) {
     const state=ledger.load(),a=unclaimed(state,taskId,attemptId);
-    if (!a?.interactive || !a.claimDeadline) return false;
+    if (!a?.interactive || !a.sessionId || !a.claimDeadline) return false;
     if (['unverified-device','binding-changed','attempt-changed'].includes(reason)) {
       ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:reason,
         summary:'未能核對原接收者或工作狀態，已停止傳送，未改派。'});
@@ -177,12 +182,43 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
     ledger.appendEvent('interactive-queue-fallback',{taskId,attemptId,reason});
     return true;
   }
-  // The upgrade was refused, so the message never left. End the attempt instead of
-  // queueing it: a later poll must not run work the owner has already sent elsewhere.
-  function stopSuspended(taskId,attemptId,sessionId) {
-    if (unclaimed(ledger.load(),taskId,attemptId)?.sessionId!==sessionId) return false;
-    ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:'muse-suspended',summary:SUSPENDED_SUMMARY});
+  // The upgrade was refused, so the message never left and its session key is void.
+  // Queue the same attempt until the wake deadline. The deadline is stored before
+  // any mail is sent, so a restart cannot leave the work waiting without a limit.
+  function waitForWake(taskId,attemptId,sessionId) {
+    const state=ledger.load(),a=unclaimed(state,taskId,attemptId);
+    if (!a?.sessionId || a.sessionId!==sessionId) return false;
+    const since=Date.now();
+    delete a.sessionId;
+    delete a.claimDeadline;
+    a.fallbackReason='muse-suspended';
+    a.wake={state:'mailing',since,deadline:since+WAKE_WAIT_MS};
+    ledger.save(state);
+    ledger.appendEvent('muse-wake-wait',{taskId,attemptId,worker:a.worker});
     return true;
+  }
+  // Without a mail that can still wake the host there is nothing to wait for. End
+  // the attempt: a later poll must not run work the owner has already sent elsewhere.
+  async function ringForWake(taskId,attemptId,worker) {
+    const mailing=state=>{
+      const a=unclaimed(state,taskId,attemptId);
+      return a?.wake?.state==='mailing' ? a : null;
+    };
+    let result;
+    try { result=await ring?.(worker,taskId,()=>Boolean(mailing(ledger.load()))); }
+    catch { /* The mail transport must not decide delivery. */ }
+    const mailedAt=result?.sent || result?.reason==='cooldown-active' ? result.sentAt : null;
+    // Claimed, stopped, paused, unpaired or expired while the mail was on its way:
+    // leave the record alone. The stored deadline still applies.
+    const state=ledger.load(),a=mailing(state);
+    if (!a) return;
+    if (mailedAt && mailedAt+WAKE_WAIT_MS>Date.now()) {
+      a.wake={...a.wake,state:'mailed',mailedAt,deadline:mailedAt+WAKE_WAIT_MS};
+      ledger.save(state);
+      return;
+    }
+    ledger.appendEvent('muse-wake-unavailable',{taskId,attemptId,reason:result?.reason ?? 'doorbell-failed'});
+    ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:'muse-suspended',summary:SUSPENDED_SUMMARY});
   }
   function expire(now) {
     const state=ledger.load();
@@ -190,6 +226,20 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
     for (const task of state.tasks) {
       if (!['queued','in_progress'].includes(task.status)) continue;
       const a=task.attempts.find(v=>v.attemptId===task.currentAttemptId);
+      if (a?.wake && a.status==='queued') {
+        if (a.wake.deadline>now || a.stopState!=='none' || store.queueHolds?.has(a.attemptId)) continue;
+        // A binding that no longer holds this attempt cannot claim it either.
+        const b=store.getActiveBindingForWorker(a.worker);
+        if (!b || b.bindingId!==a.bindingId || b.generation!==a.generation || b.status!=='ready') continue;
+        // A signal since the wait began means the host did wake and only the claim is missing.
+        const awake=Date.parse(b.lastSignalAt)>a.wake.since;
+        const reason=awake?'unclaimed-timeout':'muse-wake-timeout';
+        ledger.recordAttemptUpdate(task.taskId,a.attemptId,{status:'timed_out',error:reason,
+          summary:awake?'接單逾時，未執行。':SUSPENDED_SUMMARY,progressShareable:false},now);
+        ledger.appendEvent('native-dead-letter',{taskId:task.taskId,attemptId:a.attemptId,
+          reason,worker:a.worker,generation:a.generation},now);
+        continue;
+      }
       if (!a?.interactive || a.status!==task.status || store.queueHolds?.has(a.attemptId) ||
           a.stopState!=='none' || task.grantId || a.grantId || task.ownerMemberId!=='owner' ||
           task.executorMemberId!=='owner' || task.pendingQuestion) continue;
@@ -260,7 +310,12 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
       ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason,
         ...(Number.isInteger(error?.httpStatus) ? {httpStatus:error.httpStatus} : {})});
       if (event==='claim' && reason==='muse-suspended') {
-        return {sent:false,reason:stopSuspended(taskId,attemptId,a.sessionId) ? reason : 'side-chat-inactive'};
+        if (!waitForWake(taskId,attemptId,a.sessionId)) return {sent:false,reason:'side-chat-inactive'};
+        // SMTP can outlast the 16 s that T3 waits for this response. A refusal is
+        // known at once and still reaches it, a slow mail finishes in the background.
+        const ringing=ringForWake(taskId,attemptId,a.worker).catch(()=>{});
+        await Promise.race([ringing,sleep(1000,undefined,{ref:false})]);
+        return {sent:false,reason};
       }
       // A daemon response without an acknowledgement can still have delivered
       // the message. Keep the session claimable until its existing deadline.
