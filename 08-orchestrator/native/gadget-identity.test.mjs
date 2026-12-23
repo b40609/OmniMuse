@@ -764,9 +764,10 @@ test('side chat: only a refused upgrade is retried and the message is posted onc
   }
 
   // Work withdrawn or claimed while waiting is never sent.
-  for (const [refusals,connects,closed] of [[1,1,0],[0,1,1]]) {
+  // A suspended host changes nothing here: the withdrawal comes first.
+  for (const suspended of [false,true]) for (const [refusals,connects,closed] of [[1,1,0],[0,1,1]]) {
     let live=true;
-    const gone=await run({upgrades:Array(refusals).fill(refused(502)),valid:()=>live,onConnect:()=>{ live=false; }});
+    const gone=await run({suspended,upgrades:Array(refusals).fill(refused(502)),valid:()=>live,onConnect:()=>{ live=false; }});
     assert.equal(gone.error.message,'attempt-changed');
     assert.deepEqual([gone.connects,gone.posts,gone.closed],[connects,0,closed]);
   }

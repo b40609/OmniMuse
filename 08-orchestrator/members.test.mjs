@@ -3293,6 +3293,37 @@ for(const source of ['T3','網頁']) test('suspended Muse ends the '+source+' di
   assert.equal(srv.handler.ledger.getTask(task.taskId).status,'blocked');
 });
 
+const fences={
+  '暫停':({ledger})=>ledger.pause('test'),
+  '停止接單':({nativeStore},id)=>nativeStore.mutate(s=>{s.bindings[id].intakePaused=true;}),
+  '撤權':({nativeStore},id)=>nativeStore.revokeBinding(id,{reason:'test'}),
+  '換綁':({nativeStore},id)=>nativeStore.createPairing({workerId:'omi',replaceBindingId:id}),
+  '換世代':({nativeStore},id)=>nativeStore.mutate(s=>{s.bindings[id].generation++;}),
+};
+// The transport checks the fences itself. The ledger must hold even if it did not.
+for(const checked of [true,false]) for(const [label,change] of Object.entries(fences)) test('suspended Muse: '+label+' while connecting wins over the refusal, '+(checked?'transport':'ledger'),async t=>{
+  const {pairedSender}=await import('./native/side-chats.mjs');
+  const vmId='synthetic',hints=[];
+  let before;
+  const {srv,w,submit}=await acpFixture(t,async notice=>{
+    const {ledger}=srv.handler;
+    const strike=()=>{change(srv.handler,w.bindingId);before=structuredClone(ledger.load().tasks.at(-1));};
+    if(!checked){strike();throw Error('muse-suspended');}
+    const identityKey=createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex');
+    await pairedSender({getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})},{
+      retryDelays:[0,0,0],lookup:async()=>({ok:true,vm:{vmId,suspended:true}}),
+      connect:async()=>{strike();throw Object.assign(Error('rejected'),{httpStatus:502});},
+      open:async()=>assert.fail('must not connect'),
+    })({...notice,binding:{...notice.binding,identityKey}});
+  },async hint=>{hints.push(hint);});
+  const {json:{task,doorbell}}=await submit();
+  assert.equal(doorbell.sent,false);
+  assert.notEqual(doorbell.reason,'muse-suspended');
+  assert.deepEqual(srv.handler.ledger.getTask(task.taskId),before);
+  assert.equal(before.status,'queued');
+  assert.equal(hints.length,0);
+});
+
 test('suspended Muse never overrides work that changed while connecting',async t=>{
   let srv;
   const f=await acpFixture(t,async()=>{
