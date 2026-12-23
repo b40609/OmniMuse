@@ -92,13 +92,14 @@ test('CLI reports a supervisor behind a denied pipe as running and never starts 
   await once(holder.stdout, 'data');
   const env = { ...process.env, OMNIMUSE_HOME: home, OMNIMUSE_PRIVATE_ORIGIN: origin, OMNIMUSE_NATIVE_ONLY: '1',
     OMNIMUSE_TUNNEL_FILE: join(home, 'tunnel.auth'), TEST_PORTS: JSON.stringify(ports) };
-  const command = async action => {
+  const command = async (action, extra = {}) => {
     try {
-      const { stdout } = await promisify(execFile)(process.execPath, [cli, action], { windowsHide: true, timeout: 10000, env });
+      const { stdout } = await promisify(execFile)(process.execPath, [cli, action],
+        { windowsHide: true, timeout: 10000, env: { ...env, ...extra } });
       return { code: 0, ...JSON.parse(stdout) };
     } catch (error) { return { code: error.code, ...JSON.parse(error.stdout) }; }
   };
-  const down = { running: true, ready: false, pid: null, accessDenied: true, unverified: ['serve', 'mode'] };
+  const down = { running: true, ready: false, pid: null, accessDenied: true, unverified: ['serve', 'logs', 'mode'] };
   assert.deepEqual(await command('status'), { code: 0, ...down });
   const listen = async (port, status) => {
     const server = http.createServer((_req, res) => res.writeHead(status).end());
@@ -109,7 +110,11 @@ test('CLI reports a supervisor behind a denied pipe as running and never starts 
   await listen(ports.private, 403);
   assert.equal((await command('status')).ready, false, 'tunnel is still down');
   await listen(ports.metrics, 200);
+  assert.equal((await command('status')).ready, false, 'public proxy is still down');
+  await listen(ports.public, 404);
   assert.deepEqual(await command('status'), { code: 0, ...down, ready: true });
+  assert.deepEqual(await command('status', { OMNIMUSE_PRIVATE_ORIGIN: 'https://wrong.example' }),
+    { code: 0, ...down, unverified: ['serve', 'logs', 'mode', 'origin'] });
   assert.deepEqual(await command('start'), { code: 1, ...down, ready: true });
   assert.deepEqual(await command('stop'), { code: 1, running: true, ready: false, pid: null, accessDenied: true });
 });

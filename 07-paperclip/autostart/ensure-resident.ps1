@@ -316,7 +316,11 @@ try {
     }
   }
 
-  if ($accessDenied) { $paperclipResult.accessDenied = $true }
+  if ($accessDenied) {
+    $paperclipResult.accessDenied = $true
+    # ready only covers what loopback can show. Record the rest so a silent Serve failure is traceable.
+    if ($null -ne $status.PSObject.Properties['unverified']) { $paperclipResult.unverified = @($status.unverified) }
+  }
 
   # 2) WSL resident-wake.sh watch check / start (retired in native-only mode)
   if ($nativeOnly) {

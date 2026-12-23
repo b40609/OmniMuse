@@ -30,7 +30,7 @@ node cli.mjs start --serve --tunnel
 - `--serve` 僅啟動 `tailscale serve --https=18545 http://127.0.0.1:18544` 前景子程序。啟動前檢查埠號衝突、其他前景 Serve、Funnel，並保存記憶體快照。執行中核對原設定與新增目標。停止只結束自己的子程序，核對設定回復，從不使用全域 reset、off 或寫回舊快照。若本機 tailscaled 中斷，等原快照再次吻合後才重啟。既有服務有異動時維持關閉並回報 `restore-failed`。
 - `--tunnel` 啟動 `cloudflared tunnel ... run --token-file <既有檔案路徑>`。遠端規則必須先固定為 `muse.omnikit.dpdns.org` → `http://127.0.0.1:18546`，Host 保留同一主機名，其餘回 `http_status:404`。本機不建立 Tunnel、DNS 或變更規則。以 `127.0.0.1:18547/ready` 觀察連線，正式公網仍須另驗 `../runtime/check-edge.py`。
 - `start` 等待就緒，狀態為 JSON。若初次啟動重試、逾時或既有模式不同，結束碼為 1，`running:true` 代表背景仍在運行。以 `status` 的 `ready`、`components`、`restarts`、`errors`、`logErrors` 判讀。程式內可 `await supervise()`，再呼叫 `status()` 和 `await close()`。
-- 守護程序若由較高權限的工作階段啟動，一般權限無法連上控制通道。`status` 會回報 `running:true, accessDenied:true`，`ready` 改由本機 `18544`、`18547/ready` 判讀，`unverified` 列出無法確認的項目。`start` 不另起第二份並以 1 結束，`stop` 不會生效並以 1 結束，須由原權限操作。
+- 守護程序若由較高權限的工作階段啟動，一般權限無法連上控制通道。`status` 會回報 `running:true, accessDenied:true`，`ready` 改由本機 `18544`、`18546`、`18547/ready` 判讀，`unverified` 列出無法確認的項目，巡檢紀錄也會寫入。Serve 單獨故障時仍會顯示就緒。`start` 不另起第二份並以 1 結束，`stop` 不會生效並以 1 結束，須由原權限操作。
 - Windows 上游僅在連線回報 `ECONNREFUSED` 時啟動。子程序逐行回報 `OmniMuse ready` 後才檢查 `127.0.0.1:18543/api/health` 的 HTTP 200 與 `status=ok`。就緒後每 5 秒檢查，未就緒期間代理拒絕轉送。啟動超過 120 秒、連續三次健康檢查未通過，或程序退出時，自動重啟有問題的元件，連續失敗退避 1 至 30 秒。
 - `stop` 對 runtime 先關閉 stdin，最多等 15 秒才發終止訊號。重複停止可安全執行。確認 `shutdownFailed=false`、`logErrors=0` 與啟用元件為 `stopped`。此操作不會撤銷 Muse 綁定、停止遠端配對、移除 DNS 或安裝 Windows 開機排程。
 

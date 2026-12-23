@@ -35,17 +35,24 @@ function request(path, action) {
 }
 
 // The control channel is closed to us, so judge readiness from the loopback listeners only.
-// Serve and the supervisor mode cannot be confirmed this way.
+// Serve, log writes and the supervisor mode cannot be confirmed this way.
 async function observe(state, { privateOrigin, tunnelFile, ports = PORTS }) {
+  const unverified = ['serve', 'logs', 'mode'];
+  let authority;
+  // Still report a running supervisor. No output would read as "stopped" to the watchdog.
+  try { authority = checkOrigin(privateOrigin); }
+  catch { return { ...state, ready: false, unverified: [...unverified, 'origin'] }; }
   const signal = AbortSignal.timeout(5000);
-  const authority = checkOrigin(privateOrigin);
-  const [proxy, runtime, tunnel] = await Promise.all([
-    fetch('http://' + LOOPBACK + ':' + ports.private + '/', { signal, redirect: 'manual' })
-      .then(async res => { await res.body?.cancel(); return res.status === 403; }, () => false),
+  // Both proxies refuse a request without their expected host, which also identifies them.
+  const refuses = (port, status) => fetch('http://' + LOOPBACK + ':' + port + '/', { signal, redirect: 'manual' })
+    .then(async res => { await res.body?.cancel(); return res.status === status; }, () => false);
+  const [privateProxy, publicProxy, runtime, tunnel] = await Promise.all([
+    refuses(ports.private, 403),
+    refuses(ports.public, 404),
     process.env.OMNIMUSE_NATIVE_ONLY === '1' || probe(ports.upstream, '/api/health', authority, signal),
     !tunnelFile || probe(ports.metrics, '/ready', LOOPBACK, signal),
   ]);
-  return { ...state, ready: proxy && runtime && tunnel, unverified: ['serve', 'mode'] };
+  return { ...state, ready: privateProxy && publicProxy && runtime && tunnel, unverified };
 }
 
 async function run(path, config, dependencies) {
