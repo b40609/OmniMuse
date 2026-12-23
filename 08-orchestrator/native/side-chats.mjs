@@ -6,6 +6,13 @@ import {isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fetchMuseVms,refreshMuseDeviceToken,ownerVmMatches,buildNoiseUrl,DEFAULT_MUSE_API_BASE} from './gadget-identity.mjs';
 import {openBinaryWebSocket,openGadgetNoiseSession,ServiceType} from './gadget-noise.mjs';
+import {openHistorySocket} from './source-readers.mjs';
+
+// A gateway that refuses the upgrade has not seen the message, so trying again
+// cannot deliver it twice. The budget ends before the 12 s interactive send
+// limit, which leaves the queue its own share of the 60 s ceiling.
+const CONNECT_BUDGET_MS=9000;
+const CONNECT_DELAYS_MS=[1000,2000,4000];
 
 // The daemon acknowledges with a 2xx naming the stored user message, at the top
 // level or under result (muse-gadget-sdk mgch_core.c on_ack). It has no ok field.
@@ -47,7 +54,8 @@ function renewToken(store,workerId,device,{refresh,apiBase,onRefresh}) {
 
 // Windows pairing uses the node id defined by DeviceIdentity in win-gadget-pair.py.
 // Recheck ownership and the exact live attempt after each asynchronous boundary.
-export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDeviceToken,connect=openBinaryWebSocket,open=openGadgetNoiseSession,onRefresh}={}) {
+export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDeviceToken,connect=openBinaryWebSocket,open=openGadgetNoiseSession,onRefresh,
+  onRefused,retryDelays=CONNECT_DELAYS_MS}={}) {
   return async ({sessionId,message,binding,valid})=>{
     const device=store.getWorker(binding.workerId);
     const id=device?.device_id;
@@ -77,8 +85,16 @@ export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDevic
     if (!found.ok) throw Error(found.authFailed ? 'auth-rejected' : 'lookup-unavailable');
     const {vm}=found;
     if (!ownerVmMatches(binding,vm.vmId) || !valid()) throw Error('binding-changed');
-    const ws=await connect(buildNoiseUrl(vm,device.noise_host,false),
-      {Authorization:'Bearer '+vm.vmAuthToken},{timeoutMs:8000});
+    const ws=await openHistorySocket(async remaining=>{
+      try {
+        return await connect(buildNoiseUrl(vm,device.noise_host,false),
+          {Authorization:'Bearer '+vm.vmAuthToken},{timeoutMs:Math.min(8000,remaining)});
+      } catch (error) {
+        try { onRefused?.({worker:binding.workerId,httpStatus:error?.httpStatus ?? null,suspended:vm.suspended===true}); }
+        catch { /* Diagnostics must not change delivery. */ }
+        throw error;
+      }
+    },()=>{ if (!valid()) throw Error('attempt-changed'); return true; },undefined,CONNECT_BUDGET_MS,retryDelays);
     try {
       const link=await open(ws,{timeoutMs:8000});
       if (!valid()) throw Error('attempt-changed');

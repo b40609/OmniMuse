@@ -286,7 +286,8 @@ export function createOrchestratorHandler({
     return w?.lendable === true && w.enabled && !w.primary && !w.revoked && w.grantActive;
   };
   const pairedChat=()=>pairedSender(gadgetIdentity.credentialStore,{
-    onRefresh:event=>ledger.appendEvent('side-chat-token-refresh',event)});
+    onRefresh:event=>ledger.appendEvent('side-chat-token-refresh',event),
+    onRefused:event=>ledger.appendEvent('side-chat-connect-refused',event)});
   const sideChats=createSideChats({ledger,store:nativeStore,bindingId:sideChatBinding,
     wake:queueWakeSender ?? (sideChatSender || sideChatBinding ? null : pairedChat()),
     send:sideChatSender ?? pairedChat()});

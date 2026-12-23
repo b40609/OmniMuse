@@ -2752,6 +2752,7 @@ async function acpFixture(t, fail, queueWakeSender) {
   const sent=[];
   const f=await teamFixture(t,{}, {queueWakeSender,sideChatSender:async notice=>{
     sent.push(notice);
+    if(typeof fail==='function') return fail(notice);
     if(fail) throw Error(fail);
   }});
   const w=await f.pair({workerId:'omi'});
@@ -3205,4 +3206,42 @@ for(const failure of ['transport-error','unconfirmed','binding-changed','send-ti
   assert.equal((await w.cmd('task.complete',{...ids,summary:'ok'})).status,200);
   assert.equal(hints.length,1);
   assert.equal(srv.handler.ledger.getTask(task.taskId).attempts.length,1);
+});
+
+for(const outcome of ['recovers','stays down','expires while waiting']) test('refused side chat upgrade '+outcome+' without a second assignment',async t=>{
+  const {pairedSender}=await import('./native/side-chats.mjs');
+  const vmId='synthetic',hints=[];
+  let connects=0,posts=0;
+  const {srv,w,sent,submit}=await acpFixture(t,async notice=>{
+    const identityKey=createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex');
+    await pairedSender({getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})},{
+      retryDelays:[0,0,0],lookup:async()=>({ok:true,vm:{vmId}}),
+      connect:async()=>{
+        connects++;
+        if(outcome==='expires while waiting'){
+          const ledger=srv.handler.ledger,state=ledger.load();
+          state.tasks.at(-1).attempts[0].claimDeadline=1;
+          ledger.save(state);
+          await w.poll();
+        }
+        if(outcome==='stays down'||connects<3) throw Object.assign(Error('rejected'),{httpStatus:502});
+        return {close(){}};
+      },
+      open:async()=>({request:async()=>{posts++;return {status:200,body:Buffer.from('{"message_id":"u1"}')};}}),
+    })({...notice,binding:{...notice.binding,identityKey}});
+  },async hint=>{hints.push(hint);});
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const events=()=>srv.handler.ledger.readEvents().filter(e=>e.taskId===task.taskId);
+  const count=type=>events().filter(e=>e.type===type).length;
+  assert.equal(sent.length,1);
+  assert.deepEqual([connects,posts],{recovers:[3,1],'stays down':[4,0],'expires while waiting':[1,0]}[outcome]);
+  assert.equal(count('side-chat-notified'),outcome==='recovers'?1:0);
+  assert.equal(count('interactive-queue-fallback'),outcome==='recovers'?0:1);
+  assert.equal(hints.length,outcome==='stays down'?1:0);
+  const claim=outcome==='recovers' ? {...ids,sessionId:sent[0].sessionId} : ids;
+  assert.equal((await w.cmd('task.claim',claim)).status,200);
+  assert.equal((await w.cmd('task.complete',{...claim,summary:'ok'})).status,200);
+  const done=srv.handler.ledger.getTask(task.taskId);
+  assert.deepEqual([done.status,done.attempts.length],['done',1]);
 });

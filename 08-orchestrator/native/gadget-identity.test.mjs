@@ -567,7 +567,7 @@ test('side chat: paired adapter checks owner before transport and again before s
   assert.deepEqual(posts,[{message:'synthetic',session_id:sessionId,output_modality:'text',device_id:'gadget-334455'}]);
   await assert.rejects(send({...input,binding:{...binding,identityKey:'wrong'}}));
   let checks=0;
-  await assert.rejects(send({...input,valid:()=>++checks<3}));
+  await assert.rejects(send({...input,valid:()=>++checks<5}));
   assert.equal(closed,2);assert.equal(posts.length,1);
   const worker=store.getWorker();
   store.getWorker=()=>worker;
@@ -705,4 +705,61 @@ test('side chat: expired device token is renewed once, other lookup failures nev
   const withdrawn=setup({good:'new',renewed:tokens});
   await assert.rejects(withdrawn.run(()=>++checks<2),/^Error: binding-changed$/);
   assert.equal(withdrawn.log.refreshes.length,0);
+});
+
+test('side chat: only a refused upgrade is retried and the message is posted once',async()=>{
+  const {pairedSender}=await import('./side-chats.mjs');
+  const vmId='synthetic';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const store={getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})};
+  const refused=httpStatus=>Object.assign(Error('WebSocket rejected'),{httpStatus});
+  const run=async({upgrades=[],openError,postError,reply='{"message_id":"u1"}',valid=()=>true,onConnect})=>{
+    const log={connects:0,closed:0,posts:0,refused:[],budgets:[]};
+    const send=pairedSender(store,{retryDelays:[0,0,0],onRefused:event=>log.refused.push(event),
+      lookup:async()=>({ok:true,vm:{vmId,suspended:true}}),
+      connect:async(_url,_headers,{timeoutMs})=>{
+        log.budgets.push(timeoutMs);
+        const failure=upgrades[log.connects++];
+        onConnect?.(log.connects);
+        if (failure) throw failure;
+        return {close:()=>log.closed++};
+      },
+      open:async()=>{
+        if (openError) throw openError;
+        return {request:async()=>{ log.posts++; if (postError) throw postError; return {status:200,body:Buffer.from(reply)}; }};
+      }});
+    try { await send({binding,sessionId:'09a0fceb-325f-4d4c-90c6-ff0011223344',message:'synthetic',valid}); }
+    catch (error) { log.error=error; }
+    return log;
+  };
+
+  const recovered=await run({upgrades:[refused(502),refused(503),refused(504)]});
+  assert.equal(recovered.error,undefined);
+  assert.deepEqual([recovered.connects,recovered.posts,recovered.closed],[4,1,1]);
+  assert.deepEqual(recovered.refused,[502,503,504].map(httpStatus=>({worker:'omi',httpStatus,suspended:true})));
+  assert.ok(recovered.budgets.every(ms=>ms>0 && ms<=8000));
+
+  const down=await run({upgrades:Array(9).fill(refused(502))});
+  assert.deepEqual([down.error.httpStatus,down.connects,down.posts],[502,4,0]);
+
+  for (const failure of [refused(401),refused(403),refused(500),Error('WebSocket upgrade timed out')]) {
+    const once=await run({upgrades:[failure]});
+    assert.equal(once.error,failure);
+    assert.deepEqual([once.connects,once.posts],[1,0]);
+  }
+
+  // Past the upgrade the message may have arrived, so nothing is sent again.
+  for (const late of [{openError:refused(502)},{postError:refused(502)},{reply:'{}'}]) {
+    const once=await run(late);
+    assert.ok(once.error);
+    assert.deepEqual([once.connects,once.posts,once.closed],[1,late.openError?0:1,1]);
+  }
+
+  // Work withdrawn or claimed while waiting is never sent.
+  for (const [refusals,connects,closed] of [[1,1,0],[0,1,1]]) {
+    let live=true;
+    const gone=await run({upgrades:Array(refusals).fill(refused(502)),valid:()=>live,onConnect:()=>{ live=false; }});
+    assert.equal(gone.error.message,'attempt-changed');
+    assert.deepEqual([gone.connects,gone.posts,gone.closed],[connects,0,closed]);
+  }
 });
