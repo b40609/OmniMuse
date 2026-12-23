@@ -303,8 +303,13 @@ export function createNativeMuseProtocol({
   const assets = loadNativeAssets();
 
   const deferred = new Map();
-  const sending = new Set();
-  async function maybeRingDoorbell(workerId, taskId, recheck = false) {
+  const sending = new Map();
+  // The cloud state outranks the detector: a host reported as suspended is asleep
+  // even if it signalled seconds ago. Parallel jobs share the mail already on its way.
+  // Such a caller passes stillWaiting, which is asked again right before sending.
+  async function maybeRingDoorbell(workerId, taskId, recheck = false, stillWaiting = null) {
+    const suspended = Boolean(stillWaiting);
+    while (suspended && sending.has(workerId)) await sending.get(workerId).catch(() => {});
     const binding = store.getActiveBindingForWorker(workerId);
     if (!binding) {
       return { sent: false, reason: 'no-doorbell-email' };
@@ -312,7 +317,7 @@ export function createNativeMuseProtocol({
     if (holds.size && holds.has(ledger.getTask(taskId)?.currentAttemptId)) return {sent:false,reason:'attempt-on-hold'};
     const nowMs = now();
     const lastSignalMs = binding.lastSignalAt ? Date.parse(binding.lastSignalAt) : 0;
-    if (lastSignalMs && nowMs - lastSignalMs < SIGNAL_SLEEP_THRESHOLD_MS) {
+    if (!suspended && lastSignalMs && nowMs - lastSignalMs < SIGNAL_SLEEP_THRESHOLD_MS) {
       if (!recheck && binding.ownerMemberId === OWNER_MEMBER_ID) {
         const head = queueHead(ledger.load(), binding, nowMs);
         if (head?.taskId === taskId && head.ownerMemberId === OWNER_MEMBER_ID && !head.grantId) {
@@ -335,12 +340,15 @@ export function createNativeMuseProtocol({
       taskId,
       nowMs,
     });
-    if (!elig.allowed) return { sent: false, reason: elig.reason };
+    if (!elig.allowed) return { sent: false, reason: elig.reason,
+      ...(suspended ? { sentAt: state.doorbell[workerId]?.lastSentAt } : {}) };
 
     if (sending.has(workerId)) return { sent: false, reason: 'doorbell-in-flight' };
-    sending.add(workerId);
+    if (suspended && !stillWaiting()) return { sent: false, reason: 'no-longer-waiting' };
     try {
-      await doorbellSender(cfg, { workerId, to: binding.doorbellEmail, taskId });
+      const mail = Promise.resolve(doorbellSender(cfg, { workerId, to: binding.doorbellEmail, taskId }));
+      sending.set(workerId, mail);
+      await mail;
     } finally {
       sending.delete(workerId);
     }
@@ -348,7 +356,7 @@ export function createNativeMuseProtocol({
       recordDoorbellInState(s.doorbell, { workerId, taskId, nowMs });
     });
     ledger.appendEvent('native-doorbell-sent', { worker: workerId, taskId, to: binding.doorbellEmail }, nowMs);
-    return { sent: true, to: binding.doorbellEmail };
+    return { sent: true, to: binding.doorbellEmail, ...(suspended ? { sentAt: nowMs } : {}) };
   }
 
   // One check per suppressed live wake. Never scan old tasks for mail recipients.

@@ -290,6 +290,7 @@ export function createOrchestratorHandler({
     onRefused:event=>ledger.appendEvent('side-chat-connect-refused',event)});
   const sideChats=createSideChats({ledger,store:nativeStore,bindingId:sideChatBinding,
     wake:queueWakeSender ?? (sideChatSender || sideChatBinding ? null : pairedChat()),
+    ring:(workerId,taskId,stillWaiting)=>native.maybeRingDoorbell(workerId,taskId,false,stillWaiting),
     send:sideChatSender ?? pairedChat()});
   function canChooseSideChat(b) {
     if (sideChatBinding || !b?.isPrimary || !isReady(b,OWNER_MEMBER_ID) || b.profileDisabled) return false;
