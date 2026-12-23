@@ -7,9 +7,47 @@ import {randomUUID} from 'node:crypto';
 import {fetchMuseVms,refreshMuseDeviceToken,ownerVmMatches,buildNoiseUrl,DEFAULT_MUSE_API_BASE} from './gadget-identity.mjs';
 import {openBinaryWebSocket,openGadgetNoiseSession,ServiceType} from './gadget-noise.mjs';
 
+// The daemon acknowledges with a 2xx naming the stored user message, at the top
+// level or under result (muse-gadget-sdk mgch_core.c on_ack). It has no ok field.
+function acknowledged({status,body}) {
+  if (!(status>=200 && status<300)) return false;
+  let reply;
+  try { reply=JSON.parse(body.toString()); } catch { return false; }
+  if (!reply || typeof reply!=='object' || reply.ok===false || reply.error) return false;
+  const result=reply.result && typeof reply.result==='object' ? reply.result : reply;
+  return reply.ok===true || (typeof result.message_id==='string' && result.message_id!=='');
+}
+
+// Refresh tokens rotate, so parallel chats share one renewal per worker and a
+// renewed pair is stored even when the attempt that asked for it has expired.
+// It is dropped only when the device was paired again or renewed elsewhere.
+const renewals=new WeakMap();
+const sameDevice=(a,b)=>a?.device_id===b.device_id && a.preferred_vm_id===b.preferred_vm_id;
+function renewToken(store,workerId,device,{refresh,apiBase,onRefresh}) {
+  if (!renewals.has(store)) renewals.set(store,new Map());
+  const running=renewals.get(store);
+  if (!running.has(workerId)) running.set(workerId,(async()=>{
+    let outcome;
+    try {
+      const renewed=await refresh({refreshToken:device.refresh_token,deviceId:device.device_id,apiBase,
+        sdkToken:device.sdk_token,timeoutMs:8000});
+      const current=store.getWorker(workerId);
+      if (!renewed.ok) outcome=[400,401,403].includes(renewed.status) ? 'rejected' : 'unreachable';
+      else if (!sameDevice(current,device) || current.refresh_token!==device.refresh_token) outcome='superseded';
+      else {
+        store.updateCacheMeta(workerId,{access_token:renewed.access_token,refresh_token:renewed.refresh_token});
+        outcome='renewed';
+      }
+    } catch { outcome='unreachable'; }
+    try { onRefresh?.({worker:workerId,outcome}); } catch { /* Diagnostics must not change delivery. */ }
+    return outcome;
+  })().finally(()=>running.delete(workerId)));
+  return running.get(workerId);
+}
+
 // Windows pairing uses the node id defined by DeviceIdentity in win-gadget-pair.py.
 // Recheck ownership and the exact live attempt after each asynchronous boundary.
-export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDeviceToken,connect=openBinaryWebSocket,open=openGadgetNoiseSession}={}) {
+export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDeviceToken,connect=openBinaryWebSocket,open=openGadgetNoiseSession,onRefresh}={}) {
   return async ({sessionId,message,binding,valid})=>{
     const device=store.getWorker(binding.workerId);
     const id=device?.device_id;
@@ -20,20 +58,21 @@ export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDevic
     const apiBase=device.api_url_v2||DEFAULT_MUSE_API_BASE;
     const find=accessToken=>lookup({accessToken,apiBase,wantVmId:device.preferred_vm_id,timeoutMs:8000});
     let found=await find(device.access_token);
-    // Same single refresh as the identity and brain syncs. Without it, an expired
-    // device token silently sends every later side chat to the queue.
+    // Without a renewal, an expired device token silently sends every later side
+    // chat to the queue. Try once, like the identity and brain syncs.
     if (!found.ok && found.authFailed) {
-      const latest=store.getWorker(binding.workerId);
-      if (latest?.device_id!==id || latest.preferred_vm_id!==device.preferred_vm_id || !valid()) throw Error('binding-changed');
-      if (latest.access_token!==device.access_token) found=await find(latest.access_token);
-      else if (latest.refresh_token) {
-        const renewed=await refresh({refreshToken:latest.refresh_token,deviceId:id,apiBase,
-          sdkToken:latest.sdk_token,timeoutMs:8000});
-        if (renewed.ok) {
-          store.updateCacheMeta(binding.workerId,{access_token:renewed.access_token,refresh_token:renewed.refresh_token});
-          found=await find(renewed.access_token);
-        }
+      const unchanged=()=>{
+        const current=store.getWorker(binding.workerId);
+        if (!sameDevice(current,device) || !valid()) throw Error('binding-changed');
+        return current;
+      };
+      let latest=unchanged(),outcome;
+      if (latest.access_token===device.access_token && latest.refresh_token) {
+        outcome=await renewToken(store,binding.workerId,latest,{refresh,apiBase,onRefresh});
+        latest=unchanged();
       }
+      if (latest.access_token!==device.access_token) found=await find(latest.access_token);
+      else if (outcome==='unreachable') throw Error('lookup-unavailable');
     }
     if (!found.ok) throw Error(found.authFailed ? 'auth-rejected' : 'lookup-unavailable');
     const {vm}=found;
@@ -47,7 +86,7 @@ export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDevic
         headers:[{key:'Content-Type',value:'application/json'},{key:'x-request-id',value:randomUUID()},{key:'x-app-id',value:'musegadget'}],
         body:Buffer.from(JSON.stringify({message,session_id:sessionId,output_modality:'text',device_id:nodeId})),
         timeoutMs:10000,maxBytes:1048576});
-      if (response.status!==200 || JSON.parse(response.body.toString()).ok!==true) throw Error('unconfirmed');
+      if (!acknowledged(response)) throw Object.assign(Error('unconfirmed'),{httpStatus:response.status});
     } finally { ws.close(); }
   };
 }
@@ -77,9 +116,18 @@ function isReceiptProbe(task,a) {
     /^\[T3 Code ACP\] 私人純回填驗收。僅在本件以 task\.complete 回覆「春山[0-9]{4}」。禁止其他操作。(?![\s\S])/u.test(task.prompt);
 }
 
+// A chat that received the message but claims after the fallback proves delivery
+// with its own key. Valid only while nobody else has claimed the same attempt.
+export function isLateSideClaim(task,attempt,body) {
+  return Boolean(attempt?.lateSessionId && !attempt.sessionId && body.sessionId===attempt.lateSessionId &&
+    task.currentAttemptId===attempt.attemptId && attempt.status==='queued' && !attempt.externalRef &&
+    attempt.stopState==='none');
+}
+
 export function createSideChats({ledger,store,bindingId,send,wake}) {
   // Move the same unclaimed attempt, never submit another job. Clearing sessionId
-  // fences late side-chat claims before the general poll can offer the work.
+  // lets the general poll offer the work. A slow side chat that may already hold
+  // the message keeps its key in lateSessionId, so whichever route claims first wins.
   function fallback(taskId,attemptId,reason) {
     const state=ledger.load(),task=state.tasks.find(t=>t.taskId===taskId);
     const a=task?.attempts.find(v=>v.attemptId===attemptId);
@@ -94,6 +142,7 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
         summary:'未能核對原接收者或工作狀態，已停止傳送，未改派。'});
       return false;
     }
+    if (['claim-timeout','send-timeout'].includes(reason)) a.lateSessionId=a.sessionId;
     delete a.sessionId;
     delete a.claimDeadline;
     a.fallbackReason=reason;
@@ -174,7 +223,8 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
     } catch (error) {
       const reason=['unverified-device','binding-changed','attempt-changed','auth-rejected','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
         ? error.message : 'transport-error';
-      ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason});
+      ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason,
+        ...(Number.isInteger(error?.httpStatus) ? {httpStatus:error.httpStatus} : {})});
       // A daemon response without an acknowledgement can still have delivered
       // the message. Keep the session claimable until its existing deadline.
       const queued=event==='claim' && a.interactive && reason!=='unconfirmed' && fallback(taskId,attemptId,reason);

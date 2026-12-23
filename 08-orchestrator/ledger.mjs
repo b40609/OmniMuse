@@ -686,6 +686,10 @@ export class OrchestratorLedger {
       attempt.status = patch.status;
     }
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
+    if (patch.sessionId && patch.sessionId === attempt.lateSessionId) {
+      attempt.sessionId = patch.sessionId;
+      delete attempt.lateSessionId;
+    }
     if (patch.nativeMessage) attempt.nativeMessage=patch.nativeMessage;
     if (patch.review) {
       attempt.review = patch.review;

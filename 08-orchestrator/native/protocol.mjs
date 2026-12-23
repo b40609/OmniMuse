@@ -13,6 +13,7 @@ import {
 import { NATIVE_BASE_PATH, OAuthError, createNativeOAuth } from './oauth.mjs';
 import { canonicalJson, sha256Hex } from './store.mjs';
 import { roomAccess } from '../collaboration.mjs';
+import { isLateSideClaim } from './side-chats.mjs';
 import { coordinator, planTeam, followUp, reviewTeam, teamInbox, roster } from './team.mjs';
 import { planningAdvice } from './assignment.mjs';
 import { checkValue, missingFields, parseEvidence, verifyDocument } from './evidence.mjs';
@@ -547,10 +548,11 @@ export function createNativeMuseProtocol({
       const target = scoped?.attempts?.find(a=>a.attemptId===body.attemptId);
       if (command === 'task.claim' && target?.status === 'queued' && holds.has(target.attemptId))
         return {status:409,payload:{error:'attempt-on-hold'}};
-      if (target?.sessionId && command==='task.claim' && (!sideChats?.enabled(binding) || ledger.load().paused.active))
+      const late = command==='task.claim' && isLateSideClaim(scoped,target,body);
+      if ((target?.sessionId || late) && command==='task.claim' && (!sideChats?.enabled(binding) || ledger.load().paused.active))
         return {status:409,payload:{error:'conversation-inactive'}};
       if ((target?.sessionId || body.sessionId !== undefined) && command!=='worker.quiescent' &&
-          (!target?.sessionId || body.sessionId!==target.sessionId || !sameRecipient(target,binding))) {
+          ((!late && (!target?.sessionId || body.sessionId!==target.sessionId)) || !sameRecipient(target,binding))) {
         return {status:409,payload:{error:'conversation-mismatch'}};
       }
     }
@@ -729,7 +731,8 @@ export function createNativeMuseProtocol({
       if (attempt.status !== 'queued') {
         return { status: 409, payload: { ok: false, error: `cannot-claim-from-${attempt.status}` } };
       }
-      if (attempt.sessionId) {
+      const late = isLateSideClaim(task,attempt,body);
+      if (attempt.sessionId || late) {
         if (!sideChats?.enabled(binding) || ledger.load().paused.active || attempt.stopState!=='none' ||
             task.ownerMemberId!==OWNER_MEMBER_ID || task.executorMemberId!==OWNER_MEMBER_ID || task.grantId ||
             task.parentTaskId || task.roomId || task.roomReview || task.teamRoot)
@@ -739,6 +742,7 @@ export function createNativeMuseProtocol({
       }
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
         status: 'in_progress',
+        ...(late ? {sessionId:body.sessionId} : {}),
         externalRef: {
           channel: 'omnimuse-native',
           bindingId: auth.bindingId,
@@ -752,7 +756,7 @@ export function createNativeMuseProtocol({
         taskId,
         attemptId,
         status: updated.attempt.status,
-        ...(attempt.sessionId ? {sessionId:attempt.sessionId} : {}),
+        ...(updated.attempt.sessionId ? {sessionId:updated.attempt.sessionId} : {}),
         ...(task.ownerMemberId===OWNER_MEMBER_ID && task.executorMemberId===OWNER_MEMBER_ID &&
           !task.teamRoot && !task.grantId && !task.roomId ? {deliveryOptions:{
             attachments:{fields:['id','name','mime','contentBase64'],maxCount:8,maxFileBytes:180000,maxCommandBytes:MAX_API_BODY},
@@ -760,7 +764,7 @@ export function createNativeMuseProtocol({
               nativeMessage:'Optional existing assistant message created at or after claimedAt only. Use {id,version} from authorized history for identical text. Never send a message for verification.'}:{})
           }}:{}),
         promptBody: delivery(updated.task, updated.attempt, nowMs),
-        ...(attempt.interactive && attempt.fallbackReason && !attempt.sessionId && !task.team ? {
+        ...(attempt.interactive && attempt.fallbackReason && !updated.attempt.sessionId && !task.team ? {
           instruction:'本件已接單。依 promptBody 在授權範圍內處理，直接用原 taskId、attemptId 呼叫 task.complete，將完整答案放在 summary。遇到待決事項用 task.ask。不要另發訊息或重複執行。',
         } : {}),
         ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
@@ -1229,7 +1233,7 @@ export function createNativeMuseProtocol({
             const pin=task.sourcePin;
             const b=store.getActiveBindingForWorker(auth.workerId);
             const a=task.attempts.find(x=>x.attemptId===task.currentAttemptId);
-            if (!resolveSourcePin || !b || !a || a.sessionId!==body.sessionId || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
+            if (!resolveSourcePin || !b || !a || (a.sessionId!==body.sessionId && !isLateSideClaim(task,a,body)) || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
                 pin.workerId!==auth.workerId || pin.bindingId!==auth.bindingId || b.bindingId!==auth.bindingId ||
                 state.paused.active || a.stopState!=='none' || !['queued','in_progress'].includes(a.status) ||
                 task.ownerMemberId!==OWNER_MEMBER_ID || task.grantId || task.allowSharing!==false ||

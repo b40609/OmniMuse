@@ -2910,6 +2910,71 @@ for (const outcome of [undefined,'unconfirmed']) test('ACP '+(outcome||'sent')+'
   assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
 });
 
+// 2026-12-23: Omi claimed 24.8s to 35.1s after submission, past the 15s side-chat
+// deadline, and was refused with 409 although the message had been delivered.
+for (const outcome of [undefined,'unconfirmed','send-timeout']) test('late side chat claim after '+(outcome||'sent')+' completes the same attempt',async t=>{
+  const {srv,w,submit}=await acpFixture(t,outcome);
+  const {json:{task}}=await submit();
+  const ledger=srv.handler.ledger;
+  const sessionId=task.attempts[0].sessionId ?? task.attempts[0].lateSessionId;
+  const state=ledger.load();
+  if(outcome!=='send-timeout') state.tasks.at(-1).attempts[0].claimDeadline=1;
+  state.tasks.at(-1).attempts[0].createdAt=new Date(Date.now()-35_000).toISOString();
+  ledger.save(state);
+  const ids={taskId:task.taskId,attemptId:task.currentAttemptId};
+  // The general queue already offers the work when the slow chat arrives.
+  assert.deepEqual((await w.poll()).claimRequest.attemptId,ids.attemptId);
+  assert.equal(ledger.getTask(task.taskId).attempts[0].sessionId,undefined);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:'09a0fceb-325f-4d4c-90c6-ff0011223344'})).status,409);
+  const claim=await w.cmd('task.claim',{...ids,sessionId},'late');
+  assert.equal(claim.status,200);
+  assert.equal(claim.json.sessionId,sessionId);
+  assert.equal(claim.json.instruction,undefined);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId},'late')).json.replayed,true);
+  // The queue offer lost the race. It must neither run the work nor be told to retry.
+  const loser=await w.cmd('task.claim',ids);
+  assert.equal(loser.status,409);
+  assert.equal(loser.json.nextAction,undefined);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'錯線'})).status,409);
+  assert.notEqual((await w.poll()).claimRequest?.attemptId,ids.attemptId);
+  assert.equal((await w.cmd('task.complete',{...ids,sessionId,summary:'完成'})).status,200);
+  const done=ledger.getTask(task.taskId);
+  assert.deepEqual([done.status,done.attempts.length,done.attempts[0].lateSessionId],['done',1,undefined]);
+  assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+});
+
+test('late side chat claim loses to an earlier queue claim, 60s, stop, pause and opt-out',async t=>{
+  const {srv,w,submit,owner}=await acpFixture(t,'send-timeout');
+  const ledger=srv.handler.ledger;
+  const late=async()=>{
+    const {json:{task}}=await submit();
+    const ids={taskId:task.taskId,attemptId:task.currentAttemptId};
+    return {ids,claim:()=>w.cmd('task.claim',{...ids,sessionId:task.attempts[0].lateSessionId})};
+  };
+  const first=await late();
+  assert.equal((await w.cmd('task.claim',first.ids)).status,200);
+  assert.equal((await first.claim()).status,409);
+  assert.equal((await w.cmd('task.complete',{...first.ids,summary:'佇列完成'})).status,200);
+
+  const paused=await late();
+  await owner('pause',{reason:'hold'});
+  assert.equal((await paused.claim()).json.error,'conversation-inactive');
+  await owner('resume',{});
+  ledger.requestStop(paused.ids.taskId,paused.ids.attemptId);
+  assert.equal((await paused.claim()).status,409);
+
+  const expired=await late();
+  const state=ledger.load();
+  state.tasks.at(-1).attempts[0].createdAt=new Date(Date.now()-60_001).toISOString();
+  ledger.save(state);
+  assert.equal((await expired.claim()).status,409);
+  assert.equal(ledger.getTask(expired.ids.taskId).attempts[0].error,'unclaimed-timeout');
+
+  const off=await late();
+  assert.equal((await owner('native/side-chat',{...role(w),previous:true,enabled:false,confirm:true})).status,200);
+  assert.equal((await off.claim()).status,409);
+});
+
 test('ACP identity mismatch never falls back to a different route',async t=>{
   const {w,submit}=await acpFixture(t,'binding-changed');
   const {json:{task}}=await submit();

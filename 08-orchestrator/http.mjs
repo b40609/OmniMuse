@@ -285,9 +285,11 @@ export function createOrchestratorHandler({
     const w = ledger.load().workers[id];
     return w?.lendable === true && w.enabled && !w.primary && !w.revoked && w.grantActive;
   };
+  const pairedChat=()=>pairedSender(gadgetIdentity.credentialStore,{
+    onRefresh:event=>ledger.appendEvent('side-chat-token-refresh',event)});
   const sideChats=createSideChats({ledger,store:nativeStore,bindingId:sideChatBinding,
-    wake:queueWakeSender ?? (sideChatSender || sideChatBinding ? null : pairedSender(gadgetIdentity.credentialStore)),
-    send:sideChatSender ?? pairedSender(gadgetIdentity.credentialStore)});
+    wake:queueWakeSender ?? (sideChatSender || sideChatBinding ? null : pairedChat()),
+    send:sideChatSender ?? pairedChat()});
   function canChooseSideChat(b) {
     if (sideChatBinding || !b?.isPrimary || !isReady(b,OWNER_MEMBER_ID) || b.profileDisabled) return false;
     return !!sideChatSender || gadgetIdentityMod?.ownerVmMatches(b,gadgetIdentity.credentialStore.summaryFor(b.workerId).vmId);
