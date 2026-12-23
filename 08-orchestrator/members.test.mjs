@@ -3245,3 +3245,64 @@ for(const outcome of ['recovers','stays down','expires while waiting']) test('re
   const done=srv.handler.ledger.getTask(task.taskId);
   assert.deepEqual([done.status,done.attempts.length],['done',1]);
 });
+
+const SUSPENDED_SUMMARY='Muse 正在休眠，請先打開 Muse App 再重派。';
+for(const source of ['T3','網頁']) test('suspended Muse ends the '+source+' dispatch at once and never runs it after waking',async t=>{
+  const {pairedSender}=await import('./native/side-chats.mjs');
+  const vmId='synthetic',hints=[];
+  let suspended=true,connects=0,posts=0;
+  const {srv,w,sent,submit,owner}=await acpFixture(t,async notice=>{
+    const identityKey=createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex');
+    await pairedSender({getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})},{
+      retryDelays:[0,0,0],lookup:async()=>({ok:true,vm:{vmId,...(suspended?{suspended}:{})}}),
+      connect:async()=>{
+        connects++;
+        if(suspended) throw Object.assign(Error('rejected'),{httpStatus:502});
+        return {close(){}};
+      },
+      open:async()=>({request:async()=>{posts++;return {status:200,body:Buffer.from('{"message_id":"u1"}')};}}),
+    })({...notice,binding:{...notice.binding,identityKey}});
+  },async hint=>{hints.push(hint);});
+  const dispatch=source==='T3' ? submit : ()=>owner('tasks',{title:'查住宿',prompt:'查住宿',requestedTarget:'omi',
+    expectedBindingId:w.bindingId,kind:'background',live:true,requireReady:true});
+  const {json:{task,attempt,doorbell}}=await dispatch();
+  assert.deepEqual(doorbell,{sent:false,reason:'muse-suspended'});
+  assert.deepEqual([connects,posts,hints.length],[1,0,0]);
+  const seen=(await owner('tasks/'+task.taskId)).json.task;
+  assert.deepEqual([seen.status,seen.attempts.length,seen.attempts[0].status,seen.attempts[0].error,seen.attempts[0].summary],
+    ['blocked',1,'failed','muse-suspended',SUSPENDED_SUMMARY]);
+  const count=type=>srv.handler.ledger.readEvents().filter(e=>e.taskId===task.taskId && e.type===type).length;
+  assert.deepEqual([count('interactive-queue-fallback'),count('native-dead-letter')],[0,0]);
+
+  // Awake again: the stopped work is neither offered nor claimable by either route.
+  suspended=false;
+  const poll=await w.poll();
+  assert.ok(poll.claimRequest);
+  assert.equal(JSON.stringify(poll).includes(task.taskId),false);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:sent[0].sessionId})).status,409);
+
+  // Only a new dispatch by the owner runs, once.
+  const again=(await dispatch()).json;
+  assert.notEqual(again.task.taskId,task.taskId);
+  assert.deepEqual([again.doorbell.sent,posts,sent.length],[true,1,2]);
+  const claim={taskId:again.task.taskId,attemptId:again.attempt.attemptId,sessionId:sent[1].sessionId};
+  assert.equal((await w.cmd('task.claim',claim)).status,200);
+  assert.equal((await w.cmd('task.complete',{...claim,summary:'ok'})).status,200);
+  assert.equal(srv.handler.ledger.getTask(task.taskId).status,'blocked');
+});
+
+test('suspended Muse never overrides work that changed while connecting',async t=>{
+  let srv;
+  const f=await acpFixture(t,async()=>{
+    const {ledger}=srv.handler,task=ledger.load().tasks.at(-1);
+    ledger.requestStop(task.taskId,task.currentAttemptId);
+    throw Error('muse-suspended');
+  });
+  srv=f.srv;
+  const {task}=(await f.submit()).json;
+  const [a]=srv.handler.ledger.getTask(task.taskId).attempts;
+  assert.notEqual(a.error,'muse-suspended');
+  assert.notEqual(a.stopState,'none');
+});

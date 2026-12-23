@@ -13,6 +13,7 @@ import {openHistorySocket} from './source-readers.mjs';
 // limit, which leaves the queue its own share of the 60 s ceiling.
 const CONNECT_BUDGET_MS=9000;
 const CONNECT_DELAYS_MS=[1000,2000,4000];
+const SUSPENDED_SUMMARY='Muse 正在休眠，請先打開 Muse App 再重派。';
 
 // The daemon acknowledges with a 2xx naming the stored user message, at the top
 // level or under result (muse-gadget-sdk mgch_core.c on_ack). It has no ok field.
@@ -92,6 +93,8 @@ export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDevic
       } catch (error) {
         try { onRefused?.({worker:binding.workerId,httpStatus:error?.httpStatus ?? null,suspended:vm.suspended===true}); }
         catch { /* Diagnostics must not change delivery. */ }
+        // Reconnecting has not been seen to wake a suspended host. Dropping httpStatus ends the retries.
+        if (vm.suspended===true && error?.httpStatus===502) throw Error('muse-suspended',{cause:error});
         throw error;
       }
     },()=>{ if (!valid()) throw Error('attempt-changed'); return true; },undefined,CONNECT_BUDGET_MS,retryDelays);
@@ -166,6 +169,15 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
     ledger.appendEvent('interactive-queue-fallback',{taskId,attemptId,reason});
     return true;
   }
+  // The upgrade was refused, so the message never left. End the attempt instead of
+  // queueing it: a later poll must not run work the owner has already sent elsewhere.
+  function stopSuspended(taskId,attemptId,sessionId) {
+    const task=ledger.load().tasks.find(t=>t.taskId===taskId);
+    const a=task?.attempts.find(v=>v.attemptId===attemptId);
+    if (store.queueHolds?.has(attemptId) || task?.currentAttemptId!==attemptId || a?.status!=='queued' ||
+        a.externalRef || a.stopState!=='none' || (a.sessionId ?? a.lateSessionId)!==sessionId) return;
+    ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:'muse-suspended',summary:SUSPENDED_SUMMARY});
+  }
   function expire(now) {
     const state=ledger.load();
     if (state.paused.active) return;
@@ -237,10 +249,14 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
         } finally { clearTimeout(timer); }
       } else await sending;
     } catch (error) {
-      const reason=['unverified-device','binding-changed','attempt-changed','auth-rejected','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
+      const reason=['unverified-device','binding-changed','attempt-changed','auth-rejected','lookup-unavailable','unconfirmed','send-timeout','muse-suspended'].includes(error?.message)
         ? error.message : 'transport-error';
       ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason,
         ...(Number.isInteger(error?.httpStatus) ? {httpStatus:error.httpStatus} : {})});
+      if (event==='claim' && reason==='muse-suspended') {
+        stopSuspended(taskId,attemptId,a.sessionId);
+        return {sent:false,reason};
+      }
       // A daemon response without an acknowledgement can still have delivered
       // the message. Keep the session claimable until its existing deadline.
       const queued=event==='claim' && a.interactive && reason!=='unconfirmed' && fallback(taskId,attemptId,reason);

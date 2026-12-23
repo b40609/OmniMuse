@@ -713,10 +713,10 @@ test('side chat: only a refused upgrade is retried and the message is posted onc
   const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
   const store={getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})};
   const refused=httpStatus=>Object.assign(Error('WebSocket rejected'),{httpStatus});
-  const run=async({upgrades=[],openError,postError,reply='{"message_id":"u1"}',valid=()=>true,onConnect})=>{
+  const run=async({upgrades=[],openError,postError,reply='{"message_id":"u1"}',valid=()=>true,onConnect,suspended})=>{
     const log={connects:0,closed:0,posts:0,refused:[],budgets:[]};
     const send=pairedSender(store,{retryDelays:[0,0,0],onRefused:event=>log.refused.push(event),
-      lookup:async()=>({ok:true,vm:{vmId,suspended:true}}),
+      lookup:async()=>({ok:true,vm:{vmId,...(suspended?{suspended}:{})}}),
       connect:async(_url,_headers,{timeoutMs})=>{
         log.budgets.push(timeoutMs);
         const failure=upgrades[log.connects++];
@@ -736,11 +736,19 @@ test('side chat: only a refused upgrade is retried and the message is posted onc
   const recovered=await run({upgrades:[refused(502),refused(503),refused(504)]});
   assert.equal(recovered.error,undefined);
   assert.deepEqual([recovered.connects,recovered.posts,recovered.closed],[4,1,1]);
-  assert.deepEqual(recovered.refused,[502,503,504].map(httpStatus=>({worker:'omi',httpStatus,suspended:true})));
+  assert.deepEqual(recovered.refused,[502,503,504].map(httpStatus=>({worker:'omi',httpStatus,suspended:false})));
   assert.ok(recovered.budgets.every(ms=>ms>0 && ms<=8000));
 
   const down=await run({upgrades:Array(9).fill(refused(502))});
   assert.deepEqual([down.error.httpStatus,down.connects,down.posts],[502,4,0]);
+
+  // A suspended host ends the retries at its first 502. Other refusals still retry.
+  const asleep=await run({suspended:true,upgrades:Array(9).fill(refused(502))});
+  assert.equal(asleep.error.message,'muse-suspended');
+  assert.deepEqual([asleep.connects,asleep.posts],[1,0]);
+  assert.deepEqual(asleep.refused,[{worker:'omi',httpStatus:502,suspended:true}]);
+  const stale=await run({suspended:true,upgrades:[refused(503)]});
+  assert.deepEqual([stale.error,stale.connects,stale.posts],[undefined,2,1]);
 
   for (const failure of [refused(401),refused(403),refused(500),Error('WebSocket upgrade timed out')]) {
     const once=await run({upgrades:[failure]});
