@@ -13,6 +13,7 @@ import {openHistorySocket} from './source-readers.mjs';
 // limit, which leaves the queue its own share of the 60 s ceiling.
 const CONNECT_BUDGET_MS=9000;
 const CONNECT_DELAYS_MS=[1000,2000,4000];
+const SUSPENDED_SUMMARY='Muse 正在休眠，請先打開 Muse App 再重派。';
 
 // The daemon acknowledges with a 2xx naming the stored user message, at the top
 // level or under result (muse-gadget-sdk mgch_core.c on_ack). It has no ok field.
@@ -92,6 +93,10 @@ export function pairedSender(store,{lookup=fetchMuseVms,refresh=refreshMuseDevic
       } catch (error) {
         try { onRefused?.({worker:binding.workerId,httpStatus:error?.httpStatus ?? null,suspended:vm.suspended===true}); }
         catch { /* Diagnostics must not change delivery. */ }
+        // Reconnecting has not been seen to wake a suspended host. Dropping httpStatus ends the retries,
+        // so the check that normally precedes the next attempt has to happen here.
+        if (vm.suspended===true && error?.httpStatus===502)
+          throw Error(valid() ? 'muse-suspended' : 'attempt-changed',{cause:error});
         throw error;
       }
     },()=>{ if (!valid()) throw Error('attempt-changed'); return true; },undefined,CONNECT_BUDGET_MS,retryDelays);
@@ -141,18 +146,24 @@ export function isLateSideClaim(task,attempt,body) {
 }
 
 export function createSideChats({ledger,store,bindingId,send,wake}) {
+  // An unclaimed side chat may be moved or ended only while the owner's own, unpaused
+  // binding still holds it. Pause, revocation, a new pairing and a stop all win.
+  function unclaimed(state,taskId,attemptId) {
+    const task=state.tasks.find(t=>t.taskId===taskId);
+    const a=task?.attempts.find(v=>v.attemptId===attemptId);
+    if (store.queueHolds?.has(attemptId) || !a?.sessionId || a.externalRef ||
+        task.currentAttemptId!==attemptId || task.status!=='queued' || a.status!=='queued' ||
+        a.stopState!=='none' || state.paused.active || task.grantId || a.grantId ||
+        task.ownerMemberId!=='owner' || task.executorMemberId!=='owner') return null;
+    const b=store.getActiveBindingForWorker(a.worker);
+    return enabled(b) && b.bindingId===a.bindingId && b.generation===a.generation ? a : null;
+  }
   // Move the same unclaimed attempt, never submit another job. Clearing sessionId
   // lets the general poll offer the work. A slow side chat that may already hold
   // the message keeps its key in lateSessionId, so whichever route claims first wins.
   function fallback(taskId,attemptId,reason) {
-    const state=ledger.load(),task=state.tasks.find(t=>t.taskId===taskId);
-    const a=task?.attempts.find(v=>v.attemptId===attemptId);
-    if (store.queueHolds?.has(attemptId) || !a?.interactive || !a.sessionId || !a.claimDeadline || a.externalRef ||
-        task.currentAttemptId!==attemptId || task.status!=='queued' || a.status!=='queued' ||
-        a.stopState!=='none' || state.paused.active || task.grantId || a.grantId ||
-        task.ownerMemberId!=='owner' || task.executorMemberId!=='owner') return false;
-    const b=store.getActiveBindingForWorker(a.worker);
-    if (!enabled(b) || b.bindingId!==a.bindingId || b.generation!==a.generation) return false;
+    const state=ledger.load(),a=unclaimed(state,taskId,attemptId);
+    if (!a?.interactive || !a.claimDeadline) return false;
     if (['unverified-device','binding-changed','attempt-changed'].includes(reason)) {
       ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:reason,
         summary:'未能核對原接收者或工作狀態，已停止傳送，未改派。'});
@@ -164,6 +175,13 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
     a.fallbackReason=reason;
     ledger.save(state);
     ledger.appendEvent('interactive-queue-fallback',{taskId,attemptId,reason});
+    return true;
+  }
+  // The upgrade was refused, so the message never left. End the attempt instead of
+  // queueing it: a later poll must not run work the owner has already sent elsewhere.
+  function stopSuspended(taskId,attemptId,sessionId) {
+    if (unclaimed(ledger.load(),taskId,attemptId)?.sessionId!==sessionId) return false;
+    ledger.recordAttemptUpdate(taskId,attemptId,{status:'failed',error:'muse-suspended',summary:SUSPENDED_SUMMARY});
     return true;
   }
   function expire(now) {
@@ -237,10 +255,13 @@ export function createSideChats({ledger,store,bindingId,send,wake}) {
         } finally { clearTimeout(timer); }
       } else await sending;
     } catch (error) {
-      const reason=['unverified-device','binding-changed','attempt-changed','auth-rejected','lookup-unavailable','unconfirmed','send-timeout'].includes(error?.message)
+      const reason=['unverified-device','binding-changed','attempt-changed','auth-rejected','lookup-unavailable','unconfirmed','send-timeout','muse-suspended'].includes(error?.message)
         ? error.message : 'transport-error';
       ledger.appendEvent('side-chat-unconfirmed',{taskId,attemptId,event,reason,
         ...(Number.isInteger(error?.httpStatus) ? {httpStatus:error.httpStatus} : {})});
+      if (event==='claim' && reason==='muse-suspended') {
+        return {sent:false,reason:stopSuspended(taskId,attemptId,a.sessionId) ? reason : 'side-chat-inactive'};
+      }
       // A daemon response without an acknowledgement can still have delivered
       // the message. Keep the session claimable until its existing deadline.
       const queued=event==='claim' && a.interactive && reason!=='unconfirmed' && fallback(taskId,attemptId,reason);
