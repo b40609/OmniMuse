@@ -251,7 +251,7 @@ export const reviewScript = String.raw`
       el.className=cls;
       return el;
     }
-    for (const name of me.unavailableLoans || []) box.append(node('p',name+' · 借用隔離或連線尚未驗證，目前不能接單。','row-item'));
+    for (const name of me.unavailableLoans || []) box.append(node('p',name+' · 借用接單關閉，請改用自有 Muse。','row-item'));
     for (const id of commentDrafts.keys()) {
       if (!me.reviews.some(r=>r.id===id && !r.review)) commentDrafts.delete(id);
     }

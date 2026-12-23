@@ -309,7 +309,9 @@ test('end-to-end Noise XX Gadget sync: name, avatar, refresh, ETag, corruption r
   const handler = createOrchestratorHandler({
     dataDir: dir,
     routineTickMs: 0,
-    gadgetSyncOptions: { allowLoopback: true }, enableDefaultSourceReaders:true,
+    // Pairing writes must stay in this fixture even when a service path is inherited.
+    gadgetSyncOptions: { allowLoopback: true, credentialsFile: join(dir, 'gadget-credentials.json') },
+    enableDefaultSourceReaders:true,
   });
 
   try {
@@ -541,4 +543,223 @@ test('CipherState rejects tampered ciphertext and poisons state', () => {
   tampered[0] ^= 0xff;
   assert.throws(() => dec.decryptWithAd(Buffer.from('ad'), tampered), /decrypt failed/);
   assert.throws(() => dec.decryptWithAd(Buffer.from('ad'), ct), /poisoned/);
+});
+
+test('side chat: paired adapter checks owner before transport and again before sending',async()=>{
+  const {pairedSender,sideChatOptions,sdkSender}=await import('./side-chats.mjs');
+  const vmId='synthetic',sessionId='09a0fceb-325f-4d4c-90c6-ff0011223344';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const store={getWorker:()=>({preferred_vm_id:vmId,device_id:'hatch-link:00:11:22:33:44:55',noise_host:'test.muse.ai'})};
+  let valid=true,closed=0;
+  const posts=[];
+  const send=pairedSender(store,{
+    lookup:async()=>({ok:true,vm:{vmId}}),
+    connect:async()=>({close:()=>closed++}),
+    open:async()=>({request:async req=>{
+      assert.equal(req.path,'/chat/stream');
+      assert.equal(req.method,'POST');
+      posts.push(JSON.parse(req.body.toString()));
+      return {status:200,body:Buffer.from('{"ok":true}')};
+    }})
+  });
+  const input={binding,sessionId,message:'synthetic',valid:()=>valid};
+  await send(input);
+  assert.deepEqual(posts,[{message:'synthetic',session_id:sessionId,output_modality:'text',device_id:'gadget-334455'}]);
+  await assert.rejects(send({...input,binding:{...binding,identityKey:'wrong'}}));
+  let checks=0;
+  await assert.rejects(send({...input,valid:()=>++checks<5}));
+  assert.equal(closed,2);assert.equal(posts.length,1);
+  const worker=store.getWorker();
+  store.getWorker=()=>worker;
+  worker.device_id='gadget-a1b2c3';
+  await send(input);
+  assert.equal(posts[1].device_id,worker.device_id);
+  await assert.rejects(send({...input,binding:{...binding,identityKey:'wrong'}}),/unverified-device/);
+  for (const bad of ['gadget-', 'gadget-abcdeX', 'gadget-a1b2c3-extra', null, ['gadget-a1b2c3']]) {
+    worker.device_id=bad;
+    await assert.rejects(send(input),/unverified-device/);
+  }
+  assert.equal(posts.length,2);
+  assert.deepEqual(sideChatOptions({}),{});
+  assert.throws(()=>sideChatOptions({OMNIMUSE_GADGET_CLI:'relative'}));
+  await sdkSender(process.execPath,async(path,args,opts)=>{
+    assert.deepEqual(args,['send-user-msg','--session-id',sessionId,'synthetic']);
+    assert.equal(opts.shell,false);
+  })(input);
+});
+
+test('side chat: a delivered message is confirmed by the documented 2xx acknowledgement',async()=>{
+  const {pairedSender}=await import('./side-chats.mjs');
+  const vmId='synthetic';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const store={getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})};
+  const reply=(status,body)=>pairedSender(store,{
+    lookup:async()=>({ok:true,vm:{vmId}}),connect:async()=>({close(){}}),
+    open:async()=>({request:async()=>({status,body:Buffer.from(body)})}),
+  })({binding,sessionId:'09a0fceb-325f-4d4c-90c6-ff0011223344',message:'synthetic',valid:()=>true});
+  // Both forms appear in muse-gadget-sdk, beken/components/mg_chat/host/test_chat.c.
+  await reply(200,'{"result":{"message_id":"u1","reply_to_message_id":""}}');
+  await reply(200,'{"message_id":"u2"}');
+  await reply(202,'{"message_id":"u3"}');
+  await reply(200,'{"ok":true}');
+  for (const [status,body] of [[200,'{}'],[200,''],[200,'<html>'],[200,'null'],[200,'{"message_id":""}'],
+    [200,'{"ok":false,"message_id":"u4"}'],[200,'{"error":"busy","message_id":"u5"}'],[500,'{"message_id":"u6"}']])
+    await assert.rejects(reply(status,body),error=>error.message==='unconfirmed' && error.httpStatus===status);
+});
+
+test('side chat: expired device token is renewed once, other lookup failures never renew',async()=>{
+  const {pairedSender}=await import('./side-chats.mjs');
+  const vmId='synthetic',sessionId='09a0fceb-325f-4d4c-90c6-ff0011223344';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const setup=({good,renewed,denied={ok:false,authFailed:true,status:401},onLookup,onRenew})=>{
+    const worker={preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai',
+      access_token:'old',refresh_token:'refresh-old',sdk_token:'sdk'};
+    const log={lookups:[],refreshes:[],posts:0,outcomes:[]};
+    const store={getWorker:()=>({...worker}),updateCacheMeta:(_id,patch)=>Object.assign(worker,patch)};
+    const send=pairedSender(store,{
+      lookup:async({accessToken})=>{
+        log.lookups.push(accessToken);
+        onLookup?.(worker);
+        return accessToken===good ? {ok:true,vm:{vmId}} : denied;
+      },
+      refresh:async request=>{ log.refreshes.push(request); await onRenew?.(worker); return renewed; },
+      onRefresh:event=>log.outcomes.push(event),
+      connect:async()=>({close(){}}),
+      open:async()=>({request:async()=>{ log.posts++; return {status:200,body:Buffer.from('{"ok":true}')}; }}),
+    });
+    return {worker,log,run:(valid=()=>true)=>send({binding,sessionId,message:'synthetic',valid})};
+  };
+  const tokens={ok:true,access_token:'new',refresh_token:'refresh-new'};
+
+  const expired=setup({good:'new',renewed:tokens});
+  await expired.run();
+  assert.deepEqual(expired.log.lookups,['old','new']);
+  assert.equal(expired.log.refreshes.length,1);
+  assert.equal(expired.log.refreshes[0].refreshToken,'refresh-old');
+  assert.equal(expired.log.refreshes[0].deviceId,'gadget-a1b2c3');
+  assert.deepEqual([expired.worker.access_token,expired.worker.refresh_token],['new','refresh-new']);
+  assert.equal(expired.log.posts,1);
+  await expired.run();
+  assert.equal(expired.log.refreshes.length,1);
+
+  const rejected=setup({good:'never',renewed:{ok:false,status:401}});
+  await assert.rejects(rejected.run(),/^Error: auth-rejected$/);
+  assert.equal(rejected.worker.access_token,'old');
+  assert.equal(rejected.log.posts,0);
+
+  const stillRejected=setup({good:'never',renewed:tokens});
+  await assert.rejects(stillRejected.run(),/^Error: auth-rejected$/);
+  assert.equal(stillRejected.log.refreshes.length,1);
+
+  const outage=setup({good:'never',renewed:tokens,denied:{ok:false,authFailed:false,status:503}});
+  await assert.rejects(outage.run(),/^Error: lookup-unavailable$/);
+  assert.equal(outage.log.refreshes.length,0);
+
+  // Another sync renewed the pair while this lookup was in flight.
+  const raced=setup({good:'new',renewed:tokens,onLookup:w=>{ w.access_token='new'; }});
+  await raced.run();
+  assert.equal(raced.log.refreshes.length,0);
+
+  const repaired=setup({good:'new',renewed:tokens,onLookup:w=>{ w.device_id='gadget-ffffff'; }});
+  await assert.rejects(repaired.run(),/^Error: binding-changed$/);
+  assert.equal(repaired.log.refreshes.length,0);
+
+  assert.deepEqual(expired.log.outcomes,[{worker:'omi',outcome:'renewed'}]);
+  assert.deepEqual(rejected.log.outcomes,[{worker:'omi',outcome:'rejected'}]);
+
+  // Parallel chats share one renewal. A second one would replay a rotated token.
+  const parallel=setup({good:'new',renewed:tokens,onRenew:()=>new Promise(r=>setTimeout(r,20))});
+  await Promise.all([parallel.run(),parallel.run()]);
+  assert.equal(parallel.log.refreshes.length,1);
+  assert.equal(parallel.log.posts,2);
+
+  // Neither an outage nor a server error says the pairing was rejected.
+  for (const broken of [{onRenew:()=>{ throw new TypeError('fetch failed: secret'); }},{renewed:{ok:false,status:503}}]) {
+    const offline=setup({good:'new',renewed:tokens,...broken});
+    await assert.rejects(offline.run(),/^Error: lookup-unavailable$/);
+    assert.deepEqual(offline.log.outcomes,[{worker:'omi',outcome:'unreachable'}]);
+    assert.equal(offline.worker.refresh_token,'refresh-old');
+  }
+
+  // Paired again while the renewal was in flight: the new device keeps its own tokens.
+  const repairedLate=setup({good:'new',renewed:tokens,
+    onRenew:w=>Object.assign(w,{device_id:'gadget-ffffff',access_token:'other',refresh_token:'refresh-other'})});
+  await assert.rejects(repairedLate.run(),/^Error: binding-changed$/);
+  assert.deepEqual([repairedLate.worker.access_token,repairedLate.worker.refresh_token],['other','refresh-other']);
+  assert.equal(repairedLate.log.posts,0);
+
+  // Renewed by another sync meanwhile: keep and use that pair.
+  const superseded=setup({good:'theirs',renewed:tokens,
+    onRenew:w=>Object.assign(w,{access_token:'theirs',refresh_token:'refresh-theirs'})});
+  await superseded.run();
+  assert.deepEqual([superseded.worker.access_token,superseded.worker.refresh_token],['theirs','refresh-theirs']);
+
+  // The attempt expired during the renewal. Nothing is sent, but the rotated pair must survive.
+  let live=true;
+  const lapsed=setup({good:'new',renewed:tokens,onRenew:()=>{ live=false; }});
+  await assert.rejects(lapsed.run(()=>live),/^Error: binding-changed$/);
+  assert.equal(lapsed.log.posts,0);
+  assert.equal(lapsed.worker.refresh_token,'refresh-new');
+
+  let checks=0;
+  const withdrawn=setup({good:'new',renewed:tokens});
+  await assert.rejects(withdrawn.run(()=>++checks<2),/^Error: binding-changed$/);
+  assert.equal(withdrawn.log.refreshes.length,0);
+});
+
+test('side chat: only a refused upgrade is retried and the message is posted once',async()=>{
+  const {pairedSender}=await import('./side-chats.mjs');
+  const vmId='synthetic';
+  const binding={workerId:'omi',identityKey:createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex')};
+  const store={getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})};
+  const refused=httpStatus=>Object.assign(Error('WebSocket rejected'),{httpStatus});
+  const run=async({upgrades=[],openError,postError,reply='{"message_id":"u1"}',valid=()=>true,onConnect})=>{
+    const log={connects:0,closed:0,posts:0,refused:[],budgets:[]};
+    const send=pairedSender(store,{retryDelays:[0,0,0],onRefused:event=>log.refused.push(event),
+      lookup:async()=>({ok:true,vm:{vmId,suspended:true}}),
+      connect:async(_url,_headers,{timeoutMs})=>{
+        log.budgets.push(timeoutMs);
+        const failure=upgrades[log.connects++];
+        onConnect?.(log.connects);
+        if (failure) throw failure;
+        return {close:()=>log.closed++};
+      },
+      open:async()=>{
+        if (openError) throw openError;
+        return {request:async()=>{ log.posts++; if (postError) throw postError; return {status:200,body:Buffer.from(reply)}; }};
+      }});
+    try { await send({binding,sessionId:'09a0fceb-325f-4d4c-90c6-ff0011223344',message:'synthetic',valid}); }
+    catch (error) { log.error=error; }
+    return log;
+  };
+
+  const recovered=await run({upgrades:[refused(502),refused(503),refused(504)]});
+  assert.equal(recovered.error,undefined);
+  assert.deepEqual([recovered.connects,recovered.posts,recovered.closed],[4,1,1]);
+  assert.deepEqual(recovered.refused,[502,503,504].map(httpStatus=>({worker:'omi',httpStatus,suspended:true})));
+  assert.ok(recovered.budgets.every(ms=>ms>0 && ms<=8000));
+
+  const down=await run({upgrades:Array(9).fill(refused(502))});
+  assert.deepEqual([down.error.httpStatus,down.connects,down.posts],[502,4,0]);
+
+  for (const failure of [refused(401),refused(403),refused(500),Error('WebSocket upgrade timed out')]) {
+    const once=await run({upgrades:[failure]});
+    assert.equal(once.error,failure);
+    assert.deepEqual([once.connects,once.posts],[1,0]);
+  }
+
+  // Past the upgrade the message may have arrived, so nothing is sent again.
+  for (const late of [{openError:refused(502)},{postError:refused(502)},{reply:'{}'}]) {
+    const once=await run(late);
+    assert.ok(once.error);
+    assert.deepEqual([once.connects,once.posts,once.closed],[1,late.openError?0:1,1]);
+  }
+
+  // Work withdrawn or claimed while waiting is never sent.
+  for (const [refusals,connects,closed] of [[1,1,0],[0,1,1]]) {
+    let live=true;
+    const gone=await run({upgrades:Array(refusals).fill(refused(502)),valid:()=>live,onConnect:()=>{ live=false; }});
+    assert.equal(gone.error.message,'attempt-changed');
+    assert.deepEqual([gone.connects,gone.posts,gone.closed],[connects,0,closed]);
+  }
 });

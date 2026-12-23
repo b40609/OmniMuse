@@ -17,7 +17,7 @@ fixture = base['HARNESS'].replace('routineTickMs: 0,', '''
 ''')
 
 
-def exercise(browser, device, origin):
+def exercise(browser, device, origin, synthetic, check_tabs):
     desktop = device['viewport']['width'] == 1280
     owner = browser.new_page(viewport=device['viewport'], has_touch=True) if desktop else browser.new_page(**device)
     if desktop:
@@ -57,6 +57,8 @@ def exercise(browser, device, origin):
     friend.wait_for_selector('#app-shell:not(.hidden)')
     member = friend.request.get(public + '/me').json()['member']['memberId']
     print('invitation redeemed')
+    if check_tabs:
+        check_tabs(owner, friend)
 
     def update():
         with owner.expect_response(api + '/members') as response:
@@ -94,6 +96,20 @@ def exercise(browser, device, origin):
     with friend.expect_response(public + '/grants/' + gid + '/approve') as approval:
         friend.locator('#inbox-list button').filter(has_text='同意雙向授權').tap()
     assert approval.value.json()['grant']['status'] == 'active'
+    if not synthetic:
+        assert approval.value.json()['grant']['usable'] is False
+        update()
+        expect(owner.locator('.friend-panel')).to_contain_text('已同意，借用接單關閉')
+        friend.locator('[data-tab=access]:visible').first.tap()
+        expect(friend.locator('#grants-list')).to_contain_text('已同意，借用接單關閉')
+        expect(friend.locator('#welcome-choices button:has-text("借用中")')).to_have_count(0)
+        denied = friend.request.post(public + '/tasks', headers=headers, data={
+            'title': title, 'prompt': prompt, 'requestedTarget': 'muse-trial',
+            'expectedGrantId': gid, 'live': False})
+        assert denied.status == 409, denied.status
+        assert not errors, errors
+        print('default isolation: both views closed, dispatch rejected')
+        return
     friend.tap('#welcome-choices button:has-text("借用中")')
     assert friend.input_value('#dispatch-target-track input:checked') == 'muse-trial'
     friend.fill('#dispatch-form input[name=title]', title)
@@ -194,13 +210,16 @@ def exercise(browser, device, origin):
     print('consent required, audited reads:', reads, 'revoked access blocked')
 
 
-def run(browser, device):
+def run(browser, device, synthetic=True, check_tabs=None):
+    script = fixture if synthetic else fixture.replace('handler.memberStore.verifyIsolation = () => true;', '')
+    if not synthetic:
+        assert 'verifyIsolation' not in script
     with tempfile.TemporaryDirectory() as tmp:
-        proc = subprocess.Popen(['node', '--input-type=module', '-e', fixture], cwd=ROOT,
+        proc = subprocess.Popen(['node', '--input-type=module', '-e', script], cwd=ROOT,
                                 env={**os.environ, 'OMNIMUSE_TEST_DIR': tmp}, stdout=subprocess.PIPE)
         try:
             origin = json.loads(proc.stdout.readline())['origin']
-            exercise(browser, device, origin)
+            exercise(browser, device, origin, synthetic, check_tabs)
         finally:
             for context in browser.contexts:
                 context.close()
@@ -211,6 +230,7 @@ def run(browser, device):
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.webkit.launch(headless=True)
+        run(browser, pw.devices['iPhone 15'], synthetic=False)
         for width in (320, 390, 1280):
             print('width', width)
             run(browser, {**pw.devices['iPhone 15'], 'viewport': {'width': width, 'height': 790}})

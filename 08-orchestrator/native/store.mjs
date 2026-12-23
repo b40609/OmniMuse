@@ -54,12 +54,27 @@ function atomicWriteJson(filePath, value) {
   replaceFile(tmp, filePath);
 }
 
+// Local operator holds survive restarts without mutating or resubmitting any task.
+function readHolds(dir) {
+  if (!dir) return new Set();
+  let ids;
+  try { ids = JSON.parse(readFileSync(join(dir, 'queue-holds.json'), 'utf8')); }
+  catch (err) {
+    if (err.code === 'ENOENT') return new Set();
+    throw err;
+  }
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim()))
+    throw Error('invalid-queue-holds');
+  return new Set(ids);
+}
+
 export class NativeProtocolStore {
   constructor(dataDir) {
     if (!dataDir || typeof dataDir !== 'string') {
       throw new Error('NativeProtocolStore requires dataDir');
     }
     this.dataDir = dataDir;
+    this.queueHolds = readHolds(dataDir);
     this.statePath = join(dataDir, 'native-protocol.json');
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   }
@@ -173,7 +188,7 @@ export class NativeProtocolStore {
   // self-reported client fields never establish continuity.
   confirmIdentity(bindingId, issuer, subject, profile) {
     if (![issuer, subject].every(v => typeof v === 'string' && v.trim())) throw new Error('missing-identity');
-    return this.mutate(state => {
+    const result = this.mutate(state => {
       const b = state.bindings[bindingId];
       if (b?.status !== 'ready') throw new Error('inactive-binding');
       const ownerMemberId = this._effectiveOwnerMemberId(b);
@@ -184,6 +199,18 @@ export class NativeProtocolStore {
       if (b.identityKey && b.identityKey !== key && b.identityKey !== legacyKey) throw new Error('identity-changed');
       if (!Object.hasOwn(b, 'ownerMemberId') && ownerMemberId === 'owner') {
         b.ownerMemberId = 'owner';
+      }
+      // Fence only a newly identified duplicate. Never transfer authority or merge records.
+      if (!b.identityKey && Object.values(state.bindings).some(other =>
+          other.workerId !== b.workerId && other.status === 'ready' &&
+          this._effectiveOwnerMemberId(other) === ownerMemberId && other.identityKey === key)) {
+        b.status = 'revoked';
+        b.revokedAt = b.updatedAt = new Date().toISOString();
+        b.revokeReason = 'identity-already-connected';
+        b.revision++;
+        b.ticketHash = b.challenge = null;
+        this.#revokeBindingGrantsInState(state,bindingId,Date.now());
+        return null;
       }
       b.identityKey = key;
       // Only an authenticated adapter can supply these optional display fields.
@@ -205,6 +232,8 @@ export class NativeProtocolStore {
       }
       return this.publicBinding(b);
     });
+    if (!result) throw new Error('identity-already-connected');
+    return result;
   }
 
   ownerProfiles() {
@@ -223,6 +252,7 @@ export class NativeProtocolStore {
           typeof enabled!=='boolean' || enabled!==!!b.profileDisabled ||
           previous!==(b.ownerProfile?.syncedAt ?? null)) return false;
       b.profileDisabled=!enabled;
+      if (!enabled) b.sideChatOptIn=false;
       if (!enabled) delete b.ownerProfile;
       return true;
     });
@@ -251,6 +281,8 @@ export class NativeProtocolStore {
     }
     copy.isPrimary = copy.workerId === (this.primaryWorker?.() || 'omi');
     delete copy.ownerProfile;
+    delete copy.queueWake;
+    delete copy.lastOfferedAttemptId;
     delete copy.ticketHash;
     return copy;
   }

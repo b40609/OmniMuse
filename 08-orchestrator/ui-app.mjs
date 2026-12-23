@@ -173,6 +173,7 @@ export function buildUiClientScript(labelsJson) {
   ${reminderTime.toString()}
   ${revisionLocation.toString()}
   const ICONS = {
+    checklist: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3" width="17" height="18" rx="3"/><path d="m6.5 8.7 1.6 1.6L11 7.4M14 9h3m-10.5 5.7 1.6 1.6 2.9-2.9m3 1.6h3"/></svg>',
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>',
     tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/></svg>',
     artifacts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8.5L19.5 8.5v11a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M14 3.5V9h5.5M8.5 13h7M8.5 16.5h5"/></svg>',
@@ -211,7 +212,8 @@ export function buildUiClientScript(labelsJson) {
     const profile = profileFor(id) || web;
     const name = workerLabel(id);
     const cls = large ? 'avatar-svg avatar-lg' : 'avatar-svg';
-    const image = profile?.avatar;
+    const isMochi = String(id || '').toLowerCase() === 'mochi' || /麻糬/.test(name);
+    const image = isMochi ? null : profile?.avatar;
     if (image && /^data:image\\/(png|jpeg|webp);base64,/.test(image)) {
       return '<img class="' + cls + '" src="' + esc(image) + '" alt="' + esc(name) +
         (web ? ' 的 Muse 網頁頭像' : ' 的原生頭像') + '">';
@@ -261,6 +263,25 @@ export function buildUiClientScript(labelsJson) {
   document.addEventListener('toggle',e=>{
     if (e.target.matches('.conversation-check') && !e.target.open) clearConversation(e.target);
     if (e.target.matches('.source-panel') && !e.target.open) clearSource(e.target);
+  },true);
+  // Assistant sheet: tap outside closes; drag handle resizes panel height.
+  document.addEventListener('pointerdown',e=>{
+    for (const d of document.querySelectorAll('details.asst-more[open]'))
+      if (!d.contains(e.target)) d.open=false;
+    const handle=e.target.closest?.('.asst-sheet-handle');
+    if (!handle || !e.isPrimary) return;
+    const panel=handle.closest('.asst-more-panel');
+    const startY=e.clientY, startH=panel.getBoundingClientRect().height;
+    handle.setPointerCapture(e.pointerId);
+    const move=ev=>{
+      const h=Math.max(180,Math.min(innerHeight*0.88,startH+(startY-ev.clientY)));
+      panel.style.height=h+'px'; panel.style.maxHeight=h+'px';
+    };
+    const up=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',up);handle.removeEventListener('pointercancel',up);};
+    handle.addEventListener('pointermove',move);
+    handle.addEventListener('pointerup',up);
+    handle.addEventListener('pointercancel',up);
+    e.preventDefault();
   },true);
   document.addEventListener('input',e=>{
     if (e.target.matches('.source-filter')) {
@@ -353,6 +374,11 @@ export function buildUiClientScript(labelsJson) {
       '" data-previous="' + esc(p?.alias) + '">儲存暱稱</button></details>' : '';
     const gadget = state.summary.gadgetIdentity?.[id];
     const gadgetSync = isReadyBinding(b) ? (
+      (b.isPrimary && (b.canChooseSideChat || b.sideChatOptIn) ?
+        '<details class="inline-details"><summary>獨立工作對話 · '+(b.sideChatOptIn?'已開啟':'已關閉')+'</summary>'+
+        '<p>新交辦各自開啟 Muse 對話，補充和修訂沿用該對話。既有排隊工作不重送。</p>'+
+        '<button class="btn-secondary" data-act="side-chat" data-worker="'+esc(id)+'" data-binding="'+esc(b.bindingId)+
+        '" data-next="'+(b.sideChatOptIn?'0':'1')+'">'+(b.sideChatOptIn?'停止新增獨立對話':'開啟獨立工作對話')+'</button></details>' : '')+
       '<div class="action-cluster">' +
       '<button class="btn-secondary" data-act="intake" data-worker="'+esc(id)+'" data-binding="'+esc(b.bindingId)+
         '" data-next="'+(b.intakePaused?'0':'1')+'">'+(b.intakePaused?'恢復接單':'暫停接單')+'</button>' +
@@ -384,6 +410,7 @@ export function buildUiClientScript(labelsJson) {
       '<p>頭像　' + (p.avatar ? '來源提供' : '未取得') + '</p>' + sync + '</details>';
   }
 
+  const decodedProfileImages = new Set();
   function checkProfileImages(root) {
     for (const panel of root.querySelectorAll('.profile-check')) {
       const status = panel.querySelector('.profile-state[data-decode]');
@@ -399,7 +426,8 @@ export function buildUiClientScript(labelsJson) {
         }
       };
       if (!image) finish(false);
-      else image.decode().then(() => finish(image.naturalWidth && image.naturalHeight), () => finish(false));
+      else if (decodedProfileImages.has(image.src)) finish(true);
+      else image.decode().then(() => { decodedProfileImages.add(image.src); finish(image.naturalWidth && image.naturalHeight); }, () => finish(false));
     }
   }
 
@@ -538,8 +566,8 @@ export function buildUiClientScript(labelsJson) {
     state.toastTimer = setTimeout(() => { state.toast = ''; renderToastOnly(); }, 2400);
   }
 
-  function pushAlert(title, detail, kind) {
-    state.alerts = [{ id: String(Date.now()) + Math.random(), title, detail: detail || '', kind: kind || 'warn' }, ...state.alerts].slice(0, 2);
+  function pushAlert(title, detail, kind, taskId, key) {
+    state.alerts = [{ id: String(Date.now()) + Math.random(), title, detail: detail || '', kind: kind || 'warn', taskId: taskId || null, key: key || null }, ...state.alerts].slice(0, 2);
     render();
   }
 
@@ -577,18 +605,28 @@ export function buildUiClientScript(labelsJson) {
   function isReadyBinding(b) {
     return !!(b && b.ownerMemberId === 'owner' && b.status === 'ready' && b.backgroundReplyVerified === true);
   }
+  function contactAgeMin(b) {
+    const t = Date.parse(b?.lastSignalAt || b?.lastPollAt || '');
+    return Number.isNaN(t) ? Infinity : (Date.now() - t) / 60000;
+  }
   function connectionLabel(b) {
     if (!isReadyBinding(b)) return '尚未連接';
     if (b.intakePaused) return '接單已暫停';
-    if (!b.recentContact) return '近期無回報';
-    return b.waitingForPoll ? '等待查收' : '在線';
+    const age = contactAgeMin(b);
+    if (age > 120) return '近期無回報';
+    if (age > 30) return '待回報';
+    return b.sideChatEnabled ? '獨立對話' : b.waitingForPoll ? '等待查收' : '在線';
   }
   function isLiveBinding(b) {
-    return !!(isReadyBinding(b) && !b.intakePaused && b.recentContact && !b.waitingForPoll);
+    return !!(isReadyBinding(b) && !b.intakePaused && b.recentContact && (b.sideChatEnabled || !b.waitingForPoll));
   }
   function ownWorkers() {
     const map = state.summary?.workers || {};
     return Object.values(map).filter(w => (w.ownerMemberId || 'owner') === 'owner' && w.channel !== 't3' && !w.revoked);
+  }
+  function assistantIds() {
+    const pid = primaryId();
+    return [pid, ...ownWorkers().filter(w => w.id !== pid && activeBinding(w.id)).map(w => w.id)];
   }
   function lentWorkers() {
     const map = state.summary?.workers || {};
@@ -597,6 +635,7 @@ export function buildUiClientScript(labelsJson) {
   }
   function workerLabel(id) {
     if (!id) return '未指定';
+    if (id === primaryId()) return 'Omi';
     const w = state.summary?.workers?.[id];
     const profile = profileFor(id);
     if (profile?.alias) return profile.alias;
@@ -609,7 +648,9 @@ export function buildUiClientScript(labelsJson) {
   function ownRootTasks() {
     return (state.tasks || []).filter(t => !t.redacted && (t.ownerMemberId || 'owner') === 'owner' && !t.teamRoot && !t.roomReview);
   }
+  let deliveriesCache = null;
   function allDeliveries() {
+    if (deliveriesCache && deliveriesCache.tasks === state.tasks && deliveriesCache.library === state.library) return deliveriesCache.value;
     const out = [];
     for (const task of ownRootTasks()) {
       const doneAttempts = (task.attempts || []).filter(a => a.status === 'done' && a.summary && a.summary.trim());
@@ -618,7 +659,9 @@ export function buildUiClientScript(labelsJson) {
         out.push({ task, attempt: a, versionNum: meta?.number || (idx + 1), meta, isCurrent: a.attemptId === task.currentAttemptId });
       });
     }
-    return out.sort((x, y) => Date.parse(y.attempt.updatedAt) - Date.parse(x.attempt.updatedAt));
+    out.sort((x, y) => Date.parse(y.attempt.updatedAt) - Date.parse(x.attempt.updatedAt));
+    deliveriesCache = { tasks: state.tasks, library: state.library, value: out };
+    return out;
   }
   function pendingQuestions() {
     const qs = state.summary?.attention?.questions || [];
@@ -764,6 +807,11 @@ export function buildUiClientScript(labelsJson) {
       ]);
       if (seq<lastApplied) return;
       lastApplied=seq;
+      const sigSource = JSON.stringify([status, tasksRes, routinesRes, membersRes, eventsRes]);
+      let sig = sigSource.length;
+      for (let i = 0; i < sigSource.length; i++) sig = (sig * 31 + sigSource.charCodeAt(i)) | 0;
+      const unchanged = silent && state.summary && sig === state.lastRefreshSig && Date.now() - (state.lastRenderAt || 0) < 60000;
+      state.lastRefreshSig = sig;
       const priorQuestions = pendingQuestions().map(q => q.qKey);
       const priorKey = state.summary ? currentDraftKey() : null;
       const priorLive = state.summary && isLiveBinding(resolveComposerTarget().binding);
@@ -800,7 +848,14 @@ export function buildUiClientScript(labelsJson) {
           state.composer.target='to:'+oldPrimary;
         silent=false;
       }
+      const priorStatus = new Map((state.tasks || []).map(t => [t.taskId, t.status]));
       state.tasks = tasksRes.tasks || [];
+      const pb = activeBinding(primaryId());
+      state.alerts = state.alerts.filter(a => !(a.key === 'pairing' && isReadyBinding(pb) && pb.identityKey));
+      state.alerts = state.alerts.filter(a => !a.taskId ||
+        !state.tasks.some(t => t.taskId === a.taskId && ['done','blocked','failed','stopped','cancelled'].includes(t.status)));
+      const justDone = state.tasks.filter(t => t.status === 'done' && priorStatus.has(t.taskId) && priorStatus.get(t.taskId) !== 'done');
+      if (justDone.length) showToast('已交件：' + justDone.map(t => t.title).join('、'));
       if (document.querySelector('.source-links') &&
           JSON.stringify(state.library?.links)!==JSON.stringify(tasksRes.library?.links)) silent=false;
       state.library = tasksRes.library || state.library;
@@ -860,11 +915,12 @@ export function buildUiClientScript(labelsJson) {
       if (!state.selectedAttemptId && dels.length) state.selectedAttemptId = dels[0].attempt.attemptId;
 
       if (!state.sheet && priorLive !== isLiveBinding(resolveComposerTarget().binding)) silent = false;
-      if (!silent) render();
+      if (unchanged) { /* 資料未變更且 60 秒內已渲染：跳過全頁重渲染，時間標籤最多延遲 60 秒 */ }
+      else if (!silent) render();
       else {
         const ae = document.activeElement;
         const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA');
-        if (!typing && !state.sheet && !document.querySelector('details[open]')) render();
+        if (!document.hidden && !typing && !state.sheet && !document.querySelector('details[open]')) render();
         else if (resumeIntent()) showLocalSuggestion();
       }
     } catch (err) {
@@ -893,6 +949,17 @@ export function buildUiClientScript(labelsJson) {
     return t.status || '處理中';
   }
 
+  function fmtElapsed(t) {
+    const start = +new Date(t.createdAt || t.updatedAt);
+    if (!start) return '';
+    const active = ['queued','dispatched','in_progress','waiting_input'].includes(t.status);
+    const end = active ? Date.now() : +new Date(t.updatedAt || t.createdAt);
+    const sec = Math.max(0, Math.round((end - start) / 1000));
+    const label = sec < 60 ? sec + ' 秒' : sec < 3600 ? Math.floor(sec/60) + ' 分 ' + (sec%60) + ' 秒'
+      : Math.floor(sec/3600) + ' 小時 ' + Math.floor((sec%3600)/60) + ' 分';
+    return (active ? '已等 ' : '耗時 ') + label;
+  }
+
   function stageIndexOf(t) {
     const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
     if (t.status === 'done') return 4;
@@ -902,6 +969,22 @@ export function buildUiClientScript(labelsJson) {
   }
 
   // ==================== VIEW: ONBOARDING ====================
+  function noticeDevice() {
+    try {
+      let id=localStorage.getItem('omnimuse-notice-device');
+      if (!id) {
+        id=crypto.randomUUID();
+        localStorage.setItem('omnimuse-notice-device',id);
+      }
+      return id;
+    } catch { return null; }
+  }
+
+  function localNoticeCount() {
+    return state.library.noticeDevice && state.library.noticeDevice!==noticeDevice() ? 0 :
+      noticeBadge(state.library.notices || [],state.preferences.notifications);
+  }
+
   function renderOnboarding() {
     const pid = primaryId();
     const b = activeBinding(pid);
@@ -929,7 +1012,7 @@ export function buildUiClientScript(labelsJson) {
         body += '<p class="start-note">想開始交辦時，從首頁選「連接助理」。</p>' +
           '<button class="btn-primary" data-act="dismiss-onboarding">進入空白工作區</button>';
       } else {
-        body += '<p class="start-note">請在這台裝置開啟朋友傳給你的邀請連結。若已有邀請碼，請前往朋友入口輸入。借用助理需雙方同意。</p>' +
+        body += '<p class="start-note">請在這台裝置開啟朋友傳給你的邀請連結。若已有邀請碼，請前往朋友入口輸入。本版僅開放借用授權，無法借用接單。</p>' +
           '<div class="decision-facts">朋友入口 <code>'+esc(state.membersData?.memberPortalUrl || '/app')+'</code></div>';
       }
     } else if (step === 2) {
@@ -1126,24 +1209,31 @@ export function buildUiClientScript(labelsJson) {
       blockers.length ? blockers.length + ' 件工作需要處理' :
       grantApprovals.length ? '有借用申請等你確認' :
       unreadDels.length ? unreadDels.length + ' 份新成果' : activeTasks.length ? activeTasks.length + ' 件工作進行中' :
-      (state.preferences.greeting || '目前沒有等你拍板的事。');
+      (state.preferences.greeting || (phone && isLiveBinding(pBind) && resolveComposerTarget().workerId===pid
+        ? '今天想請' + pName + '做什麼？' : '目前沒有等你拍板的事。'));
 
     const now = new Date();
     const hour = now.getHours();
     const greetingWord = hour < 12 ? '早安' : hour < 18 ? '午安' : '晚上好';
     const settings = personalSettings();
     const userName = settings.name || '';
-    const avatarStrip = ownWorkers().filter(w => w.id === pid || activeBinding(w.id)).slice(0, 3).map(w => {
-      const b = activeBinding(w.id);
+    const assistants = phone ? assistantIds() : [];
+    const visible = assistants.length > 3 ? assistants.slice(0, 2) : assistants;
+    const extra = assistants.length - visible.length;
+    const avatarLabels = [];
+    const avatarStrip = visible.map(id => {
+      const b = activeBinding(id);
       const live = isLiveBinding(b);
       const ready = isReadyBinding(b);
       const dotCls = live ? 'live' : ready ? 'idle' : 'off';
-      const stLabel = connectionLabel(b);
-      return '<button type="button" class="today-avatar-btn" data-act="go-tab" data-tab="muse" title="' +
-        esc(workerLabel(w.id)) + ' · ' + stLabel + '" aria-label="' +
-        esc(workerLabel(w.id)) + ' · ' + stLabel + '">' +
-        portrait(w.id, false) + '<span class="avatar-dot ' + dotCls + '" aria-hidden="true"></span></button>';
-    }).join('');
+      avatarLabels.push(workerLabel(id) + ' · ' + connectionLabel(b));
+      return '<span class="today-face" aria-hidden="true">' + portrait(id, false) +
+        '<span class="avatar-dot ' + dotCls + '"></span></span>';
+    }).join('') + (extra ? '<span class="today-face avatar-svg avatar-more" aria-hidden="true">' +
+      (extra > 99 ? '99+' : '+' + extra) + '</span>' : '');
+    if (extra) avatarLabels.push('另有 ' + extra + ' 位助理');
+    if (assistants.length > 1) avatarLabels.push('查看我的團隊');
+    const avatarLabel = esc(avatarLabels.join('，'));
 
     const greeting = esc(greetingWord + (userName ? '，' + userName : ''));
     const art = state.preferences.art || 'studio';
@@ -1151,11 +1241,10 @@ export function buildUiClientScript(labelsJson) {
       ? '<img class="studio-scene" src="/operator/api/art/omi-studio.jpg" alt="">'
       : (state.preferences.art === 'hills' && !decisions.length ? '<svg class="home-landscape" viewBox="0 0 500 48" aria-hidden="true"><circle cx="375" cy="15" r="11" fill="currentColor"/><path d="M0 42 Q98 4 158 26 T325 23 Q405 46 500 9 V48 H0Z" opacity=".16" fill="currentColor"/><path d="M0 45 Q88 18 129 34 T268 31 Q386 6 500 40" fill="none" stroke="currentColor"/></svg>' : '');
     const mobileHero = '<header class="today-hero-bar">' +
-      '<div class="today-title-group">' +
-        '<h1 class="today-greeting">' + greeting + '</h1>' +
-        '<span class="today-date tabular">' + (now.getMonth() + 1) + ' 月 ' + now.getDate() + ' 日 · ' + esc(pName) + ' ' + connection + '</span>' +
-      '</div>' +
-      '<div class="today-avatars" role="group" aria-label="助理在線狀態">' + avatarStrip + '</div>' +
+      '<h1 class="today-brand"><img class="brand-logo" alt="" src="' + LABELS.logo + '">OmniMuse</h1>' +
+      '<button type="button" class="today-avatars today-avatar-btn" data-act="go-tab" data-tab="muse" ' +
+        (assistants.length > 1 ? 'data-section="roster"' : 'data-assistant="' + esc(pid) + '"') +
+        ' title="' + avatarLabel + '" aria-label="' + avatarLabel + '">' + avatarStrip + '</button>' +
       '</header>' +
       (paused ? '<div class="alert-banner danger"><div class="alert-body">' + esc(state.summary.paused.reason || '派工暫停') +
         '</div><button type="button" class="btn-secondary" data-act="resume-all">恢復全域派工</button></div>' : '');
@@ -1312,7 +1401,7 @@ export function buildUiClientScript(labelsJson) {
     }
 
     if (grantApprovals.length) {
-      leftCol += '<h2>待核准借用申請</h2><div class="flat-list">' +
+      leftCol += '<h2>待核准借用申請</h2><p>同意只會建立授權，本版無法借用接單。</p><div class="flat-list">' +
         grantApprovals.map(g =>
           '<div class="flat-row row-wrap">' +
             '<div class="row-main"><strong>' + esc(workerLabel(g.workerId)) + ' 借用申請</strong><small>每日上限 ' + esc(g.dailyTaskCap) + ' 次 · ' + esc(g.note || '須雙方同意') + '</small></div>' +
@@ -1398,34 +1487,35 @@ export function buildUiClientScript(labelsJson) {
         const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
         const tagCls = t.status === 'waiting_input' ? 'warm' : t.status === 'blocked' ? 'danger' : t.status === 'done' ? 'ok' : 'neutral';
         rightCol += '<button type="button" class="flat-row" data-act="open-task" data-task="' + esc(t.taskId) + '">' +
-          '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+          '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + ' · ' + fmtElapsed(t) + '</small></div>' +
           '<span class="status-tag ' + tagCls + '">' + esc(taskStatusLabel(t)) + '</span>' +
         '</button>';
       }
     }
     rightCol += '</div>';
 
-    const tracks = state.summary?.desk?.tracks || [];
-    rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="schedule">管理排程 ›</button></div><div class="flat-list">';
+    const tracks = (state.summary?.desk?.tracks || []).filter(t => !t.paused && !t.expired);
+    const activeRoutines = state.routines.filter(r => r.enabled);
+    rightCol += '<div class="section-bar"><h2>接下來（排程與追蹤）</h2><button type="button" class="btn-ghost" data-act="go-tab" data-tab="tasks" data-section="schedule">管理排程 ›</button></div><small class="muted">僅列本機工作區，未讀取 Muse 原生排程。</small><div class="flat-list">';
     const reminders = state.library.reminders || [];
     for (const item of reminders) {
       rightCol += '<div class="flat-row row-wrap"><div class="row-main"><strong>' + esc(item.label) +
         '</strong><small>工作區提醒 · ' + fmtTime(item.due) + (item.due <= Date.now() ? ' · 已到時間' : '') +
         '</small></div><button class="btn-ghost" data-act="finish-reminder" data-id="' + esc(item.id) + '">標記完成</button></div>';
     }
-    if (!state.routines.length && !tracks.length && !reminders.length) {
-      rightCol += '<div class="flat-row"><div class="row-main"><small>尚無排程或變更追蹤。</small></div></div>';
+    if (!activeRoutines.length && !tracks.length && !reminders.length) {
+      rightCol += '<div class="flat-row"><div class="row-main"><small>目前沒有待執行的排程或追蹤。</small></div></div>';
     } else {
-      for (const r of state.routines.slice(0, 4)) {
+      for (const r of activeRoutines.slice().sort((a,b)=>(a.next?.due ?? Infinity)-(b.next?.due ?? Infinity))) {
         const nextStr = r.next ? fmtTime(r.next) : '未排定';
         rightCol += '<div class="flat-row">' +
           '<div class="row-main"><strong>' + esc(r.name) + '</strong><small>本機 · ' + esc(r.schedule?.timeZone || 'Asia/Taipei') + ' · 下次 ' + esc(nextStr) + '</small></div>' +
-          '<span class="status-tag ' + (r.enabled ? 'ok' : 'neutral') + '">' + (r.enabled ? '待命' : '已暫停') + '</span>' +
+          '<span class="status-tag ok">待命</span>' +
         '</div>';
       }
-      for (const tr of tracks.slice(0, 3)) {
+      for (const tr of tracks) {
         rightCol += '<div class="flat-row">' +
-          '<div class="row-main"><strong>變更追蹤：' + esc(tr.title || tr.refTitle || '正式參考') + '</strong><small>' + (tr.expired ? '已到期' : tr.paused ? '已暫停' : tr.changed ? '偵測到原件或狀態變化' : '追蹤中（零背景額度消耗）') + '</small></div>' +
+          '<div class="row-main"><strong>變更追蹤：' + esc(tr.title || tr.refTitle || '正式參考') + '</strong><small>本機 · 追蹤至 ' + fmtTime(tr.until) + ' · ' + (tr.expired ? '已到期' : tr.paused ? '已暫停' : tr.changed ? '偵測到原件或狀態變化' : '追蹤中（零背景額度消耗）') + '</small></div>' +
           '<span class="status-tag ' + (tr.changed ? 'warm' : 'neutral') + '">' + (tr.expired ? '到期' : tr.paused ? '暫停' : tr.changed ? '有變動' : '追蹤中') + '</span>' +
         '</div>';
       }
@@ -1444,7 +1534,7 @@ export function buildUiClientScript(labelsJson) {
     end.setDate(end.getDate()+(evening?2:1));
     const recent = allDels.filter(d=>Date.parse(d.attempt.updatedAt)>=+since && Date.parse(d.attempt.updatedAt)<=+now);
     const upcoming = [...reminders.map(r=>({at:r.due,title:r.label})),
-      ...state.routines.filter(r=>r.next).map(r=>({at:r.next.due,title:r.name}))]
+      ...activeRoutines.filter(r=>r.next).map(r=>({at:r.next.due,title:r.name}))]
       .filter(r=>r.at<+end).sort((a,b)=>a.at-b.at);
     const digest = state.preferences.digest && (recent.length || unreadDels.length || decisions.length || activeTasks.length || upcoming.length || blockers.length)
       ? '<details class="inline-details"><summary>' + (morning?'晨間簡報':evening?'晚間回顧':'本日工作摘要') + ' · ' + decisions.length + ' 件待決 · ' + unreadDels.length +
@@ -1522,7 +1612,7 @@ export function buildUiClientScript(labelsJson) {
       targetOptions.push({ key: 'team:project', title: '拆解與驗證（雙助理核對）', desc: '需要至少兩位在線自有助手，各自獨立核對原件' });
     }
     for (const lw of lentWorkers()) {
-      targetOptions.push({ key: 'to:' + lw.id, title: '借用：' + workerLabel(lw.id), desc: '外部借用預設關閉（待驗證原生雙向記憶隔離）' });
+      targetOptions.push({ key: 'to:' + lw.id, title: '借用：' + workerLabel(lw.id), desc: '本版未接入雙向隔離驗證器，無法借用接單' });
     }
 
     const sendBlocked = state.composer.verb === 'dispatch' && (
@@ -1610,7 +1700,11 @@ export function buildUiClientScript(labelsJson) {
               '</div>' +
               (previewData
                 ? '<div class="alert-banner ok mt-md" id="workspace-preview"><div class="alert-body"><strong>已預覽本次附加範圍（記憶模式：' + esc(previewData.mode || state.summary?.desk?.mode || 'normal') + '）</strong>' +
-                    (previewData.preview.length ? previewData.preview.map(r => '<p>' + esc(r.field) + ' · ' + esc(r.value) + '</p>').join('') : '<p>沒有附加資料</p>') +
+                    (previewData.preview.length ? previewData.preview.map(r => {
+                      const source = {personal:'個人偏好', assistant:'助理偏好', project:'專案偏好', once:'僅限本次', decision:'已確認事項', reference:'正式參考'}[r.scope];
+                      return '<p>' + esc(source || '其他來源') + ' · ' + esc(r.field) + ' · ' + esc(r.value) + '</p>';
+                    }).join('') : '<p>沒有附加資料</p>') +
+                    (draft.once.trim() ? '<p>本次做法優先於同欄位的偏好，不會改寫原設定。</p>' : '') +
                     '<p>僅供指定的自有助理，禁止轉交。</p>' +
                   '</div></div>'
                 : '<p class="muted mt-sm">目前不會自動附加任何工作偏好或正式參考；按上方按鈕預覽確認後才會帶入。</p>') +
@@ -1625,6 +1719,13 @@ export function buildUiClientScript(labelsJson) {
     '</section>';
 
     return composerHtml;
+  }
+
+  function closeComposer() {
+    state.composerOpen = false;
+    render();
+    const entry = document.querySelector('.mobile-create');
+    if (entry?.offsetWidth) entry.focus({preventScroll:true});
   }
 
   function renderComposerDrawer() {
@@ -1883,7 +1984,8 @@ export function buildUiClientScript(labelsJson) {
           (version>1?'第 '+version+' 版 · ':'')+esc(taskStatusLabel(child))+'</span><b>'+esc(step.criterion)+'</b>'+
           (value ? '<small>核對值 · '+esc(value)+'</small>' : '')+'</summary>'+
           (step.skill ? '<small>使用能力 · '+esc(step.skill)+'</small>' : '')+
-          (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' : '')+
+          (typeof step.reason === 'string' && step.reason ? '<p>分派原因 · '+esc(step.reason)+'</p>' +
+            '<small>依派送當時的自有助理名單與排除條件選擇。僅此子項，未授權讀取其他工作或私人記憶。</small>' : '')+
           (question ? '<button class="btn-primary" data-act="focus-question" data-task="'+esc(child.taskId)+'">前往回答</button>' : '')+
           (cited ? '<small>彙整引用 · '+esc(cited.quote)+'</small>' : '')+
           (summary && summary !== cited?.quote ? '<p class="reading">'+esc(summary)+'</p>' : '')+'</details>';
@@ -1921,7 +2023,7 @@ export function buildUiClientScript(labelsJson) {
           const cur = (t.attempts || []).find(a => a.attemptId === t.currentAttemptId);
           const sel = !phone && state.mobileDetail !== 'room' && state.selectedTaskId === t.taskId;
           return '<button type="button" class="flat-row" data-act="select-task" data-task="' + esc(t.taskId) + '" aria-current="' + sel + '">' +
-            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + '</small></div>' +
+            '<div class="row-main"><strong>' + esc(t.title) + '</strong><small>' + portrait(cur?.worker,false) + esc(workerLabel(cur?.worker)) + ' · ' + fmtTime(t.updatedAt) + ' · ' + fmtElapsed(t) + '</small></div>' +
             '<span class="status-tag '+(t.status==='blocked'?'danger':t.status==='waiting_input'?'warm':t.status==='done'?'ok':'neutral')+'">' + esc(taskStatusLabel(t)) + '</span>' +
           '</button>';
         }).join('') : '<div class="flat-row"><div class="row-main"><small>此篩選下尚無任務。</small></div></div>') +
@@ -2084,6 +2186,14 @@ export function buildUiClientScript(labelsJson) {
                     '</div>'
                   : '') +
               '</div>'
+            : '') +
+          (doneVer.length
+            ? '<section class="result-card-preview" aria-label="交件答案"><div class="result-card-head"><strong>答案</strong><span class="status-tag ok">已交件 · ' + fmtElapsed(task) + '</span></div>' +
+              '<p class="reading">' + esc(doneVer[doneVer.length - 1].summary) + '</p>' +
+              '<div class="action-cluster"><button type="button" class="btn-secondary" data-act="copy-text" data-val="' + esc(doneVer[doneVer.length - 1].summary) + '">複製結果</button></div></section>'
+            : '') +
+          (['blocked','failed','stopped','cancelled'].includes(task.status)
+            ? '<div class="action-cluster mb-md"><button type="button" class="btn-primary" data-act="retry-task" data-task="' + esc(task.taskId) + '">重新交辦這件工作</button></div>'
             : '') +
           (flow?.html || '') +
           conversationPanel(task,cur) +
@@ -2393,6 +2503,20 @@ export function buildUiClientScript(labelsJson) {
         row.first+' / '+row.total+' 件未要求修訂。</p>').join('')+'</section>';
   }
 
+  function renderSkillPolicy(w, b, rdy) {
+    if (!rdy || !state.summary.assignmentSkills?.length) return '';
+    const reviewed = new Map((state.summary.reviewedSkills?.[b.bindingId] || []).map(item=>[item.skill,item.reviewedAt]));
+    return ( '<details class="inline-details"><summary>分工能力與排除條件</summary>'+
+      '<p>本人設定 · '+(b.skillPolicy?fmtTime(b.skillPolicy.updatedAt):'尚未設定')+'。適用於團隊分工，直接交辦另行指定。設定時間不代表驗證時間。未經核對的能力狀態未知。</p>'+
+      state.summary.assignmentSkills.map(skill=>'<div class="action-cluster">'+esc(skill.title)+
+        '<small>主助理最近核對交件時間 · '+(reviewed.get(skill.title) ? esc(fmtTime(reviewed.get(skill.title))) : '未知')+'</small>'+
+        [['','一般'],['prefer','專長'],['exclude','排除']].map(([v,label])=>'<label><input type="radio" data-skill="'+esc(skill.id)+
+          '" name="skill-'+esc(b.bindingId)+'-'+esc(skill.id)+'" value="'+v+'" '+
+          ((b.skillPolicy?.choices[skill.id]||'')===v?'checked':'')+'>'+label+'</label>').join('')+'</div>').join('')+
+      '<button class="btn-secondary" data-act="save-skills" data-worker="'+esc(w.id)+'" data-binding="'+esc(b.bindingId)+
+      '" data-revision="'+(b.skillPolicy?.revision||0)+'">儲存分工條件</button></details>');
+  }
+
   function renderAssistantPage() {
     const pid = primaryId();
     const pName = workerLabel(pid);
@@ -2402,8 +2526,9 @@ export function buildUiClientScript(labelsJson) {
     const others = ownWorkers().filter(w => w.id !== pid);
     const lents = lentWorkers();
     const helpers = state.summary?.teamHelperIds || [];
-    const roster = '<details class="inline-details team-roster"><summary>我的團隊 · '+(1+others.length)+' 位</summary>'+
-      [pid,...others.map(w=>w.id)].map(id=>{
+    const rosterIds = isPhone() ? assistantIds() : [pid, ...others.map(w => w.id)];
+    const roster = '<details class="inline-details team-roster"><summary>我的團隊 · '+rosterIds.length+' 位</summary>'+
+      rosterIds.map(id=>{
         const binding=activeBinding(id);
         const count=state.tasks.filter(t=>!t.redacted && !t.grantId && !t.roomReview &&
           (t.ownerMemberId || 'owner')==='owner' && ['queued','dispatched','in_progress','waiting_input'].includes(t.status) &&
@@ -2500,21 +2625,24 @@ export function buildUiClientScript(labelsJson) {
         ).length;
         const lastRaw = b?.lastSignalAt || b?.lastPollAt || null;
         const lastLabel = lastRaw ? (Date.now() - Date.parse(lastRaw) < 120000 ? '剛剛回報' : fmtTimeShort(lastRaw) + ' 回報') : '';
-        const dotCls = live ? 'live' : rdy ? 'idle' : 'off';
+        const ageMin = contactAgeMin(b);
+        const fresh = rdy && ageMin <= 30;
+        const stale = rdy && ageMin > 120;
+        const dotCls = (live || fresh) ? 'live' : rdy ? 'idle' : 'off';
 
-        const line1 = '<div class="asst-line ' + (live ? 'ok' : rdy ? 'warn' : 'muted') + '">' +
+        const line1 = '<div class="asst-line ' + ((live || fresh) ? 'ok' : stale ? 'warn' : 'muted') + '">' +
           '<span class="asst-dot-box" aria-hidden="true"><span class="asst-dot ' + dotCls + '"></span></span>' +
-          '<span>' + (live ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? connectionLabel(b) + ' · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
+          '<span>' + ((live || fresh) ? '已連線 · ' + (lastLabel || '即時在線') : rdy ? connectionLabel(b) + ' · ' + (lastLabel ? '上次 ' + lastLabel : '尚無回報時間') : '尚未連接') + '</span></div>';
 
         const line2 = b?.identityKey
           ? '<div class="asst-line ok"><span class="asst-ico">' + ICONS.check + '</span><span>身分已驗證</span></div>'
-          : (rdy && !live && !b.intakePaused
+          : (stale && !b.intakePaused
               ? '<div class="asst-line warn"><span class="asst-ico">' + ICONS.moon + '</span><span>請確認助理是否仍能接收任務</span></div>'
               : '<div class="asst-line muted"><span class="asst-ico">' + ICONS.circle + '</span><span>' + (rdy ? '僅任務配對 · 未綁官方 Gadget' : '尚未完成身分驗證') + '</span></div>');
 
         const line3 = activeCount > 0
           ? '<div class="asst-line ink"><span class="asst-ico">' + ICONS.tasks + '</span><span>正在處理 ' + activeCount + ' 項任務</span></div>'
-          : (web ? '<div class="asst-line muted"><span class="asst-ico">' + ICONS.globe + '</span><span>頭像來自 Muse 網頁（' + esc(web.name || web.alias || '') + '）</span></div>' : '');
+          : '';
 
         const primaryBtn = rdy
           ? '<button type="button" class="btn-primary asst-main-btn" data-act="pin-and-home" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">派工作</button>'
@@ -2530,22 +2658,24 @@ export function buildUiClientScript(labelsJson) {
           (!isPrimary && rdy ? '<button type="button" class="btn-ghost" data-act="set-primary" data-worker="' + esc(w.id) + '" data-bid="' + esc(b.bindingId) + '">設為主助理</button>' : '') +
           (b && (b.paired || b.status !== 'pairing') ? '<button type="button" class="btn-danger" data-act="revoke-binding" data-bid="' + esc(b.bindingId) + '">解除連接</button>' : '');
 
-        return '<section class="glass-card asst-card ' + (isPrimary ? 'main-muse' : 'other-muse') + '">' +
+        return '<section class="glass-card asst-card ' + (isPrimary ? 'main-muse' : 'other-muse') +
+          '" data-assistant="' + esc(w.id) + '" tabindex="-1">' +
           '<div class="asst-head">' +
             portrait(w.id, true) +
             '<div class="asst-title-wrap">' +
               '<div class="asst-name-row"><strong>' + esc(workerLabel(w.id)) + '</strong>' +
                 (isPrimary ? '<span class="status-tag">主助理</span>' : (b?.automatic ? '<span class="status-tag">自動分工</span>' : '')) +
               '</div>' +
-              '<p class="muted">' + esc(w.specialty || (isPrimary ? '報價與策略助理' : '自有助理')) + '</p>' +
+              '<p class="muted">' + esc(isPrimary ? '主控助理' : (w.specialty || '自有助理')) + '</p>' +
             '</div>' +
           '</div>' +
           '<div class="asst-status-lines">' + line1 + line2 + line3 + '</div>' +
           '<div class="asst-actions">' + primaryBtn +
             '<details class="asst-more"><summary class="icon-btn asst-more-btn" aria-label="更多設定">' + ICONS.more + '</summary>' +
-              '<div class="asst-more-panel">' + moreItems + profileDetails(w.id) + '</div>' +
+              '<div class="asst-more-panel"><div class="asst-sheet-handle" role="separator" aria-label="拖曳調整面板高度"></div>' + moreItems + profileDetails(w.id) + '</div>' +
             '</details>' +
           '</div>' +
+          (!isPrimary ? renderSkillPolicy(w, b, rdy) : '') +
           (isPrimary && state.teamInstruction
             ? '<div class="decision-facts mt-sm"><strong>主助理' + esc(LABELS.teamInstr) + '：</strong><textarea class="composer-textarea mt-sm" readonly rows="4">' + esc(state.teamInstruction) + '</textarea><button type="button" class="btn-secondary mt-sm" data-act="copy-text" data-val="' + esc(state.teamInstruction) + '">複製協作指令</button></div>'
             : '') +
@@ -2575,13 +2705,13 @@ export function buildUiClientScript(labelsJson) {
           '</div>' +
         '</div>';
       }).join('');
-      const noticesCount = noticeBadge(state.library?.notices || [], state.preferences.notifications);
+      const noticesCount = localNoticeCount();
 
       return '<div class="asst-page-head">' +
           '<h1>助理</h1>' +
           '<details class="asst-more asst-head-menu">' +
             '<summary class="icon-btn asst-head-btn" aria-label="助理與工作區設定">' + ICONS.more + '</summary>' +
-            '<div class="asst-more-panel">' +
+            '<div class="asst-more-panel"><div class="asst-sheet-handle" role="separator" aria-label="拖曳調整面板高度"></div>' +
               '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="add-muse">' + ICONS.plus + '<span>新增助理</span></button>' +
               '<button type="button" class="btn-ghost" data-act="go-tab" data-tab="brain">' + ICONS.brain + '<span>大腦與學習</span></button>' +
               '<button type="button" class="btn-ghost" data-act="open-sheet" data-sheet="notif">' + ICONS.bell + '<span>通知中心' + (noticesCount ? '（' + noticesCount + '）' : '') + '</span></button>' +
@@ -2595,7 +2725,7 @@ export function buildUiClientScript(labelsJson) {
         (lents.length ? '<h2 class="asst-subhead">朋友借用助手</h2>' + lents.map(w =>
           '<section class="glass-card asst-card"><div class="asst-head">' + portrait(w.id, true) +
             '<div class="asst-title-wrap"><div class="asst-name-row"><strong>' + esc(workerLabel(w.id)) + '</strong><span class="status-tag neutral">借用</span></div>' +
-            '<p class="muted">正式接單關閉 · 待驗證記憶隔離</p></div></div></section>'
+            '<p class="muted">正式接單關閉 · 未接入雙向隔離驗證器</p></div></div></section>'
         ).join('') : '') +
         '<section class="glass-card asst-timeline-card">' +
           '<div class="asst-tl-head"><strong>今日回報紀錄</strong><span class="muted">僅標記最近一次</span></div>' +
@@ -2665,14 +2795,7 @@ export function buildUiClientScript(labelsJson) {
                 (b?.automatic ? '<span class="status-tag">已開放自動分工</span>' : '<span class="status-tag neutral">僅供指定</span>') +
               '</strong>' +
               '<small>' + esc(w.specialty ? '專長：' + w.specialty + ' · ' : '') + '每日上限 ' + esc(w.selfBudget?.dailyTaskCap || 40) + ' 次</small>' +
-              (rdy && state.summary.assignmentSkills?.length ? '<details class="inline-details"><summary>分工能力與排除條件</summary>'+
-                '<p>本人設定 · '+(b.skillPolicy?fmtTime(b.skillPolicy.updatedAt):'尚未設定')+'。適用於團隊分工，直接交辦另行指定。實績請看私人能力紀錄。</p>'+
-                state.summary.assignmentSkills.map(skill=>'<div class="action-cluster">'+esc(skill.title)+
-                  [['','一般'],['prefer','專長'],['exclude','排除']].map(([v,label])=>'<label><input type="radio" data-skill="'+esc(skill.id)+
-                    '" name="skill-'+esc(b.bindingId)+'-'+esc(skill.id)+'" value="'+v+'" '+
-                    ((b.skillPolicy?.choices[skill.id]||'')===v?'checked':'')+'>'+label+'</label>').join('')+'</div>').join('')+
-                '<button class="btn-secondary" data-act="save-skills" data-worker="'+esc(w.id)+'" data-binding="'+esc(b.bindingId)+
-                '" data-revision="'+(b.skillPolicy?.revision||0)+'">儲存分工條件</button></details>':'')+
+              renderSkillPolicy(w, b, rdy) +
               profileDetails(w.id) +
               (rdy && state.summary.reviewedSkills?.[b.bindingId]?.length ?
                 '<details class="inline-details"><summary>私人能力紀錄</summary>' +
@@ -2696,7 +2819,7 @@ export function buildUiClientScript(labelsJson) {
         '<div class="flat-row row-wrap">' +
           '<div class="inline-row-sm">' +
             portrait(w.id, false) +
-            '<div class="row-main"><strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag neutral">朋友借用 · 正式接單關閉</span></strong><small>待驗證原生雙向記憶隔離後才開放</small></div>' +
+            '<div class="row-main"><strong>' + esc(workerLabel(w.id)) + ' <span class="status-tag neutral">朋友借用 · 正式接單關閉</span></strong><small>本版未接入雙向隔離驗證器</small></div>' +
           '</div>' +
         '</div>'
       ).join('') +
@@ -2759,13 +2882,13 @@ export function buildUiClientScript(labelsJson) {
       '<button class="btn-ghost" data-act="close-sheet">關閉</button></div></div>'+
       '<section class="glass-card"><h3>出借助理</h3>'+
       (friends.length && workers.length ?
-        '<p>朋友同意後才能交辦。每天最多 2 件，期限 7 天。實際接單仍須通過隔離檢查。</p>'+
+        '<p>本版未接入雙向隔離驗證器，雙方同意後仍不能借用接單。授權期限 7 天，每天上限 2 件。</p>'+
         '<fieldset><legend>朋友</legend>'+friends.map(m=>option('loan-member',m.memberId,m.displayName+' · '+m.memberId.slice(-6))).join('')+'</fieldset>'+
         '<fieldset><legend>助理</legend>'+workers.map(w=>option('loan-worker',w.id,workerLabel(w.id)+' · '+w.id)).join('')+'</fieldset>'+
         '<button class="btn-primary" data-act="offer-loan">送出借用邀請</button>' :
         '<p>'+(friends.length?'目前沒有可出借的非主力助理。':'朋友接受加入邀請後，就能在這裡選擇對象。')+'</p>')+
       active.map(g=>'<div class="flat-row row-wrap"><div class="row-main"><strong>'+esc(g.borrowerName)+' · '+esc(workerLabel(g.workerId))+
-        '</strong><small>'+(g.effectiveActive?(g.usable?'借用中':'等待隔離確認'):'等待朋友同意')+' · 每日 '+esc(g.dailyTaskCap)+' 件 · 至 '+fmtTime(g.expiresAt)+
+        '</strong><small>'+(g.effectiveActive?(g.usable?'借用中':'已同意，借用接單關閉'):'等待朋友同意')+' · 每日 '+esc(g.dailyTaskCap)+' 件 · 至 '+fmtTime(g.expiresAt)+
         '</small></div><button class="btn-danger" data-act="end-loan" data-id="'+esc(g.grantId)+'">撤銷出借</button></div>').join('')+
       '</section><section class="glass-card"><h3>限時查閱</h3><p>只查閱一件任務。朋友會看到理由，同意後開放 30 分鐘，可隨時中止。每次讀取都會留下紀錄。</p>'+
       (available.length ? '<fieldset><legend>受保護的任務</legend>'+
@@ -2852,6 +2975,9 @@ export function buildUiClientScript(labelsJson) {
           title+'<span>'+list.filter(n=>matches(n,key)).length+'</span></button>').join('')+'</div>'+
         '<div class="flat-list">' +
           '<details class="inline-details notice-settings"><summary>此裝置的提醒數字與安靜時段</summary><p>只在工作區顯示，不傳送裝置推播。</p>' +
+          '<p>主要提醒裝置只控制工作區提醒數字，其他裝置仍可查閱通知。已核對原對話送達的成果不再提醒。</p>' +
+          '<button type="button" class="btn-secondary" data-act="notice-device">' +
+          (state.library.noticeDevice && state.library.noticeDevice===noticeDevice()?'取消此裝置優先，恢復各端顯示':'只在此裝置顯示提醒數字') + '</button>' +
           '<p>同一工作只計一次，超過上限合併顯示。安靜時段隱藏數字，所有通知仍可在這裡查看。兩欄留空即可關閉。</p>' +
           '<div class="grid-2"><label>安靜開始<input class="text-input" id="quiet-from" type="time" value="' + esc(config.start) + '"></label>' +
           '<label>安靜結束<input class="text-input" id="quiet-to" type="time" value="' + esc(config.end) + '"></label></div>' +
@@ -3102,6 +3228,7 @@ export function buildUiClientScript(labelsJson) {
         '<h3>變更追蹤</h3>' + (desk.tracks || []).map(t =>
           '<div class="decision-facts"><strong>' + esc(t.title) + ' · ' + (t.expired?'已到期':t.paused?'已暫停':t.changed?'有變化':'追蹤中') +
           '</strong> · ' + esc(t.status) + ' · 至 ' + fmtTime(t.until) + '<div class="action-cluster">' +
+          (t.analysis ? '<p>最近本機分析 · '+fmtTime(t.analysis.at)+' · 關聯 '+t.analysis.tasks+' 件工作、'+t.analysis.plans+' 個計畫</p>' : '') +
           (t.changed ? '<button class="btn-secondary" data-act="desk-ack" data-id="' + esc(t.id) + '" data-key="' + esc(t.key) + '">標為已看</button>' : '') +
           (!t.expired ? '<button class="btn-ghost" data-act="desk-toggle-track" data-id="' + esc(t.id) + '">' + (t.paused?'恢復':'暫停') + '追蹤</button>' : '') +
           '<button class="btn-ghost" data-act="desk-stop-track" data-id="' + esc(t.id) + '">停止追蹤</button></div></div>').join('') +
@@ -3299,6 +3426,7 @@ export function buildUiClientScript(labelsJson) {
   }
 
   function render() {
+    state.lastRenderAt = Date.now();
     hideInspection();
     applyTheme();
     const root = document.getElementById('omnimuse-root');
@@ -3327,7 +3455,7 @@ export function buildUiClientScript(labelsJson) {
     const pBind = activeBinding(pid);
     const attnCount = activeDecisions().length + (state.summary?.attention?.blockers?.length || 0) + (state.summary?.attention?.pendingGrantApprovals?.length || 0);
     const unreadCount = allDeliveries().filter(d => !d.meta?.read).length;
-    const noticesCount = noticeBadge(state.library?.notices || [],state.preferences.notifications);
+    const noticesCount = localNoticeCount();
     const anyOfflineOwn = ownWorkers().some(w => { const b = activeBinding(w.id); return isReadyBinding(b) && !isLiveBinding(b); });
 
     const pages = [
@@ -3339,22 +3467,23 @@ export function buildUiClientScript(labelsJson) {
       '<button class="nav-btn' + (active===id ? ' active" aria-current="page' : '') +
       '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
       (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
-    const activeTasksCount = ownRootTasks().filter(t => ['queued','dispatched','in_progress','waiting_input'].includes(t.status)).length;
     const mobilePages = [
-      ['home','今天',attnCount,ICONS.home],
-      ['tasks','任務',activeTasksCount,ICONS.tasks],
-      ['artifacts','成果',unreadCount,ICONS.artifacts],
-      ['muse','助理',anyOfflineOwn ? '!' : '',ICONS.muse]
+      ['home','今天',ICONS.home],
+      ['tasks','任務',ICONS.checklist],
+      ['new','新增',ICONS.plus],
+      ['artifacts','成果',ICONS.artifacts],
+      ['muse','助理',ICONS.muse]
     ];
     const mobileActive = state.tab === 'brain' ? 'muse' : state.tab;
-    const mobileNavigation = mobilePages.map(([id,label,count,ico]) =>
+    const mobileNavigation = mobilePages.map(([id,label,ico]) => id==='new' ?
+      '<button type="button" class="mobile-create" data-act="open-composer" aria-label="新增交辦" aria-haspopup="dialog">' +
+      '<span class="nav-ico nav-plus">' + ico + '</span>' + label + '</button>' :
       '<button class="nav-btn' + (mobileActive===id ? ' active" aria-current="page' : '') +
-      '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span>' +
-      (count ? '<span class="nav-count">' + count + '</span>' : '') + '</button>').join('');
+      '" data-act="go-tab" data-tab="' + id + '"><span class="nav-btn-label"><span class="nav-ico">' + ico + '</span><span>' + label + '</span></span></button>').join('');
     const sidebar = '<aside class="sidebar"><div><div class="brand">' + BRAND_MARK +
       'OmniMuse</div><nav class="nav-list" aria-label="主要導覽">' + navigation + '</nav></div>' +
       '<div class="sidebar-foot"><div class="mini-label">主助理與夥伴</div>' +
-      [...new Set([pid, ...ownWorkers().filter(w => activeBinding(w.id)).map(w => w.id)])].filter(Boolean).map(id =>
+      assistantIds().map(id =>
         '<button class="agent-chip" data-act="go-tab" data-tab="muse">' + portrait(id,false) +
         '<span class="agent-name">' + esc(workerLabel(id)) + '<br><span class="agent-sub' + (isLiveBinding(activeBinding(id)) ? ' connected' : '') + '">' +
         (id === pid ? '主助理 · ' : '') + connectionLabel(activeBinding(id)) + '</span></span></button>'
@@ -3387,19 +3516,19 @@ export function buildUiClientScript(labelsJson) {
     const previousDetail = root.querySelector('.detail-drawer');
     const scroll = previousDetail?.dataset.key === detailKey ? previousDetail.scrollTop : 0;
     state.renderedDeskRevision = state.summary?.desk?.revision;
+    const keepY = root.dataset.viewKey === (state.tab + '|' + (state.sheet || '')) ? window.scrollY : 0;
+    root.dataset.viewKey = state.tab + '|' + (state.sheet || '');
     const modalHtml = state.brainDrawer ? renderBrainDrawer() : (state.composerOpen ? renderComposerDrawer() : '');
-    const mobileFab = (!sheetContent && !state.mobileDetail && !modalHtml && ['home', 'tasks', 'artifacts'].includes(state.tab))
-      ? '<button type="button" class="btn-primary mobile-fab" data-act="open-composer" aria-label="新增交辦"><span aria-hidden="true">＋</span>交辦</button>'
-      : '';
     document.body.classList.toggle('modal-open', Boolean(modalHtml));
     root.innerHTML = '<div class="app-shell" data-theme="' + state.theme + '" data-tab="' + esc(state.tab) + '"' + (state.mobileDetail ? ' data-detail="1"' : '') + '>' +
       '<div class="ambient-bg" aria-hidden="true"><div class="ribbon-arc"></div><div class="ribbon-glow"></div></div>' +
       '<div class="glass-window-frame"><div class="layout">' + sidebar +
       '<div class="workspace">' + toolbar + renderSearchPanel() +
       '<main data-view="' + esc(sheetContent ? state.sheet : state.tab) + '">' + alertsHtml + stageContent + '</main></div></div></div>' +
-      '<nav class="mobile-nav" aria-label="手機導覽">' + mobileNavigation + mobileFab + '</nav></div>' +
+      '<nav class="mobile-nav" aria-label="手機導覽"' + (modalHtml ? ' inert' : '') + '>' + mobileNavigation + '</nav></div>' +
       '<div id="toast-slot" class="toast-slot">' + (state.toast ? '<div class="toast-live" role="status">' + esc(state.toast) + '</div>' : '') + '</div>' +
       modalHtml;
+    if (keepY) window.scrollTo(0, keepY);
     const detail = root.querySelector('.detail-drawer');
     if (detail) {
       detail.dataset.key = detailKey;
@@ -3499,7 +3628,7 @@ export function buildUiClientScript(labelsJson) {
       else state.sheet = 'pair-wizard';
       await refreshAll();
     } catch (err) {
-      pushAlert('無法產生連接指令', err.message, 'danger');
+      const cur = activeBinding(workerId); if (!(isReadyBinding(cur) && cur.identityKey)) pushAlert('無法產生連接指令', err.message, 'danger', null, 'pairing');
     }
   }
 
@@ -3629,7 +3758,9 @@ export function buildUiClientScript(labelsJson) {
       state.composer.lastNote = res.deduplicated ? '已找到同一請求回執，未重複建立任務。' : '已建立追蹤任務，可到「任務」查看即時進度。';
       state.selectedTaskId = res.task?.taskId || state.selectedTaskId;
       state.composerOpen = false;
-      showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
+      if (res.attempt?.sessionId && !res.deduplicated && !res.doorbell?.sent)
+        pushAlert('已建單，獨立對話通知未確認','請先核對進度，避免重複交辦。','warn', res.task.taskId);
+      else showToast(res.deduplicated ? '已確認既有任務（未重複建單）' : '已送出交辦');
       await refreshAll();
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500;
@@ -3654,6 +3785,14 @@ export function buildUiClientScript(labelsJson) {
     const targetNotReady = isDirect && !info.isLent && !isReadyBinding(info.binding);
     btn.disabled = state.composer.submitting || draft.needsConfirmation || !draft.text.trim() || paused || targetOffline || targetNotReady || info.isLent || (draft.privateOnly && (info.isLent || info.mode === 'project'));
   }
+
+  document.addEventListener('pointerdown', function(e) {
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    el.classList.add('is-pressed');
+    const clear = () => { el.classList.remove('is-pressed'); removeEventListener('pointerup', clear); removeEventListener('pointercancel', clear); };
+    addEventListener('pointerup', clear); addEventListener('pointercancel', clear);
+  }, true);
 
   // Global delegated click handler (strict CSP, zero inline onclick)
   document.addEventListener('click', async function(e) {
@@ -3781,14 +3920,25 @@ export function buildUiClientScript(labelsJson) {
         const details = document.getElementById('home-greeting')?.closest('details');
         if (details) details.open = true;
       }
+    } else if (act === 'retry-task') {
+      const task = state.tasks.find(t => t.taskId === el.dataset.task);
+      if (task) {
+        const draft = getDraft();
+        draft.text = task.prompt || '';
+        draft.requestId = '';
+        draft.outcomeUnknown = false;
+        state.composerOpen = true;
+        render();
+        document.getElementById('main-composer-input')?.focus();
+        showToast('已帶入原委託，確認後送出即重新交辦');
+      }
     } else if (act === 'open-composer') {
       state.brainDrawer = null;
       state.composerOpen = true;
       render();
       document.getElementById('main-composer-input')?.focus();
     } else if (act === 'close-composer') {
-      state.composerOpen = false;
-      render();
+      closeComposer();
     } else if (act === 'open-brain-drawer') {
       const kind = el.dataset.kind || 'soul';
       state.composerOpen = false;
@@ -4037,6 +4187,14 @@ export function buildUiClientScript(labelsJson) {
         }
         showToast(act==='load-draft'?'已填入，尚未送出':'可取回 ' + drafts.length + ' 份草稿');
       } catch(err) {pushAlert('跨裝置草稿未更新',err.message,'warn');}
+    } else if (act==='notice-device') {
+      const id=noticeDevice(), previous=state.library.noticeDevice ?? null;
+      if (!id) return pushAlert('無法辨識這台裝置','請允許瀏覽器儲存工作區偏好。','warn');
+      try {
+        await api('/library',{method:'POST',body:{action:'notice-device',previous,device:previous===id?null:id}});
+        await refreshAll();
+        showToast('已更新提醒裝置');
+      } catch(err) { pushAlert('提醒裝置未變更',err.message,'warn'); }
     } else if (act==='notice-filter') {
       const settings=document.querySelector('.notice-settings');
       state.noticeFilter=el.dataset.key;
@@ -4173,9 +4331,21 @@ export function buildUiClientScript(labelsJson) {
       state.composerOpen = false;
       state.brainDrawer = null;
       state.mobileDetail = null;
-      render();
-      window.scrollTo(0, 0);
+      document.querySelectorAll('[data-act="go-tab"]').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === state.tab));
+      requestAnimationFrame(() => { render(); window.scrollTo(0, 0); });
       if (el.dataset.section==='schedule') document.getElementById('schedule-section')?.scrollIntoView();
+      if (el.dataset.section === 'roster') {
+        const roster = document.querySelector('.team-roster');
+        if (roster) {
+          roster.open = true;
+          roster.querySelector('summary').focus({preventScroll:true});
+          roster.scrollIntoView({block:'start'});
+        }
+      } else if (el.dataset.assistant) {
+        const card = [...document.querySelectorAll('.asst-card')].find(c => c.dataset.assistant === el.dataset.assistant);
+        card?.focus({preventScroll:true});
+        card?.scrollIntoView({block:'start'});
+      }
     } else if (act === 'open-sheet') {
       const next = el.getAttribute('data-sheet');
       if (next==='notif') state.noticeFilter='all';
@@ -4932,6 +5102,15 @@ export function buildUiClientScript(labelsJson) {
         await refreshAll();
         showToast('已移除本機同步憑證');
       } catch (err) { pushAlert('無法移除憑證', err.message, 'warn'); }
+    } else if (act==='side-chat') {
+      const enabled=el.dataset.next==='1';
+      if (enabled && !confirm('允許新交辦在這位 Muse 開啟獨立對話並傳送取件通知？既有排隊工作不重送。')) return;
+      try {
+        await api('/native/side-chat',{method:'POST',body:{workerId:el.dataset.worker,bindingId:el.dataset.binding,
+          previous:!enabled,enabled,confirm:enabled}});
+        await refreshAll();
+        showToast(enabled?'新交辦將使用獨立對話':'已停止新增獨立對話');
+      } catch(err) { pushAlert('獨立對話設定未更新',err.message,'warn'); }
     } else if (act==='profile-sync') {
       const enabled=el.dataset.enabled==='1';
       if (!confirm(enabled?'允許下次接入時同步個人資料？目前仍須等待來源回應。':
@@ -4972,14 +5151,20 @@ export function buildUiClientScript(labelsJson) {
         await refreshAll();
       } catch(err) { pushAlert('未重設能力紀錄',err.message,'warn'); }
     } else if (act === 'toggle-auto') {
+      const workerId = el.getAttribute('data-worker');
+      const enabled = el.getAttribute('data-next') === '1';
+      const peers = [...document.querySelectorAll('[data-act="toggle-auto"]')].filter(b => b.getAttribute('data-worker') === workerId);
+      const apply = on => peers.forEach(b => { b.textContent = on ? '退出自動分工' : '允許自動分工'; b.setAttribute('data-next', on ? '0' : '1'); });
+      apply(enabled);
+      peers.forEach(b => { b.disabled = true; b.setAttribute('aria-busy', 'true'); });
       try {
         await api('/native/automatic', {
           method: 'POST',
-          body: { workerId: el.getAttribute('data-worker'), bindingId: el.getAttribute('data-bid'), enabled: el.getAttribute('data-next') === '1' }
+          body: { workerId, bindingId: el.getAttribute('data-bid'), enabled }
         });
         showToast('已更新自動分工權限');
-        await refreshAll();
-      } catch (err) { pushAlert('變更失敗', err.message, 'danger'); }
+      } catch (err) { apply(!enabled); pushAlert('變更失敗', err.message, 'danger'); }
+      finally { peers.forEach(b => { b.disabled = false; b.removeAttribute('aria-busy'); }); }
     } else if (act === 'set-primary') {
       const previousPrimary=primaryId();
       const previousBinding=activeBinding(previousPrimary)?.bindingId ?? null;
@@ -5148,7 +5333,9 @@ export function buildUiClientScript(labelsJson) {
           (timing.prepareMinutes ? ' 希望交付，提前 ' + timing.prepareMinutes + ' 分鐘開始' : ' 開始') +
           '，錯過後 ' + timing.graceMinutes + ' 分鐘內可補跑一次' +
           (timing.freshMinutes ? '，資料時效 ' + timing.freshMinutes + ' 分鐘' : '') +
-          '\\n' + prompt + '\\n本機定時交辦，不另建原生排程。對外操作須另行授權。')) return;
+          '\\n' + prompt + '\\n助理可讀取以上指示' +
+          (state.routineDraft.sourceVersion ? '與指定版本的關聯，不自動附上原文' : '') +
+          '。本機會建立任務並記錄交件，不另建原生排程。寄送、付款等對外操作須另行授權。')) return;
         await api('/routines', {
           method: 'POST',
           body: { name, prompt, sourceVersion:state.routineDraft.sourceVersion, requestedTarget: who, expectedBindingId:el.dataset.binding, schedule: { type:cycle, daysOfWeek:days, time, timeZone, ...timing } }
@@ -5492,6 +5679,11 @@ export function buildUiClientScript(labelsJson) {
       getDraft().privateOnly = t.checked;
       if (!t.checked) state.composer.deskPreview = null;
       render();
+      const details = document.getElementById('composer-preview-details');
+      if (details) {
+        details.open = true;
+        document.getElementById('composer-private-only')?.focus({preventScroll:true});
+      }
     } else if (t.classList.contains('seg-chk')) {
       const aid = t.getAttribute('data-attempt');
       const idx = Number(t.getAttribute('data-idx'));
@@ -5557,7 +5749,7 @@ export function buildUiClientScript(labelsJson) {
       if (inp) inp.focus();
     } else if (e.key === 'Escape') {
       if (state.brainDrawer) { state.brainDrawer = null; render(); }
-      else if (state.composerOpen) { state.composerOpen = false; render(); }
+      else if (state.composerOpen) closeComposer();
       else if (state.searchOpen) { state.searchOpen = false; render(); }
       else if (state.sheet) { state.sheet = null; render(); }
       else if (state.focusReading && state.tab==='artifacts') { document.querySelector('[data-act=reading-focus]')?.click(); }
@@ -5565,11 +5757,18 @@ export function buildUiClientScript(labelsJson) {
     }
   });
 
+  let lastPhone = isPhone(); let resizeTimer = null;
   window.addEventListener('resize', function() {
-    const ae = document.activeElement;
-    if (!ae || (ae.tagName !== 'INPUT' && ae.tagName !== 'TEXTAREA')) render();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (isPhone() === lastPhone) return;
+      lastPhone = isPhone();
+      const ae = document.activeElement;
+      if (!ae || (ae.tagName !== 'INPUT' && ae.tagName !== 'TEXTAREA')) render();
+    }, 200);
   });
 
+  window.addEventListener('unhandledrejection', e => { showToast('操作失敗：' + (e.reason?.message || '請重試')); });
   applyTheme();
   render();
   refreshAll();

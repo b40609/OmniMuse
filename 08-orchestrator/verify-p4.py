@@ -184,6 +184,16 @@ def walk(browser, device, origin, new):
     first.wait_for_selector("#workspace-preview")
     preview = first.inner_text("#workspace-preview")
     assert "先列結論" in preview and "USD 50" in preview and "未列稅額" not in preview
+    assert "個人偏好 · 格式 · 先列結論" in preview and "正式參考" in preview
+    first.fill("#composer-once", "只列差異")
+    click(first, "preview-desk")
+    first.wait_for_selector('#workspace-preview:has-text("僅限本次")')
+    override = first.inner_text("#workspace-preview")
+    assert "先列結論" not in override and "只列差異" in override and "USD 50" in override
+    first.fill("#composer-once", "")
+    click(first, "preview-desk")
+    first.wait_for_selector('#workspace-preview:has-text("先列結論")')
+    assert "只列差異" not in first.inner_text("#workspace-preview")
     layout(first)
     submit("檢查第二項")
     assistant_tool(first, "[data-sheet=desk]")
@@ -224,12 +234,23 @@ def walk(browser, device, origin, new):
     second.click('[data-act="onboard-choice"][data-val="explore"]')
     click(second, "dismiss-onboarding")
     assistant_tool(second, "[data-sheet=desk]")
+    transfers = []
+    second.on("request", lambda r: transfers.append(r.method)
+              if r.url == new + "/operator/api/transfer" and r.method == "POST" else None)
+    second.set_input_files("#desk-restore-file", path)
+    second.fill("#desk-restore-secret", secrets.token_urlsafe(24))
+    second.once("dialog", lambda d: d.accept())
+    click(second, "desk-import-backup")
+    second.wait_for_selector('.alert-banner.danger:has-text("還原失敗")')
+    assert not transfers
+    assert "先列結論" not in second.inner_text("main")
     second.set_input_files("#desk-restore-file", path)
     second.fill("#desk-restore-secret", secret)
     second.once("dialog", lambda d: d.accept())
     with second.expect_response("**/api/transfer", timeout=12000) as restored:
         click(second, "desk-import-backup")
     assert restored.value.ok, restored.value.text()
+    assert transfers == ["POST"]
     second.wait_for_selector('#desk-mode-current:has-text("只讀")')
     assert "先列結論" in second.inner_text("main")
     assert "還原的成果 · 核對合成報價" in second.inner_text("main")

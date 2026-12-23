@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { sideChatOptions } from '../../08-orchestrator/native/side-chats.mjs';
 import { entry } from '../runtime/entry.mjs';
 import { createOrchestratorHandler } from '../../08-orchestrator/http.mjs';
 import { appendFileSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
@@ -176,6 +177,7 @@ export async function startProxies({
     dataDir: process.env.OMNIMUSE_ORCHESTRATOR_DIR || join(home, 'orchestrator'),
     doorbellEnvFile: process.env.OMNIMUSE_DOORBELL_ENV || join(home, 'doorbell.env'),
     enableDefaultSourceReaders: true,
+    ...sideChatOptions(),
     omnikeepDbPath: defaultOmniKeepDb,
   });
   const log = join(home, 'traffic.jsonl');

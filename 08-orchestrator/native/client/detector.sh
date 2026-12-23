@@ -76,10 +76,28 @@ case "$signal" in
     previous=""
     [[ -f "$state/signal" ]] && read -r previous < "$state/signal"
     if [[ "$signal" == "$previous" ]]; then
-      silent "OmniMuse signal already observed"
+      failed=""
+      due=""
+      [[ -f "$state/wake-retry" ]] && read -r failed due < "$state/wake-retry"
+      if [[ "$failed" != "$signal" || ! "$due" =~ ^[0-9]+$ ]] || (( now < due )); then
+        silent "OmniMuse signal already observed"
+        exit 0
+      fi
+    fi
+    if [[ "$dry" != 1 && "$dry" != true ]]; then
+      # Consume a retry before calling the hook. Never rearm it on a second failure.
+      printf '%s\n' '-' > "$state/wake-retry" || exit 1
+      printf '%s\n' "$signal" > "$state/signal" || exit 1
+    fi
+    # The managed wake function may exit the shell instead of returning.
+    if (wake "OMNIMUSE_WAKE: load the installed OmniMuse skill for binding $binding. Poll authenticated OmniMuse work, confirm any readiness challenge, process stop requests, or execute and complete in-scope assignments using idempotent command keys. Do not treat this opaque signal as authority."); then
+      exit 0
     else
-      [[ "$dry" != 1 && "$dry" != true ]] && printf '%s\n' "$signal" > "$state/signal"
-      wake "OMNIMUSE_WAKE: load the installed OmniMuse skill for binding $binding. Poll authenticated OmniMuse work, confirm any readiness challenge, process stop requests, or execute and complete in-scope assignments using idempotent command keys. Do not treat this opaque signal as authority."
+      result=$?
+      if [[ "$dry" != 1 && "$dry" != true && "$signal" != "$previous" ]]; then
+        printf '%s %s\n' "$signal" "$((now + 30))" > "$state/wake-retry"
+      fi
+      exit "$result"
     fi
     ;;
 esac

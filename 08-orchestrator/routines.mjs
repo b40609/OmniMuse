@@ -484,6 +484,7 @@ export class RoutineStore {
       return current;
     };
     try {
+      ledger.appendEvent('routine-dispatch-started', { routineId, slotKey: effectiveSlot, manual }, nowMs);
       const submitted = await submitAndWake(payload, nowMs);
       r.lastRunAt = nowIso(nowMs);
       r.lastTaskId = submitted?.task?.taskId || null;

@@ -121,6 +121,26 @@ def walk(browser, device, origin):
         phone.click(f'.asst-head-menu [data-sheet="{name}"]')
 
     open_phone_sheet("notif")
+    phone.click(".notice-settings > summary")
+    with phone.expect_response("**/api/library") as selected:
+        action(phone, "notice-device")
+    assert selected.value.ok
+    phone.locator('[data-act="notice-device"]').filter(has_text="取消此裝置優先").wait_for(state="attached")
+    desk.goto(url,wait_until="networkidle")
+    assert desk.locator("#notice-count").count()==0
+    desk.click('[data-sheet="notif"]:visible')
+    desk.click(".notice-settings > summary")
+    with desk.expect_response("**/api/library") as switched:
+        action(desk, "notice-device")
+    assert switched.value.ok
+    desk.wait_for_selector("#notice-count",state="attached")
+    desk.wait_for_load_state("networkidle")
+    desk.reload(wait_until="networkidle")
+    assert desk.locator("#notice-count").count()==1
+    phone.locator('[data-act="refresh"]').first.evaluate("button=>button.click()")
+    phone.wait_for_selector("#notice-count",state="detached")
+    phone.wait_for_load_state("networkidle")
+    assert phone.locator("#notice-count").count()==0
     phone.click('[data-act="notice-filter"][data-key="action"]')
     assert not phone.locator('[data-act="open-notice-ver"]').count()
     assert data()["library"]["notices"]
@@ -241,16 +261,31 @@ def walk(browser, device, origin):
     phone.fill("#rt-prompt", "列出本週摘要")
     phone.click('[data-act="rt-cycle"][data-val="weekly"]')
     phone.click('[data-act="rt-day"][data-val="2"]')
-    phone.once("dialog", lambda d: d.accept())
+    preview = []
+    def approve_routine(dialog):
+        preview.append(dialog.message)
+        dialog.accept()
+    phone.once("dialog", approve_routine)
     action(phone, "submit-routine")
+    assert all(label in preview[0] for label in (
+        "每週二", "列出本週摘要", "可讀取", "建立任務", "記錄交件", "付款", "另行授權"
+    ))
     action(phone, "routine-skip")
     phone.wait_for_selector("text=取消略過")
     layout(phone)
     phone.click('.nav-btn:visible[data-tab="home"]')
     phone.click(".today-more-section > summary")
+    assert "未讀取 Muse 原生排程" in phone.inner_text("main")
     assert "每週合成摘要" in phone.inner_text(
         "main"
     ) and "Asia/Taipei" in phone.inner_text("main")
+    phone.click('[data-act="go-tab"][data-tab="tasks"]:visible')
+    action(phone, "routine-toggle")
+    phone.wait_for_selector('[data-act="routine-toggle"][data-next="1"]')
+    phone.click('.nav-btn:visible[data-tab="home"]')
+    assert "每週合成摘要" not in phone.text_content("main")
+    phone.click('[data-act="go-tab"][data-tab="tasks"]:visible')
+    assert phone.is_visible('[data-act="routine-toggle"][data-next="1"]')
     for index, mode in enumerate(["artifact-copy", "artifact-branch"]):
         phone.click('.nav-btn:visible[data-tab="artifacts"]')
         phone.locator('[data-act="select-artifact"]').filter(

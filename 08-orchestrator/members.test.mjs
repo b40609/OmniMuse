@@ -110,11 +110,11 @@ async function completeNativePairing({ publicPort, publicHost, publicOrigin, set
   return { accessToken, clientId };
 }
 
-async function teamFixture(t,sourceReaders={}) {
+async function teamFixture(t,sourceReaders={},options={}) {
   const dir = makeTempDir('omnimuse-team-');
   const publicHost = 'muse.example.test';
   const publicOrigin = 'https://' + publicHost;
-  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0, sourceReaders });
+  const srv = await startStandaloneServer({ dataDir: dir, publicOrigin, publicHost, privatePort: 0, publicPort: 0, sourceReaders, ...options });
   t.after(async () => { await srv.close(); rmSync(dir, { recursive: true, force: true }); });
   return fixtureClients(srv, publicHost, publicOrigin);
 }
@@ -134,11 +134,80 @@ function fixtureClients(srv, publicHost, publicOrigin) {
     const post = (path, payload) => reqJson(srv.publicPort, 'POST', '/api/omnimuse/v1/' + path, {
       host: publicHost, headers: { authorization: 'Bearer ' + auth.accessToken }, body: { bindingId, ...payload },
     });
-    return { bindingId, workerId, poll: async () => (await post('poll', {})).json,
+    return { bindingId, workerId, poll: async () => (await post('poll', {})).json, pollResponse: () => post('poll', {}),
       cmd: (command, payload = {}, commandKey = 'k' + ++seq) => post('commands', { command, commandKey, ...payload }) };
   }
   return { owner, pair, srv, publicHost };
 }
+
+test('team.brief reads only current primary work, never polls, claims or caches decisions', async t => {
+  const { owner, pair, srv } = await teamFixture(t);
+  const omi = await pair({workerId:'omi'});
+  const helper = await pair({workerId:'muse-trial'});
+  const brief = (view='active', query='') => omi.cmd('team.brief', {view,query}, 'same-read');
+  assert.equal((await brief()).status,403);
+  await owner('native/team',{bindingId:omi.bindingId,enabled:true});
+  await omi.cmd('team.connect');
+  assert.equal((await helper.cmd('team.brief')).status,403);
+  assert.equal((await brief('unknown')).status,400);
+  const {task,attempt} = (await owner('tasks',{title:'臺北報價',prompt:'私人原文不得出現在摘要',requestedTarget:'omi',kind:'background'})).json;
+  const ids = {taskId:task.taskId,attemptId:attempt.attemptId};
+  const queued = (await brief()).json;
+  assert.equal(queued.total,0);
+  assert.equal(queued.queuedCount,1);
+  assert.equal(queued.queueOfferPreparedAt,undefined);
+  assert.equal((await brief('active','不存在')).json.queuedCount,1);
+  assert.doesNotMatch(JSON.stringify(queued),/報價|私人原文/);
+  const poll = await omi.poll();
+  assert.equal(poll.queuedTasks[0].taskId,task.taskId);
+  assert.equal(poll.nextAction,'task.claim');
+  assert.equal(srv.handler.nativeStore.getBinding(omi.bindingId).lastPollQueuedCount,1);
+  const offered=(await brief()).json;
+  assert.equal(offered.queuedCount,1);
+  const publicBinding=srv.handler.nativeStore.getBinding(omi.bindingId);
+  assert.equal(publicBinding.lastOfferedAttemptId,undefined);
+  assert.equal(offered.queueOfferPreparedAt,publicBinding.lastPollAt);
+  assert.ok(!JSON.stringify(offered).includes(attempt.attemptId));
+  assert.equal((await brief('pending')).json.queueOfferPreparedAt,undefined);
+  assert.equal((await omi.cmd('task.claim',ids)).status,200);
+  assert.equal((await brief()).json.queuedCount,0);
+  assert.equal((await brief('active','台北')).json.total,1);
+  assert.equal((await brief('pending')).json.total,0);
+  assert.equal((await omi.cmd('task.ask',{...ids,requestId:'q',question:'要含稅嗎？',options:['含稅','未稅']})).status,200);
+  const {ledger,nativeStore}=srv.handler;
+  const before=JSON.stringify([ledger.load(),nativeStore.load()]);
+  const pending=(await brief('pending')).json;
+  assert.equal(pending.total,1);
+  assert.equal(pending.items[0].question,'要含稅嗎？');
+  assert.deepEqual(pending.items[0].options,['含稅','未稅']);
+  assert.doesNotMatch(JSON.stringify(pending),/私人原文/);
+  assert.equal((await brief('active','不存在')).json.total,0);
+  assert.equal(JSON.stringify([ledger.load(),nativeStore.load()])===before,true);
+  assert.equal((await owner('tasks/'+task.taskId+'/answer',{requestId:'q',answer:'含稅'})).status,200);
+  assert.equal((await brief('pending')).json.total,0);
+  const saved=ledger.load();
+  const row=saved.tasks.find(t=>t.taskId===task.taskId);
+  const state=structuredClone(saved);
+  for (const patch of [{ownerMemberId:'other'},{grantId:'borrowed'},{roomId:'room'},{redacted:true},{teamRoot:'child'}]) {
+    state.tasks.push({...structuredClone(row),taskId:'hidden-'+state.tasks.length,title:'隔離資料',...patch});
+  }
+  const stale=structuredClone(row);
+  stale.taskId='old-binding';
+  stale.title='隔離資料';
+  stale.attempts.at(-1).externalRef.generation++;
+  state.tasks.push(stale);
+  ledger.save(state);
+  assert.equal((await brief('active','隔離資料')).json.total,0);
+  state.paused.active=true;
+  ledger.save(state);
+  assert.equal((await brief()).status,409);
+  ledger.save(saved);
+  const chat=await omi.cmd('team.start',{goal:'比較兩家年費',steps:[]});
+  assert.equal(chat.status,200);
+  assert.equal((await brief('active','年費')).json.total,1);
+  await owner('native/team',{bindingId:omi.bindingId,enabled:false});
+  assert.equal((await brief()).status,403);
+});
 
 test('a beacon alone cannot clear an overdue queue, and only the current attempt counts', () => {
   const now = Date.now();
@@ -148,6 +217,12 @@ test('a beacon alone cannot clear an overdue queue, and only the current attempt
   const attempt = { attemptId: 'new', worker: 'helper', createdAt: ago(300000), stopState: 'none' };
   const task = { currentAttemptId: 'new', status: 'queued', attempts: [attempt] };
   const eligible = () => canAutoAssign(binding, 'owner', { tasks: [task] }, now);
+  assert.equal(eligible(), false);
+  // A detector heartbeat must not make an hour-old unanswered poll look current.
+  attempt.createdAt = ago(4_200_000);
+  binding.lastPollAt = ago(3_600_000);
+  assert.equal(eligible(), false);
+  binding.lastPollAt = ago(300_000);
   assert.equal(eligible(), false);
   binding.lastPollAt = ago(1000);
   assert.equal(eligible(), true);
@@ -169,6 +244,11 @@ test('silent helper is not auto-assigned, fresh poll restores it and pinned work
   const now = new Date(Date.now() - 86400000).toISOString();
   srv.handler.nativeStore.mutate(s => { s.bindings[helper.bindingId].lastSignalAt = now; });
   assert.deepEqual((await owner('status')).json.teamHelperIds, [other.workerId]);
+  const available = (await omi.cmd('team.brief', {view:'available'})).json;
+  assert.equal(available.total, 1);
+  assert.equal(available.items[0].name, '可用助手');
+  assert.equal(available.items[0].active, 0);
+  assert.ok(!('bindingId' in available.items[0]));
   assert.deepEqual((await omi.poll()).team.roster.map(w => w.id), [other.workerId]);
   const step = { prompt: '找出費用', criterion: '列出費用' };
   const pinned = await omi.cmd('team.start', { goal: '費用', steps: [{ ...step, workerId: helper.workerId }] });
@@ -288,6 +368,9 @@ test('team.answer consumes root answers only after last waiting child, retains j
   const y = await claim(b);
   assert.equal((await a.cmd('task.ask', { ...x, requestId: 'qa', question: '甲人數？' })).status, 200);
   assert.equal((await b.cmd('task.ask', { ...y, requestId: 'qb', question: '乙人數？' })).status, 200);
+  const pendingBrief = await omi.cmd('team.brief', {view:'pending'});
+  assert.deepEqual(pendingBrief.json.items[0].steps, {total:2,done:0,waiting:2});
+  assert.doesNotMatch(JSON.stringify(pendingBrief.json), /甲人數|乙人數/);
   assert.equal((await omi.cmd('task.ask', { ...root, requestId: 'qr1', question: '甲乙人數？' })).status, 200);
   assert.equal((await owner('tasks/' + task.taskId + '/answer', { requestId: 'qr1', answer: '甲3乙2，附精簡摘要' })).status, 200);
   const state = srv.handler.ledger.load();
@@ -325,7 +408,7 @@ test('team.answer consumes root answers only after last waiting child, retains j
   assert.equal((await omi.poll()).resumedTasks[0].answeredQuestions[0].answer, '不用');
 });
 
-test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
+async function nativeQueueFixture(t) {
   const { owner, pair, srv, publicHost } = await teamFixture(t);
   const worker = await pair({ workerId: 'omi' });
   const signal = async () => (await reqJson(srv.publicPort, 'GET', '/api/omnimuse/v1/signal', {
@@ -335,29 +418,120 @@ test('native queue serializes claims, gives fresh poll hints and respects pause,
     const { json: { task, attempt } } = await owner('tasks', { title: '合成', requestedTarget: 'omi', prompt });
     return { taskId: task.taskId, attemptId: attempt.attemptId };
   };
+  return { owner, worker, srv, signal, submit };
+}
+
+test('a long-waiting queue successor keeps receiving reminders until claim', async t => {
+  const { worker, srv, signal, submit } = await nativeQueueFixture(t);
+  const first = await submit('first');
+  const second = await submit('second');
+  const {ledger,nativeStore} = srv.handler;
+  const state = ledger.load();
+  for (const task of state.tasks) task.attempts[0].createdAt = new Date(Date.now()-3600000).toISOString();
+  ledger.save(state);
+  // Upgrade with a previously observed head must preserve the detector reference.
+  nativeStore.mutate(s => { s.bindings[worker.bindingId].lastSignalAt = new Date().toISOString(); });
+  const legacy = await signal();
+  const binding = nativeStore.getBinding(worker.bindingId);
+  assert.equal(binding.queueWake,undefined);
+  const oldInput = [worker.bindingId,binding.generation,state.paused.updatedAt || '',
+    'queued',first.taskId,first.attemptId,2].join(':');
+  assert.equal(legacy,'sha256:'+createHash('sha256').update(oldInput).digest('hex'));
+  assert.equal(await signal(),legacy);
+  assert.equal((await worker.cmd('task.claim',first)).status,200);
+  assert.equal((await worker.cmd('task.complete',{...first,summary:'ok'})).status,200);
+  const fresh = await signal();
+  assert.ok(fresh);
+  assert.notEqual(fresh,legacy);
+  const agedSignal = async age => {
+    nativeStore.mutate(s => {
+      const wake = s.bindings[worker.bindingId].queueWake;
+      assert.equal(wake.attemptId,second.attemptId);
+      wake.since = new Date(Date.now()-age).toISOString();
+    });
+    return signal();
+  };
+  assert.equal(await agedSignal(60000),fresh);
+  const retry = await agedSignal(120000);
+  assert.notEqual(retry,fresh);
+  const last = await agedSignal(300000);
+  assert.notEqual(last,retry);
+  assert.notEqual(await agedSignal(86400000),last);
+  assert.equal((await worker.poll()).queuedTasks[0].attemptId,second.attemptId);
+  assert.equal((await worker.cmd('task.claim',second)).status,200);
+  assert.equal(await signal(),undefined);
+});
+
+test('quiet heads yield, survive restart, and resume reminders when fresh work drains',async t=>{
+  const {worker,srv,signal,submit}=await nativeQueueFixture(t);
+  const first=await submit('first');
+  await signal();
+  assert.equal((await worker.poll()).claimRequest.attemptId,first.attemptId);
+  const age=()=>srv.handler.nativeStore.mutate(s=>{
+    s.bindings[worker.bindingId].queueWake.since=new Date(Date.now()-48*3600_000).toISOString();
+  });
+  age();
+  const last=await signal();
+  assert.ok(last);
+  assert.equal(await signal(),last);
+  const second=await submit('second');
+  assert.notEqual(await signal(),last);
+  assert.equal((await worker.poll()).claimRequest.attemptId,second.attemptId);
+  const third=await submit('third');
+  age();
+  assert.ok(await signal());
+  const dataDir=srv.handler.ledger.dataDir;
+  const publicHost='muse.example.test';
+  await srv.close();
+  const reboot=await startStandaloneServer({dataDir,publicHost,publicOrigin:'https://'+publicHost,privatePort:0,publicPort:0});
+  Object.assign(srv,reboot);
+  assert.equal((await worker.poll()).claimRequest.attemptId,third.attemptId);
+  assert.equal((await worker.cmd('task.claim',second)).status,409);
+  assert.equal((await worker.cmd('task.claim',third)).status,200);
+  assert.deepEqual((await worker.poll()).queuedTasks,[]);
+  await worker.cmd('task.complete',{...third,summary:'ok'});
+  const resumed=await signal();
+  assert.ok(resumed);
+  assert.equal(await signal(),resumed);
+  assert.equal((await worker.poll()).claimRequest.attemptId,first.attemptId);
+  const fresh=await submit('fresh');
+  age(); await signal();
+  assert.equal((await worker.poll()).claimRequest.attemptId,second.attemptId);
+  age(); await signal();
+  assert.equal((await worker.poll()).claimRequest.attemptId,fresh.attemptId);
+});
+
+test('native queue serializes claims, gives fresh poll hints and respects pause, stop and replay', async t => {
+  const { owner, worker, srv, signal, submit } = await nativeQueueFixture(t);
   const first = await submit('年費預付，幫我查參訪預約規定');
   const before = await signal();
   assert.ok(before);
   const second = await submit('翻譯「年費預付」');
   assert.equal(await signal(), before);
-  const queued = (await worker.poll()).queuedTasks;
+  const {queuedTasks:queued,claimRequest} = await worker.poll();
+  assert.deepEqual(claimRequest,{command:'task.claim',taskId:first.taskId,
+    attemptId:first.attemptId,commandKey:'claim:'+first.attemptId});
   assert.equal(queued.length, 1);
   assert.match(queued[0].promptBody, /操作限制.*完整計費期/);
   for (const command of ['task.ask', 'task.progress', 'task.complete']) {
     assert.equal((await worker.cmd(command, second)).json.error, 'active-claim-required');
   }
   const agedSignal = async age => {
-    const state = srv.handler.ledger.load();
-    state.tasks[0].attempts[0].createdAt = new Date(Date.now() - age).toISOString();
-    srv.handler.ledger.save(state);
+    srv.handler.nativeStore.mutate(s => {
+      s.bindings[worker.bindingId].queueWake.since = new Date(Date.now() - age).toISOString();
+    });
     return signal();
   };
   const retry = await agedSignal(120_000);
   assert.notEqual(retry, before);
   const finalRetry = await agedSignal(300_000);
   assert.notEqual(finalRetry, retry);
-  assert.equal(await agedSignal(48 * 3600_000), finalRetry);
+  assert.equal(await agedSignal(350_000), finalRetry);
   assert.equal((await worker.cmd('task.claim', second)).status, 409);
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport' && ['poll','claim'].includes(e.operation))
+    .slice(-2).map(e=>[e.taskId,e.route]),[[first.taskId,'queue'],[second.taskId,'queue']]);
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport' && ['poll','claim'].includes(e.operation))
+    .slice(-2).map(e=>[e.operation,e.status,e.finished]),[['poll',200,true],['claim',409,true]]);
   await owner('pause', { reason: 'hold' });
   assert.equal(await signal(), undefined);
   assert.equal((await worker.cmd('task.claim', first)).status, 409);
@@ -452,6 +626,9 @@ test('Omi receives private requirements, corrects a rejected hand-in and can rep
   assert.equal(claim.status, 200);
   assert.ok(!claim.json.requirements);
   assert.equal((await helper.cmd('task.complete', { ...ids, summary: '參觀美術館' })).status, 200);
+  const progress = await omi.cmd('team.brief', {query:'行程'});
+  assert.deepEqual(progress.json.items[0].steps, {total:1, done:1, waiting:0});
+  assert.equal(progress.json.items[0].status, 'in_progress');
   const complete = summary => omi.cmd('task.complete', { taskId, attemptId, summary, requirements: [],
     evidence: [{ attemptId: ids.attemptId, quote: '參觀美術館' }] }, 'finish');
   const rejected = await complete('每週五下午三點，兩人參觀美術館。');
@@ -465,6 +642,7 @@ test('Omi receives private requirements, corrects a rejected hand-in and can rep
   assert.deepEqual(await checklist(), expected.map(item => ({ ...item, met: null })));
   const corrected = '週五 15:00，3 位去公園，雨備改參觀美術館。';
   assert.equal((await complete(corrected)).json.status, 'done');
+  assert.equal((await omi.cmd('team.brief', {query:'行程'})).json.total, 0);
   assert.deepEqual(await checklist(), expected.map(item => ({ ...item, met: true })));
   assert.equal((await complete(corrected)).json.replayed, true);
   assert.equal((await omi.poll()).team.recent[0].summary, corrected);
@@ -2084,8 +2262,11 @@ test('D03.01 D04.01 D10.06 history anchor and delivery require live permission, 
   }
   sentAt=since-1;
   assert.equal((await check('receipt')).status,409);
+  const alerts=async()=> (await owner('tasks')).json.library.notices.filter(n=>n.taskId===ids.taskId && n.level===2);
+  assert.equal((await alerts()).length,1);
   sentAt=since;
   assert.equal((await check('receipt')).json.text,answer);
+  assert.equal((await alerts()).length,0);
   role='user';
   assert.equal((await check('receipt')).status,409);
   role='assistant';answer='被改過';original='變更來源';
@@ -2211,7 +2392,54 @@ test('D03.01 私人交件逐次核對原生訊息，不預讀、不把同文當�
   assert.equal((await check('locate')).status,409);
 });
 
-test('Python worker CLI preserves claim, command key and unverified receipt across retries', async t => {
+test('原生回執讀取中失去權限或撤銷連線，晚到的內容不回傳，舊接單及交件不能重播', async t => {
+  let allowed=true, onRead, createdAt;
+  const summary='合成回執原文，不能在撤權後傳回';
+  const reader={
+    authorized:()=>allowed, list:()=>({}),
+    async read(scope) {
+      await onRead?.();
+      return {...scope,item:{...scope,createdAt,readable:true,complete:true,role:'assistant',title:summary,text:summary}};
+    }
+  };
+  const {owner,pair,srv,publicHost}=await teamFixture(t,{muse:reader});
+  const w=await pair({workerId:'omi'});
+  srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
+    includeMemory:false,allowSharing:false,title:'確認回執',prompt:'核對範例',kind:'background',requireReady:true});
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const claim=()=>w.cmd('task.claim',ids,'one-claim');
+  createdAt=Date.parse((await claim()).json.deliveryOptions.claimedAt);
+  const complete=()=>w.cmd('task.complete',{...ids,summary,nativeMessage:{id:'reply',version:'one'}},'one-result');
+  assert.equal((await complete()).json.nativeMessageStatus,'recorded-unverified');
+  const open=()=>owner('native/conversation',{...ids,mode:'receipt'});
+  assert.equal((await open()).json.text,summary);
+  onRead=()=>{allowed=false;};
+  const denied=await open();
+  assert.equal(denied.status,409);
+  assert.ok(!denied.text.includes(summary));
+  allowed=true;
+  const revoked=[];
+  const revoke=()=>owner('native/bindings/'+w.bindingId+'/revoke',{});
+  onRead=async()=>revoked.push(...await Promise.all([revoke(),revoke()]));
+  const late=await open();
+  assert.deepEqual(revoked.map(r=>r.status),[200,200]);
+  assert.equal(late.status,409);
+  assert.ok(!late.text.includes(summary));
+  const signal=()=>reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}});
+  for (let i=0;i<3;i++) {
+    const results=await Promise.all([w.pollResponse(),signal(),claim(),complete(),open(),owner('status'),revoke()]);
+    assert.deepEqual(results.map(r=>r.status),[401,410,401,401,409,200,200]);
+    assert.ok(results.slice(0,5).every(r=>!r.text.includes(summary)));
+  }
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts[0].summary,summary);
+  const fresh=await pair({workerId:'omi'});
+  assert.equal((await fresh.pollResponse()).status,200);
+  assert.equal((await open()).status,409);
+});
+
+test('Python worker CLI polls a mixed queue in order and preserves the claim and receipt across retries', async t => {
   const summary='報價已整理，等待確認';
   let createdAt;
   const reader={
@@ -2222,17 +2450,27 @@ test('Python worker CLI preserves claim, command key and unverified receipt acro
   const {owner,pair,srv}=await teamFixture(t,{muse:reader});
   const w=await pair({workerId:'omi'});
   srv.handler.nativeStore.confirmIdentity(w.bindingId,'fixture','one');
+  await owner('native/team',{bindingId:w.bindingId,enabled:true});
+  assert.equal((await w.cmd('team.connect')).status,200);
   const {json:{task,attempt}}=await owner('tasks',{requestedTarget:'omi',expectedBindingId:w.bindingId,
     includeMemory:false,allowSharing:false,title:'報價',prompt:'核對',kind:'background',requireContact:true,requireReady:true});
   const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  // One team request sits behind two ordinary requests, followed by a fourth job.
+  const rest=[];
+  for (const title of ['第二件','第三件','第四件']) {
+    const extra=title==='第三件' ? {teamMode:'smart'} : {requestedTarget:'omi'};
+    const r=await owner('tasks',{title,prompt:title,kind:'background',...extra});
+    assert.equal(r.status,201);
+    rest.push({taskId:r.json.task.taskId,attemptId:r.json.attempt.attemptId});
+  }
   // Substitute only the local profile, vault and transport. Pairing stays in the Node fixture.
   const received=[];
   const relay=http.createServer(async (req,res)=>{
     const chunks=[];
     for await (const part of req) chunks.push(part);
     const payload=JSON.parse(Buffer.concat(chunks));
-    received.push(payload);
-    const result=await w.cmd(payload.command,payload,payload.commandKey);
+    if (req.url==='/commands') received.push(payload);
+    const result=req.url==='/poll' ? await w.pollResponse() : await w.cmd(payload.command,payload,payload.commandKey);
     res.writeHead(result.status,{'content-type':'application/json'});
     res.end(JSON.stringify(result.json));
   });
@@ -2249,18 +2487,29 @@ client.load_profile = lambda bid: dict(bindingId=bid, origin='https://muse.examp
 client.load_authd = lambda: SimpleNamespace(add_surrogate_to_request=lambda *a, **kw: None, read_json_response=json.load)
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def local(req, timeout):
-    assert req.full_url == 'https://muse.example.test/api/omnimuse/v1/commands'
-    return opener.open('http://127.0.0.1:'+port, data=req.data, timeout=timeout)
+    path = '/poll' if sys.argv[-1]=='poll' else '/commands'
+    assert req.full_url == 'https://muse.example.test/api/omnimuse/v1'+path
+    return opener.open('http://127.0.0.1:'+port+path, data=req.data, timeout=timeout)
 client.HTTP.open = local
 client.main()
 `;
   async function cli(key,body) {
     const {stdout}=await promisify(execFile)('python',['-B','-X','utf8','-c',script,
       String(relay.address().port),JSON.stringify({...ids,...body,bindingId:'stale',commandKey:'stale',clientVersion:'stale'}),
-      '--binding',w.bindingId,'command','--key',key],{cwd:new URL('.',import.meta.url),timeout:15000});
+      '--binding',w.bindingId,...(key ? ['command','--key',key] : ['poll'])],{cwd:new URL('.',import.meta.url),timeout:15000});
     return JSON.parse(stdout);
   }
+  const poll=await cli();
+  assert.equal(poll.nextAction,'task.claim');
+  assert.deepEqual(poll.queuedTasks.map(x=>x.taskId),[ids.taskId]);
+  assert.deepEqual(poll.team.jobs.map(x=>x.taskId),[]);
+  assert.doesNotMatch(JSON.stringify(poll),/第二件|第三件|第四件/);
+  const brief=()=>w.cmd('team.brief',{view:'active'},'read-progress');
+  assert.equal((await brief()).json.queuedCount,4);
   const claim=await cli('cli-claim',{command:'task.claim'});
+  assert.equal((await brief()).json.queuedCount,3);
+  assert.equal((await brief()).json.queueOfferPreparedAt,undefined);
+  assert.equal((await brief()).json.total,1);
   assert.match(claim.deliveryOptions.nativeMessage,/claimedAt/);
   createdAt=Date.parse(claim.deliveryOptions.claimedAt);
   assert.ok(Number.isFinite(createdAt));
@@ -2269,4 +2518,730 @@ client.main()
   assert.deepEqual(received.map(x=>x.commandKey),['cli-claim','cli-done','cli-done']);
   assert.ok(received.every(x=>x.bindingId===w.bindingId && x.clientVersion!=='stale'));
   assert.equal((await owner('native/conversation',{...ids,mode:'receipt'})).json.text,summary);
+  for (const item of rest) {
+    const next=await w.poll();
+    assert.equal(next.queuedTasks.length,1);
+    assert.equal(next.queuedTasks[0].attemptId,item.attemptId);
+    assert.deepEqual(next.team.jobs,[]);
+    const claimed=await w.cmd('task.claim',item);
+    assert.equal(claimed.status,200);
+    if (item===rest[1]) {
+      assert.equal(claimed.json.coordination.next,'team.plan');
+      assert.deepEqual((await w.poll()).team.jobs.map(x=>x.taskId),[item.taskId]);
+      assert.equal((await w.cmd('team.plan',{...item,steps:[]})).status,200);
+    }
+    assert.equal((await w.cmd('task.complete',{...item,summary:'整理完成'})).status,200);
+  }
+  assert.equal((await brief()).json.queuedCount,0);
+  assert.deepEqual((await w.poll()).queuedTasks,[]);
+});
+
+test('D02.02 D06.01 D06.07 D10.02 私人暱稱與原生更名互不覆寫',async t=>{
+ const {owner,pair,srv}=await teamFixture(t), w=await pair({workerId:'omi'}), st=srv.handler.nativeStore;
+ const sync=name=>st.confirmIdentity(w.bindingId,'fixture','first',{name});
+ sync('松');const before=st.getBinding(w.bindingId);
+ assert.equal((await owner('native/alias',{...role(w),alias:'私人小名',previous:''})).status,200);
+ assert.equal(st.ownerProfiles()[w.bindingId].name,'松');
+ sync('柏');const after=st.getBinding(w.bindingId),profile=st.ownerProfiles()[w.bindingId];
+ assert.equal(profile.alias,'私人小名');assert.equal(profile.name,'柏');assert.ok(!profile.description);
+ assert.ok(before.identityKey);assert.equal(before.identityKey,after.identityKey);
+ assert.equal(st.primaryWorker(),w.workerId);assert.equal(after.ownerMemberId,before.ownerMemberId);
+});
+test('D11.01 D11.02 D11.03 D08.07 專長與自動分工權限分開',async t=>{
+ const {owner,pair,srv}=await teamFixture(t);await pair({workerId:'omi'});
+ const status=async()=> (await owner('status')).json;
+ assert.deepEqual((await status()).teamHelperIds,[]);
+ const w=await pair({workerId:'muse-trial',automatic:false});
+ const get=async()=> (await status()).nativeBindings.find(b=>b.bindingId===w.bindingId);
+ const before=await get();assert.ok(!before.automatic);
+ const save=revision=>owner('native/skills',{...role(w),revision,choices:{explore:'exclude'}});
+ assert.equal((await save(0)).status,200);assert.equal((await save(0)).status,409);
+ const b=await get();assert.ok(!b.automatic);assert.equal(b.skillPolicy.choices.explore,'exclude');
+ assert.ok(Date.parse(b.skillPolicy.updatedAt)); assert.equal(b.ownerMemberId,before.ownerMemberId);
+ for(const enabled of [true,false]){
+ assert.equal((await owner('native/automatic',{...role(w),enabled})).status,200);
+ assert.equal((await get()).automatic,enabled);
+ }
+});
+test('D11.08 D05.02 不同專案反向主持，插話只進入指定輪次',async t=>{
+ const {owner,host,speaker,create,change,claim}=await roomFixture(t);
+ assert.equal((await create({project:'甲'})).status,200);
+ assert.equal((await create({project:'乙',host:role(speaker),speakers:[role(host)]})).status,200);
+ const room=async p=>(await owner('status')).json.rooms.find(x=>x.project===p);
+ assert.equal((await room('乙')).host.workerId,speaker.workerId);
+ for(const [p,w] of [['甲',speaker],['乙',host]]){
+ assert.equal((await change(await room(p),'note',{note:p+'限制'})).status,200);
+ assert.equal((await change(await room(p),'round',{speaker:w.workerId})).status,200);
+ const {prompt,...ids}=await claim(w);assert.ok(prompt.includes(p+'限制'));
+ assert.ok(!prompt.includes((p==='甲'?'乙':'甲')+'限制'));
+ assert.equal((await w.cmd('task.complete',{...ids,summary:'已覆核'})).status,200);
+ }
+});
+
+test('D10.05 同一助理重新接入原帳號不增加人數，原連線立即失效',async t=>{
+  const {owner,pair,srv}=await teamFixture(t);
+  const store=srv.handler.nativeStore;
+  const first=await pair({workerId:'omi'});
+  store.confirmIdentity(first.bindingId,'fixture','same');
+  const before=(await owner('status')).json;
+  const next=await pair({workerId:'omi'});
+  store.confirmIdentity(next.bindingId,'fixture','same');
+  const after=(await owner('status')).json;
+  assert.deepEqual(Object.keys(after.workers),Object.keys(before.workers));
+  assert.equal(after.primaryWorkerId,first.workerId);
+  assert.equal(store.getBinding(first.bindingId).status,'revoked');
+  assert.equal(store.getBinding(next.bindingId).identityKey,store.getBinding(first.bindingId).identityKey);
+  assert.equal(store.getActiveBindingForWorker('omi').bindingId,next.bindingId);
+  assert.notEqual((await first.pollResponse()).status,200);
+  assert.equal((await next.pollResponse()).status,200);
+});
+
+test('D08.07 D11.07 單人完成後增員，分工理由、實收對象與交辦範圍一致',async t=>{
+  const {owner,pair}=await teamFixture(t);
+  const main=await pair({workerId:'omi'});
+  const solo=await owner('tasks',{title:'單人整理',prompt:'私人草稿',requestedTarget:'omi',kind:'background',live:true});
+  const job=(await main.poll()).queuedTasks[0];
+  assert.equal(job.taskId,solo.json.task.taskId);
+  const ids={taskId:job.taskId,attemptId:job.attemptId};
+  assert.equal((await main.cmd('task.claim',ids)).status,200);
+  assert.equal((await main.cmd('task.complete',{...ids,summary:'整理完畢'})).status,200);
+  const helper=await pair({workerLabel:'合成助手',specialty:'比較價格'});
+  await owner('native/team',{bindingId:main.bindingId,enabled:true});
+  assert.equal((await main.cmd('team.connect')).status,200);
+  const plan=await main.cmd('team.start',{goal:'比較月費，私人上限五千',steps:[{prompt:'查甲的月費',criterion:'列出金額'}]});
+  assert.equal(plan.status,200);
+  const step=plan.json.steps[0];
+  assert.equal(step.workerId,helper.workerId);
+  assert.match(step.reason,/專長符合/);
+  const inbox=await helper.poll();
+  assert.deepEqual(inbox.queuedTasks.map(t=>t.taskId),[step.taskId]);
+  assert.doesNotMatch(JSON.stringify(inbox),/私人草稿|私人上限|專長符合/);
+});
+
+test('D11.07 D12.09 分工預覽零派送，變更接收者或內容須重看，實收與預覽一致',async t=>{
+ const {owner,pair,srv}=await teamFixture(t);
+ const main=await pair({workerId:'omi'}), helper=await pair({workerLabel:'專員',specialty:'比較價格'});
+ await owner('native/team',{bindingId:main.bindingId,enabled:true});
+ await main.cmd('team.connect');
+ const input={goal:'比較月費，私人預算三千',steps:[{prompt:'查月費',criterion:'列出金額'}]};
+ assert.equal((await helper.cmd('team.preview',input)).status,403);
+ const before=srv.handler.ledger.readEvents();
+ const preview=await main.cmd('team.preview',input);
+ assert.equal(preview.status,200);
+ const {previewKey,recipients,dispatched}=preview.json;
+ assert.equal(dispatched,false);
+ assert.deepEqual(srv.handler.ledger.readEvents(),before);
+ assert.equal(recipients[0].workerId,helper.workerId);
+ assert.match(recipients[0].reason,/專長符合/);
+ assert.doesNotMatch(recipients[0].sharedPrompt,/私人預算/);
+ assert.equal((await main.cmd('team.start',{...input,goal:'新目標',previewKey})).json.error,'preview-changed');
+ assert.equal(srv.handler.ledger.listTasks().length,0);
+ const other=await pair({workerLabel:'替補',automatic:false});
+ await owner('native/automatic',{...role(helper),enabled:false});
+ await owner('native/automatic',{...role(other),enabled:true});
+ assert.equal((await main.cmd('team.start',{...input,previewKey})).json.error,'preview-changed');
+ assert.deepEqual((await other.poll()).queuedTasks,[]);
+ await owner('native/automatic',{...role(other),enabled:false});
+ await owner('native/automatic',{...role(helper),enabled:true});
+ const result=await main.cmd('team.start',{...input,previewKey});
+ assert.equal(result.status,200);
+ const job=(await helper.poll()).queuedTasks[0];
+ assert.equal(job.taskId,result.json.steps[0].taskId);
+ assert.equal(srv.handler.ledger.getTask(job.taskId).prompt,recipients[0].sharedPrompt);
+ assert.equal(result.json.steps[0].reason,recipients[0].reason);
+});
+
+test('D10.05 同帳新增第二連線遭停用，原連線與不同身分不受影響',async t=>{
+ const {pair,srv}=await teamFixture(t),store=srv.handler.nativeStore;
+ const first=await pair({workerId:'omi'});
+ store.confirmIdentity(first.bindingId,'fixture','original');
+ const second=await pair({workerLabel:'第二位',automatic:false});
+ assert.throws(()=>store.confirmIdentity(second.bindingId,'fixture','original'),/identity-already-connected/);
+ assert.equal(store.getBinding(second.bindingId).status,'revoked');
+ assert.notEqual((await second.pollResponse()).status,200);
+ assert.equal((await first.pollResponse()).status,200);
+ const replacement=await pair({workerId:second.workerId,automatic:false});
+ store.confirmIdentity(replacement.bindingId,'fixture','different');
+ assert.equal((await replacement.pollResponse()).status,200);
+});
+
+test('D01.03 原生指令不提供外發或付款能力，內部查詢可用',async t=>{
+ const {owner,pair,srv}=await teamFixture(t),w=await pair({workerId:'omi'});
+ const {task,attempt}=(await owner('tasks',{title:'內務',prompt:'整理',requestedTarget:'omi'})).json;
+ const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+ assert.equal((await w.cmd('task.claim',ids)).status,200);
+ for(const command of ['mail.send','payment.create','external.send','payment.confirm']){
+  const result=await w.cmd(command,{...ids,confirmed:true});
+  assert.equal(result.status,400);
+  assert.match(result.json.error,/unsupported-command/);
+ }
+ assert.equal((await w.cmd('task.complete',{...ids,summary:'僅完成內務'})).status,200);
+ assert.equal(srv.handler.ledger.listTasks().length,1);
+});
+
+test('side chat: independent claims, scoped replies, stable revisions and no duplicate sends',async t=>{
+  const sent=[];
+  const {owner,pair,srv}=await teamFixture(t,{},{
+    sideChatSender:async msg=>{sent.push(msg);}
+  });
+  const w=await pair({workerId:'omi'});
+  const submit=async name=>(await owner('tasks',{title:name,prompt:name,requestedTarget:'omi',live:true,
+    expectedBindingId:w.bindingId,idempotencyKey:name})).json;
+  const old=await submit('legacy');
+  const enable={...role(w),previous:false,enabled:true};
+  assert.equal((await owner('native/side-chat',enable)).status,409);
+  assert.equal((await owner('native/side-chat',{...enable,confirm:true})).status,200);
+  assert.equal((await owner('native/side-chat',{...enable,confirm:true})).status,409);
+  const [a,b]=await Promise.all([submit('private-first'),submit('private-second')]);
+  const ids=r=>({taskId:r.task.taskId,attemptId:r.attempt.attemptId,sessionId:r.attempt.sessionId});
+  assert.equal(sent.length,2);
+  assert.ok(ids(a).sessionId && ids(b).sessionId!==ids(a).sessionId);
+  assert.doesNotMatch(JSON.stringify(sent),/private-first|private-second/);
+  await submit('private-first');
+  assert.equal(sent.length,2);
+  for(const r of [b,a]){
+    const claim=await w.cmd('task.claim',ids(r),'claim:'+r.attempt.attemptId);
+    assert.equal(claim.status,200);
+    assert.equal(claim.json.sessionId,ids(r).sessionId);
+    assert.ok(claim.json.promptBody.includes(r.task.prompt));
+  }
+  assert.deepEqual((await w.poll()).queuedTasks.map(j=>j.taskId),[old.task.taskId]);
+  assert.equal((await w.cmd('task.complete',{...ids(a),sessionId:ids(b).sessionId,summary:'wrong'})).status,409);
+  assert.equal((await w.cmd('task.complete',{...ids(a),sessionId:undefined,summary:'wrong'})).status,409);
+  assert.equal((await w.cmd('task.ask',{...ids(a),requestId:'period',question:'按年？'})).status,200);
+  assert.equal((await w.cmd('task.complete',{...ids(b),summary:'第二件完成'})).status,200);
+  assert.equal((await owner('tasks/'+ids(a).taskId+'/answer',{requestId:'period',answer:'只按年'})).status,200);
+  assert.equal(sent.at(-1).sessionId,ids(a).sessionId);
+  assert.equal((await w.cmd('task.resume',ids(a))).json.answeredQuestions[0].answer,'只按年');
+  assert.deepEqual((await w.poll()).resumedTasks,[]);
+  assert.equal((await w.cmd('task.complete',{...ids(a),summary:'第一件完成'})).status,200);
+  const updated=await owner('tasks/'+ids(b).taskId+'/revise',{feedback:'補充',baseAttemptId:ids(b).attemptId,live:true});
+  assert.equal(updated.status,200);
+  assert.equal(updated.json.attempt.sessionId,ids(b).sessionId);
+  assert.equal(sent.at(-1).sessionId,ids(b).sessionId);
+  assert.equal(srv.handler.ledger.getTask(old.task.taskId).status,'queued');
+});
+
+test('side chat: main opens independent work, uncertain delivery never causes a resend',async t=>{
+  let pin,calls=0;
+  const {owner,pair,srv}=await teamFixture(t,{},{
+    sideChatBinding:()=>pin,sideChatSender:async()=>{calls++;throw Error('unknown');}
+  });
+  const w=await pair({workerId:'omi'});
+  pin=w.bindingId;
+  await owner('native/team',{bindingId:pin,enabled:true});
+  await w.cmd('team.connect');
+  const open=()=>w.cmd('team.open',{goal:'整理報價'},'same');
+  const result=await open();
+  assert.equal(result.status,200,result.json.error);
+  assert.equal(result.json.notification.sent,false);
+  assert.equal((await open()).json.replayed,true);
+  assert.equal(calls,1);
+  assert.deepEqual((await w.poll()).queuedTasks,[]);
+  const task=srv.handler.ledger.getTask(result.json.taskId);
+  const ids={taskId:task.taskId,attemptId:task.currentAttemptId,sessionId:task.attempts[0].sessionId};
+  await owner('pause',{reason:'hold'});
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  await owner('resume',{});
+  srv.handler.ledger.requestStop(task.taskId,task.currentAttemptId);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  assert.equal((await w.poll()).stopRequests.length,1);
+});
+
+async function acpFixture(t, fail, queueWakeSender) {
+  const sent=[];
+  const f=await teamFixture(t,{}, {queueWakeSender,sideChatSender:async notice=>{
+    sent.push(notice);
+    if(typeof fail==='function') return fail(notice);
+    if(fail) throw Error(fail);
+  }});
+  const w=await f.pair({workerId:'omi'});
+  for(let i=0;i<5;i++) await f.owner('tasks',{title:'背景',prompt:'背景'+i,requestedTarget:'omi'});
+  const start=await f.owner('native/side-chat',{...role(w),previous:false,enabled:true,confirm:true});
+  assert.equal(start.status,200);
+  const submit=()=>f.owner('tasks',{title:'T3 ACP: 中文',prompt:'[T3 Code ACP] 中文',requestedTarget:'omi',
+    expectedBindingId:w.bindingId,kind:'background',live:true,requireReady:true,allowSharing:false,includeMemory:false});
+  return {...f,w,sent,submit};
+}
+
+test('om-mxwwvo3h regression: same attempt takes priority over five jobs, late side claim rejected',async t=>{
+  const {srv,w,sent,submit}=await acpFixture(t,'offline');
+  const {json:{task,attempt,doorbell}}=await submit();
+  assert.equal(doorbell.fallback,'queue');
+  assert.equal(attempt.sessionId,undefined);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const poll=await w.poll();
+  assert.equal(poll.queuedTasks[0].taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:sent[0].sessionId})).status,409);
+  const claim=await w.cmd('task.claim',ids,'once');
+  assert.equal(claim.status,200);
+  assert.equal((await w.cmd('task.claim',ids,'once')).json.replayed,true);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'已完成'})).status,200);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  assert.equal(srv.handler.ledger.listTasks().length,6);
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts.length,1);
+  assert.equal(srv.handler.ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+  assert.ok(srv.handler.nativeStore.getBinding(w.bindingId).lastPollAt);
+});
+
+test('rejected device token is recorded as its own reason and the same attempt stays claimable',async t=>{
+  const {srv,w,submit}=await acpFixture(t,'auth-rejected');
+  const {json:{task,attempt,doorbell}}=await submit();
+  assert.equal(doorbell.fallback,'queue');
+  assert.deepEqual(srv.handler.ledger.readEvents()
+    .filter(e=>['side-chat-unconfirmed','interactive-queue-fallback'].includes(e.type)).map(e=>e.reason),
+  ['auth-rejected','auth-rejected']);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await w.poll()).claimRequest.attemptId,attempt.attemptId);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+});
+
+test('unclaimed ACP fallback yields to ordinary work with no late side or queue claim',async t=>{
+  const {srv,w,submit,sent,publicHost}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const signal=async()=> (await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}})).json.signal?.reference;
+  const ref=await signal();
+  const stale=(await w.poll()).claimRequest;
+  assert.equal(stale.attemptId,attempt.attemptId);
+  srv.handler.nativeStore.mutate(s=>{
+    s.bindings[w.bindingId].queueWake.since=new Date(Date.now()-61_000).toISOString();
+  });
+  assert.notEqual(await signal(),ref);
+  const next=(await w.poll()).claimRequest;
+  assert.notEqual(next.taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',{...stale,sessionId:sent[0].sessionId})).status,409);
+  const conflict=await w.cmd('task.claim',stale);
+  assert.equal(conflict.status,409);
+  assert.equal(conflict.json.queued,true);
+  assert.equal(conflict.json.nextAction,'poll');
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport').slice(-2)
+    .map(e=>[e.reason,e.sessionProvided]),[['conversation-mismatch',true],['not-current-queue-head',false]]);
+  assert.equal((await w.cmd('task.claim',next)).status,200);
+  assert.equal((await w.cmd('task.claim',next)).json.replayed,true);
+  assert.equal(await signal(),undefined);
+  assert.deepEqual(srv.handler.ledger.getTask(task.taskId),task);
+});
+
+test('local holds exclude queue and side attempts across cutover without changing their records',async t=>{
+  const {srv,w,submit,publicHost,owner}=await acpFixture(t);
+  const {json:{attempt}}=await submit();
+  const {ledger}=srv.handler;
+  await owner('native/team',{bindingId:w.bindingId,enabled:true});
+  assert.equal((await w.cmd('team.connect')).status,200);
+  assert.ok((await w.poll()).claimRequest);
+  const expired=ledger.load();
+  expired.tasks.at(-1).attempts[0].claimDeadline=1;
+  ledger.save(expired);
+  const original=ledger.load().tasks;
+  assert.equal(original.length,6);
+  const dataDir=ledger.dataDir;
+  await srv.close();
+  writeFileSync(join(dataDir,'queue-holds.json'),JSON.stringify(original.map(v=>v.currentAttemptId)));
+  const reboot=await startStandaloneServer({dataDir,publicHost,publicOrigin:'https://'+publicHost,privatePort:0,publicPort:0,
+    sideChatSender:async()=>{throw Error('offline')}});
+  Object.assign(srv,reboot);
+  const brief=(await w.cmd('team.brief')).json;
+  assert.equal(brief.heldCount,6);
+  assert.equal(brief.queueOfferPreparedAt,undefined);
+  assert.deepEqual((await w.poll()).queuedTasks,[]);
+  const signal=async()=> (await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}})).json.signal;
+  assert.equal(await signal(),null);
+  for(const row of original){
+    const ids={taskId:row.taskId,attemptId:row.currentAttemptId};
+    if(ids.attemptId===attempt.attemptId) ids.sessionId=attempt.sessionId;
+    assert.equal((await w.cmd('task.claim',ids)).json.error,'attempt-on-hold');
+  }
+  const {json:{task}}=await submit();
+  assert.ok(await signal());
+  const fresh=(await w.poll()).claimRequest;
+  assert.equal(fresh.taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',fresh)).status,200);
+  const done=await w.cmd('task.complete',{taskId:task.taskId,attemptId:fresh.attemptId,summary:'ok'});
+  assert.equal(done.json.nextAction,undefined);
+  assert.equal(await signal(),null);
+  assert.deepEqual(ledger.load().tasks.slice(0,6),original);
+});
+
+test('ACP fallback refreshes the detector twice before 30s and stops on claim',async t=>{
+  const {srv,w,submit,publicHost}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const signal=async age=>{
+    if(age) srv.handler.nativeStore.mutate(s=>{
+      const wake=s.bindings[w.bindingId].queueWake;
+      assert.equal(wake.attemptId,attempt.attemptId);
+      wake.since=new Date(Date.now()-age).toISOString();
+    });
+    const res=await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+      {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}});
+    assert.equal(res.status,200);
+    return res.json.signal?.reference;
+  };
+  const first=await signal();
+  assert.ok(first);
+  assert.equal(await signal(5000),first);
+  const second=await signal(10000);
+  assert.notEqual(second,first);
+  const last=await signal(25000);
+  assert.notEqual(last,second);
+  assert.equal(await signal(35000),last);
+  assert.equal((await w.poll()).queuedTasks[0].taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',{taskId:task.taskId,attemptId:attempt.attemptId})).status,200);
+  assert.equal(await signal(),undefined);
+  assert.deepEqual(srv.handler.ledger.readEvents().filter(e=>e.type==='native-transport')
+    .slice(-2).map(e=>[e.operation,e.status,e.finished]),[['poll',200,true],['claim',200,true]]);
+});
+
+for (const outcome of [undefined,'unconfirmed']) test('ACP '+(outcome||'sent')+' side chat expires once and never requeues claimed or completed work',async t=>{
+  const {srv,w,submit}=await acpFixture(t,outcome);
+  const {json:{task,attempt}}=await submit();
+  const ledger=srv.handler.ledger;
+  assert.ok(attempt.sessionId);
+  const state=ledger.load();state.tasks.at(-1).attempts[0].claimDeadline=1;ledger.save(state);
+  for(let i=0;i<2;i++)assert.equal((await w.poll()).queuedTasks[0].taskId,task.taskId);
+  assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+  const other=(await submit()).json;
+  const ids={taskId:other.task.taskId,attemptId:other.attempt.attemptId,sessionId:other.attempt.sessionId};
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  const active=ledger.load();active.tasks.at(-1).attempts[0].claimDeadline=1;ledger.save(active);
+  await w.poll();
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'中文測試'})).status,200);
+  await w.poll();
+  assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+});
+
+// 2026-12-23: Omi claimed 24.8s to 35.1s after submission, past the 15s side-chat
+// deadline, and was refused with 409 although the message had been delivered.
+for (const outcome of [undefined,'unconfirmed','send-timeout']) test('late side chat claim after '+(outcome||'sent')+' completes the same attempt',async t=>{
+  const {srv,w,submit}=await acpFixture(t,outcome);
+  const {json:{task}}=await submit();
+  const ledger=srv.handler.ledger;
+  const sessionId=task.attempts[0].sessionId ?? task.attempts[0].lateSessionId;
+  const state=ledger.load();
+  if(outcome!=='send-timeout') state.tasks.at(-1).attempts[0].claimDeadline=1;
+  state.tasks.at(-1).attempts[0].createdAt=new Date(Date.now()-35_000).toISOString();
+  ledger.save(state);
+  const ids={taskId:task.taskId,attemptId:task.currentAttemptId};
+  // The general queue already offers the work when the slow chat arrives.
+  assert.deepEqual((await w.poll()).claimRequest.attemptId,ids.attemptId);
+  assert.equal(ledger.getTask(task.taskId).attempts[0].sessionId,undefined);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:'09a0fceb-325f-4d4c-90c6-ff0011223344'})).status,409);
+  const claim=await w.cmd('task.claim',{...ids,sessionId},'late');
+  assert.equal(claim.status,200);
+  assert.equal(claim.json.sessionId,sessionId);
+  assert.equal(claim.json.instruction,undefined);
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId},'late')).json.replayed,true);
+  // The queue offer lost the race. It must neither run the work nor be told to retry.
+  const loser=await w.cmd('task.claim',ids);
+  assert.equal(loser.status,409);
+  assert.equal(loser.json.nextAction,undefined);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'錯線'})).status,409);
+  assert.notEqual((await w.poll()).claimRequest?.attemptId,ids.attemptId);
+  assert.equal((await w.cmd('task.complete',{...ids,sessionId,summary:'完成'})).status,200);
+  const done=ledger.getTask(task.taskId);
+  assert.deepEqual([done.status,done.attempts.length,done.attempts[0].lateSessionId],['done',1,undefined]);
+  assert.equal(ledger.readEvents().filter(e=>e.type==='interactive-queue-fallback').length,1);
+});
+
+test('late side chat claim loses to an earlier queue claim, 60s, stop, pause and opt-out',async t=>{
+  const {srv,w,submit,owner}=await acpFixture(t,'send-timeout');
+  const ledger=srv.handler.ledger;
+  const late=async()=>{
+    const {json:{task}}=await submit();
+    const ids={taskId:task.taskId,attemptId:task.currentAttemptId};
+    return {ids,claim:()=>w.cmd('task.claim',{...ids,sessionId:task.attempts[0].lateSessionId})};
+  };
+  const first=await late();
+  assert.equal((await w.cmd('task.claim',first.ids)).status,200);
+  assert.equal((await first.claim()).status,409);
+  assert.equal((await w.cmd('task.complete',{...first.ids,summary:'佇列完成'})).status,200);
+
+  const paused=await late();
+  await owner('pause',{reason:'hold'});
+  assert.equal((await paused.claim()).json.error,'conversation-inactive');
+  await owner('resume',{});
+  ledger.requestStop(paused.ids.taskId,paused.ids.attemptId);
+  assert.equal((await paused.claim()).status,409);
+
+  const expired=await late();
+  const state=ledger.load();
+  state.tasks.at(-1).attempts[0].createdAt=new Date(Date.now()-60_001).toISOString();
+  ledger.save(state);
+  assert.equal((await expired.claim()).status,409);
+  assert.equal(ledger.getTask(expired.ids.taskId).attempts[0].error,'unclaimed-timeout');
+
+  const off=await late();
+  assert.equal((await owner('native/side-chat',{...role(w),previous:true,enabled:false,confirm:true})).status,200);
+  assert.equal((await off.claim()).status,409);
+});
+
+test('ACP identity mismatch never falls back to a different route',async t=>{
+  const {w,submit}=await acpFixture(t,'binding-changed');
+  const {json:{task}}=await submit();
+  assert.equal(task.status,'blocked');
+  assert.notEqual((await w.poll()).queuedTasks[0].taskId,task.taskId);
+});
+
+test('ACP real adapter session/new and session/prompt, synthetic Muse only',{skip:!process.env.OMNI_TEST_ACP},async t=>{
+  const {srv,w}=await acpFixture(t,'offline');
+  const base='http://127.0.0.1:'+srv.privatePort;
+  const code=`
+import subprocess,sys,json
+proc=subprocess.Popen([sys.executable,'-B','-X','utf8',sys.argv[1]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding='utf8')
+def call(n,method,params):
+ proc.stdin.write(json.dumps(dict(jsonrpc='2.0',id=n,method=method,params=params))+'\\n');proc.stdin.flush()
+ while True:
+  line=json.loads(proc.stdout.readline())
+  if line.get('id')==n:return line['result']
+  u=line.get('params',{}).get('update',{})
+  if u.get('sessionUpdate')=='agent_message_chunk':print(u['content']['text'])
+try:
+ call(1,'initialize',{})
+ sid=call(2,'session/new',{'cwd':'synthetic'})['sessionId']
+ call(3,'session/prompt',{'sessionId':sid,'prompt':[{'type':'text','text':'中文問題'}]})
+finally:
+ proc.stdin.close();proc.wait(timeout=5)
+`;
+  const start=Date.now();
+  const result=promisify(execFile)('python',['-B','-X','utf8','-c',code,process.env.OMNI_TEST_ACP],{
+    timeout:20000,env:{...process.env,OMI_BACKEND_MODE:'omnimuse',OMI_OMNIMUSE_BASE:base,OMI_OMNIMUSE_ORIGIN:base,OMI_BINDING_ID:w.bindingId,OMI_TASK_TIMEOUT:'12',NO_PROXY:'127.0.0.1'}});
+  result.catch(()=>{});
+  while(srv.handler.ledger.listTasks().length<6 && Date.now()-start<5000)await new Promise(r=>setTimeout(r,50));
+  const job=(await w.poll()).queuedTasks[0];
+  assert.match(job.promptBody,/中文問題/);
+  const ids={taskId:job.taskId,attemptId:job.attemptId};
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'繁體中文回覆，測試完成。'})).status,200);
+  assert.match((await result).stdout,/繁體中文回覆，測試完成。/);
+  console.log('ACP mock elapsed ms',Date.now()-start);
+  assert.ok(Date.now()-start<60000);
+});
+
+test('om-mxwwvo3h-eef8e897 legacy side chat without a deadline remains untouched',async t=>{
+  const {srv,w,submit,sent}=await acpFixture(t,'offline');
+  const ledger=srv.handler.ledger;
+  const state=ledger.load();
+  // Only the old routing shape is reproduced. No account data or original prompt.
+  const old=state.tasks.at(-1);
+  old.taskId='om-mxwwvo3h-eef8e897';
+  old.currentAttemptId=old.taskId+'#a1';
+  old.attempts[0].attemptId=old.currentAttemptId;
+  old.attempts[0].sessionId='00000000-0000-4000-8000-000000000001';
+  ledger.save(state);
+  const snapshot=ledger.getTask(old.taskId);
+  const fresh=(await submit()).json;
+  assert.equal((await w.poll()).queuedTasks[0].taskId,fresh.task.taskId);
+  await srv.handler.native.recheckDoorbells();
+  assert.deepEqual(ledger.getTask(old.taskId),snapshot);
+  assert.equal(sent.length,1);
+});
+
+for(const claimed of [true,false]) test('ACP dead letter is terminal, auditable and never redispatched, claimed='+claimed,async t=>{
+  const {srv,w,submit}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  if(claimed) assert.equal((await w.cmd('task.claim',ids,'original')).status,200);
+  const {ledger}=srv.handler;
+  const state=ledger.load(),a=state.tasks.at(-1).attempts[0];
+  a.createdAt=a.updatedAt=new Date(Date.now()-(claimed?1801000:61000)).toISOString();
+  ledger.save(state);
+  await w.poll();await w.poll();
+  const dead=ledger.getTask(task.taskId);
+  assert.equal(dead.status,'blocked');
+  assert.equal(dead.attempts[0].status,'timed_out');
+  assert.equal(dead.attempts[0].uncertainExternalAction,claimed);
+  assert.equal((await w.cmd('task.claim',ids,'original')).status,409);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'late'})).status,409);
+  assert.equal(ledger.readEvents().filter(e=>e.type==='native-dead-letter').length,1);
+});
+
+test('an ACP fallback with no successor emits another distinct reminder after 40 seconds',async t=>{
+  const {srv,w,submit,publicHost}=await acpFixture(t,'offline');
+  const {json:{task}}=await submit();
+  const {ledger,nativeStore}=srv.handler;
+  const state=ledger.load();
+  for(const row of state.tasks.slice(0,5)) row.status=row.attempts[0].status='cancelled';
+  ledger.save(state);
+  const signal=async()=> (await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}})).json.signal?.reference;
+  await signal();
+  async function aged(ms){
+    nativeStore.mutate(s=>{s.bindings[w.bindingId].queueWake.since=new Date(Date.now()-ms).toISOString()});
+    return signal();
+  }
+  const a=await aged(26000),b=await aged(41000);
+  assert.ok(a && b && a!==b);
+  const cmd=(await w.poll()).claimRequest;
+  assert.equal(cmd.taskId,task.taskId);
+  assert.equal((await w.cmd('task.claim',cmd)).status,200);
+  assert.equal(await signal(),undefined);
+  assert.equal(ledger.getTask(task.taskId).attempts.length,1);
+});
+
+test('interrupted ACP fallback asks only for an existing receipt, never repeats the work',async t=>{
+  const {srv,w,submit,publicHost,owner}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const signal=async()=> (await reqJson(srv.publicPort,'GET','/api/omnimuse/v1/signal',
+    {host:publicHost,headers:{'x-omnimuse-binding':w.bindingId}})).json.signal?.reference;
+  const {ledger}=srv.handler;
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal(await signal(),undefined);
+  const age=ms=>{
+    const state=ledger.load();
+    state.tasks.at(-1).attempts[0].updatedAt=new Date(Date.now()-ms).toISOString();
+    ledger.save(state);
+  };
+  age(16000);
+  const ref=await signal();
+  assert.ok(ref);
+  assert.equal(await signal(),ref);
+  const poll=await w.poll();
+  assert.deepEqual(poll.pendingReceipts,[ids]);
+  assert.deepEqual(poll.queuedTasks,[]);
+  assert.deepEqual(poll.resumedTasks,[]);
+  assert.equal(poll.claimRequest,undefined);
+  assert.doesNotMatch(JSON.stringify(poll),/promptBody|T3 ACP: 中文/);
+  assert.equal((await w.cmd('task.claim',ids)).status,409);
+  await owner('pause',{reason:'hold'});
+  assert.equal(await signal(),undefined);
+  assert.equal((await w.poll()).pendingReceipts,undefined);
+  await owner('resume',{});
+  age(61000);
+  assert.ok(await signal());
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'已完成'})).status,200);
+  assert.equal((await w.poll()).pendingReceipts,undefined);
+  assert.equal(ledger.getTask(task.taskId).attempts.length,1);
+});
+
+test('ACP fallback resolves a supplement before requesting a missing receipt',async t=>{
+  const {w,submit,owner,srv}=await acpFixture(t,'offline');
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const claim=await w.cmd('task.claim',ids);
+  assert.match(claim.json.instruction,/task.complete/);
+  const id=crypto.randomUUID();
+  assert.equal((await owner('tasks/'+ids.taskId+'/supplement',{
+    ...ids,id,text:'僅核對原結果',previous:null,bindingId:w.bindingId
+  })).status,200);
+  const {ledger}=srv.handler;
+  const state=ledger.load();
+  state.tasks.at(-1).attempts[0].updatedAt=new Date(Date.now()-61000).toISOString();
+  ledger.save(state);
+  const poll=await w.poll();
+  assert.match(poll.instruction,/task.progress/);
+  assert.equal(poll.resumedTasks[0].supplements[0].id,id);
+  assert.equal(poll.pendingReceipts,undefined);
+  assert.equal(poll.claimRequest,undefined);
+  const complete={...ids,summary:'已核對'};
+  assert.equal((await w.cmd('task.complete',complete)).status,409);
+  assert.equal((await w.cmd('task.progress',{...ids,supplement:{id,status:'accepted',reason:'只核對'}})).status,200);
+  assert.equal((await w.cmd('task.complete',complete)).status,200);
+  assert.equal(ledger.getTask(ids.taskId).attempts.length,1);
+});
+
+for (const route of ['side', 'queue']) test('ACP safety stop is terminal and never reoffers the attempt: '+route,async t=>{
+  const {srv,w,submit,sent}=await acpFixture(t,route==='queue'?'offline':undefined);
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  if(route==='side') ids.sessionId=attempt.sessionId;
+  const guidance=route==='side'?sent[0].message:(await w.poll()).instruction;
+  assert.match(guidance,/safety-review/);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  const stop={...ids,disposition:'blocked',error:'safety-review',summary:'安全檢查未通過，工作已停止'};
+  assert.equal((await w.cmd('task.complete',stop,'stop-once')).json.disposition,'blocked');
+  assert.equal((await w.cmd('task.complete',stop,'stop-once')).json.replayed,true);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'late'})).status,409);
+  const actual=srv.handler.ledger.getTask(task.taskId);
+  assert.equal(actual.status,'blocked');
+  assert.equal(actual.attempts.length,1);
+  assert.equal(actual.attempts[0].error,'safety-review');
+  assert.equal(JSON.stringify(await w.poll()).includes(task.taskId),false);
+  assert.equal(sent.length,1);
+});
+
+for(const extra of ['', '另做一件事', '\n']) test('private echo timeout requires the entire fixed request '+JSON.stringify(extra),async t=>{
+  const {srv,w,owner}=await acpFixture(t,'offline');
+  const {task,attempt}=(await owner('tasks',{title:'T3 ACP: 私人純回填驗收',
+    prompt:'[T3 Code ACP] 私人純回填驗收。僅在本件以 task.complete 回覆「春山1234」。禁止其他操作。'+extra,
+    requestedTarget:'omi',expectedBindingId:w.bindingId,kind:'background',live:true,
+    requireReady:true,allowSharing:false,includeMemory:false})).json;
+  const {ledger}=srv.handler;
+  const age=async ms=>{
+    const state=ledger.load();
+    state.tasks.at(-1).attempts[0].createdAt=new Date(Date.now()-ms).toISOString();
+    ledger.save(state);
+    await w.poll();
+    return ledger.getTask(task.taskId).attempts[0].status;
+  };
+  assert.equal(await age(61000),extra.trim()?'timed_out':'queued');
+  if(extra.trim()) return;
+  assert.equal(await age(179000),'queued');
+  assert.equal(await age(180001),'timed_out');
+  assert.equal((await w.cmd('task.claim',{taskId:task.taskId,attemptId:attempt.attemptId})).status,409);
+});
+
+for(const failure of ['transport-error','unconfirmed','binding-changed','send-timeout']) test('queue poll hint fenced on '+failure,async t=>{
+  const hints=[];
+  const {w,submit,sent,srv,owner}=await acpFixture(t,failure,async hint=>{hints.push(hint);throw Error('unconfirmed')});
+  const {task,attempt}=(await submit()).json;
+  assert.equal(sent.length,1);
+  assert.equal(hints.length,failure==='transport-error'?1:0);
+  if(!hints.length)return;
+  const hint=hints[0];
+  assert.ok(hint.valid());
+  assert.notEqual(hint.sessionId,sent[0].sessionId);
+  assert.ok(hint.message.includes(task.taskId));
+  assert.doesNotMatch(hint.message,/中文|promptBody|T3 Code ACP/);
+  await owner('pause',{reason:'test'});
+  assert.equal(hint.valid(),false);
+  await owner('resume',{});
+  const poll=await w.poll();
+  assert.equal(poll.claimRequest.attemptId,attempt.attemptId);
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  assert.equal((await w.cmd('task.claim',{...ids,sessionId:sent[0].sessionId})).status,409);
+  assert.equal((await w.cmd('task.claim',ids)).status,200);
+  assert.equal(hint.valid(),false);
+  assert.equal((await w.cmd('task.complete',{...ids,summary:'ok'})).status,200);
+  assert.equal(hints.length,1);
+  assert.equal(srv.handler.ledger.getTask(task.taskId).attempts.length,1);
+});
+
+for(const outcome of ['recovers','stays down','expires while waiting']) test('refused side chat upgrade '+outcome+' without a second assignment',async t=>{
+  const {pairedSender}=await import('./native/side-chats.mjs');
+  const vmId='synthetic',hints=[];
+  let connects=0,posts=0;
+  const {srv,w,sent,submit}=await acpFixture(t,async notice=>{
+    const identityKey=createHash('sha256').update(JSON.stringify(['owner','meta-muse-gadget',vmId])).digest('hex');
+    await pairedSender({getWorker:()=>({preferred_vm_id:vmId,device_id:'gadget-a1b2c3',noise_host:'test.muse.ai'})},{
+      retryDelays:[0,0,0],lookup:async()=>({ok:true,vm:{vmId}}),
+      connect:async()=>{
+        connects++;
+        if(outcome==='expires while waiting'){
+          const ledger=srv.handler.ledger,state=ledger.load();
+          state.tasks.at(-1).attempts[0].claimDeadline=1;
+          ledger.save(state);
+          await w.poll();
+        }
+        if(outcome==='stays down'||connects<3) throw Object.assign(Error('rejected'),{httpStatus:502});
+        return {close(){}};
+      },
+      open:async()=>({request:async()=>{posts++;return {status:200,body:Buffer.from('{"message_id":"u1"}')};}}),
+    })({...notice,binding:{...notice.binding,identityKey}});
+  },async hint=>{hints.push(hint);});
+  const {json:{task,attempt}}=await submit();
+  const ids={taskId:task.taskId,attemptId:attempt.attemptId};
+  const events=()=>srv.handler.ledger.readEvents().filter(e=>e.taskId===task.taskId);
+  const count=type=>events().filter(e=>e.type===type).length;
+  assert.equal(sent.length,1);
+  assert.deepEqual([connects,posts],{recovers:[3,1],'stays down':[4,0],'expires while waiting':[1,0]}[outcome]);
+  assert.equal(count('side-chat-notified'),outcome==='recovers'?1:0);
+  assert.equal(count('interactive-queue-fallback'),outcome==='recovers'?0:1);
+  assert.equal(hints.length,outcome==='stays down'?1:0);
+  const claim=outcome==='recovers' ? {...ids,sessionId:sent[0].sessionId} : ids;
+  assert.equal((await w.cmd('task.claim',claim)).status,200);
+  assert.equal((await w.cmd('task.complete',{...claim,summary:'ok'})).status,200);
+  const done=srv.handler.ledger.getTask(task.taskId);
+  assert.deepEqual([done.status,done.attempts.length],['done',1]);
 });

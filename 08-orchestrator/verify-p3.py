@@ -17,6 +17,7 @@ HARNESS = (
         "    routineTickMs: 0,",
         """
     routineTickMs: 0,
+    sideChatSender:async()=>{throw new Error("synthetic only")},
     doorbellSender:async()=>{throw new Error('external notifications disabled')},
     dispatchLive:async()=>{throw new Error('external dispatch disabled')},
 """,
@@ -212,12 +213,41 @@ def walk(browser, device, origin):
     assert not owner.is_checked("#rm-confirm")
     owner.click('[data-act="close-sheet"]')
     owner.click('.nav-btn:visible[data-tab="muse"]')
+    for width, enable in [(390, True), (1280, False)]:
+        owner.set_viewport_size({"width":width,"height":844})
+        if width < 700:
+            owner.click(".main-muse .asst-more > summary")
+        choice = owner.locator('[data-act="side-chat"]').first
+        choice.locator("xpath=../summary").click()
+        assert choice.is_visible()
+        assert owner.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        if enable:
+            owner.once("dialog",lambda d:d.accept())
+        with owner.expect_response("**/api/native/side-chat") as changed:
+            choice.click()
+        assert changed.value.ok and changed.value.json()["enabled"] == enable
+        owner.wait_for_selector('[data-act="side-chat"][data-next="'+('0' if enable else '1')+'"]',state="attached")
+    owner.set_viewport_size(device["viewport"])
     impact = []
 
     def accept_promotion(dialog):
         impact.append(dialog.message)
         dialog.accept()
 
+    skills = owner.locator("details").filter(
+        has=owner.locator('[data-act="save-skills"][data-worker="fixture-second"]')
+    ).filter(has_text="分工能力與排除條件").last
+    skills.locator("summary").first.click()
+    assert "尚未設定" in skills.inner_text()
+    exclude = skills.locator('[data-skill="explore"][value="exclude"]')
+    exclude.check()
+    with owner.expect_response("**/api/native/skills") as saved:
+        skills.locator('[data-act="save-skills"]').click()
+    assert saved.value.ok
+    skills.locator('[data-revision="1"]').wait_for(state="attached")
+    assert exclude.is_checked()
+    assert "主助理最近核對交件時間 · 未知" in skills.text_content()
+    assert "本人設定" in skills.text_content() and "尚未設定" not in skills.text_content()
     owner.locator(".other-muse").filter(
         has=owner.locator('[data-act="set-primary"][data-worker="fixture-second"]')
     ).locator(".asst-more > summary").click()
@@ -237,7 +267,9 @@ def walk(browser, device, origin):
     assert owner.input_value("#main-composer-input") == "僅給第二位助理"
     assert owner.is_checked("#composer-private-only")
     owner.reload(wait_until="networkidle")
-    assert "松子" in owner.text_content(".sidebar-foot")
+    primary = owner.locator(".sidebar-foot .agent-chip").filter(has_text="主助理 ·")
+    assert primary.count() == 1 and "松子" in primary.text_content()
+    assert primary.locator(".monogram").text_content() == "松"
     owner.click('[data-act="open-composer"]:visible')
     assert not owner.input_value("#main-composer-input")
     guest.click('.mob-nav [data-tab="access"]')

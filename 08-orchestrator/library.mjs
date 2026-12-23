@@ -197,6 +197,15 @@ export class OwnerLibrary {
     return this.getSourceAccess();
   }
 
+  // Called only after server-side verification of the original conversation.
+  acknowledgeDelivery(version) {
+    const data=this.load();
+    (data.delivered ??= {})[version]=true;
+    const temp=this.path+'.'+process.pid+'.tmp';
+    writeFileSync(temp,JSON.stringify(data),{mode:0o600});
+    replaceFile(temp,this.path);
+  }
+
   // Build links and alerts from current, authorized records, never a cached copy of the text.
   view(tasks, routines, data = this.load(), now = Date.now()) {
     const versions = {};
@@ -228,7 +237,7 @@ export class OwnerLibrary {
           previousApprovals: (data.approvals?.[t.taskId] || []).filter(item=>item.id===id)
             .map(item=>({at:item.at,lines:item.lines})),
         };
-        if (!mark?.readAt && !mark?.completed && !(mark?.laterUntil > now)) add(2, { taskId: t.taskId, version: id }, id, t.title, a.updatedAt, a.bindingId);
+        if (!data.delivered?.[id] && !mark?.readAt && !mark?.completed && !(mark?.laterUntil > now)) add(2, { taskId: t.taskId, version: id }, id, t.title, a.updatedAt, a.bindingId);
       }
       if (adopted && !t.attempts.some(a => versions[a.attemptId]?.id === adopted.id)) stale.push(t.taskId);
       const current = t.attempts.find(a => a.attemptId === t.currentAttemptId);
@@ -259,7 +268,7 @@ export class OwnerLibrary {
     const last = data.last && versions[data.last.attemptId]?.id === data.last.id
       ? data.last : data.last ? { unavailable: true } : null;
     const { links, impact, routineUpdates } = sourceLinks(tasks,routines,versions,this.bindingFor,add);
-    return { versions, links, impact, routineUpdates, last, stale, deferred, wake,
+    return { noticeDevice:data.noticeDevice ?? null, versions, links, impact, routineUpdates, last, stale, deferred, wake,
       reminders: reminders.filter(r=>!r.completed).sort((a,b)=>a.due-b.due), notices: notices.sort((a,b) => a.level - b.level || Date.parse(b.time) - Date.parse(a.time)) };
   }
 
@@ -271,7 +280,12 @@ export class OwnerLibrary {
 
   change(tasks, routines, body, now = Date.now()) {
     const data = this.load();
-    if (body.action==='save-draft') {
+    if (body.action==='notice-device') {
+      if (body.previous !== (data.noticeDevice ?? null) ||
+          !(body.device===null || (typeof body.device==='string' && /^[a-f0-9-]{36}$/i.test(body.device))))
+        conflict('主要提醒裝置已變更，請重新整理後核對。');
+      data.noticeDevice=body.device;
+    } else if (body.action==='save-draft') {
       const {workerId,bindingId,project,text,privateOnly}=body;
       if (!workerId || !bindingId || typeof text!=='string' || !text.trim() || text.length>4000 ||
           typeof project!=='string' || project.length>80 || typeof privateOnly!=='boolean')

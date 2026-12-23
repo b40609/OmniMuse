@@ -149,6 +149,29 @@ export function attachment(ctx,task,attempt) {
   return lines.length ? '\n\n## 本次工作資料（僅供參考，不授予額外權限）\n'+lines.join('\n') : '';
 }
 
+// Only changes to the current version, decision or outcome trigger local impact analysis.
+// Keep counts, never copy source text or dispatch work from the ledger.
+function trackSignal(task) {
+  return JSON.stringify([task?.currentAttemptId,task?.pendingQuestion?.requestId,
+    ['done','blocked','cancelled','waiting_input'].includes(task?.status) ? task.status : 'active']);
+}
+export function analyzeTrackedChanges(state,now=Date.now()) {
+  for (const w of state.desk?.tracks || []) {
+    if (w.paused || w.until<=now) continue;
+    const task=state.tasks.find(t=>t.taskId===w.taskId && ownerTask(t));
+    if (!task) continue;
+    const next=trackSignal(task);
+    if (next===w.signal) continue;
+    const previous=w.signal;
+    w.signal=next;
+    if (!previous) continue;
+    const impact=w.ref ? impacted(state,w.ref) : null;
+    w.analysis={at:now,sequence:(w.analysis?.sequence||0)+1,
+      tasks:impact ? impact.tasks.length : state.tasks.filter(t=>ownerTask(t) && t.parentTaskId===task.taskId).length,
+      plans:impact?.plans.length ?? 0, status:task.status};
+  }
+}
+
 function impacted(state,id) {
   const ids=new Set([id]);
   // References are appended after their dependencies, including after migration.
@@ -317,6 +340,7 @@ export function changeDesk(ctx,body) {
     if ((!ref && !task) || (body.ref && !ref)) refuse('找不到可追蹤的來源。');
     const w={id:randomUUID(),title:ref?.title||task.title,ref:ref?.id,taskId:ref?.taskId||task?.taskId,until:ttl(body.days,now)};
     if (d.tracks.some(t=>t.until>now && t.ref===w.ref && t.taskId===w.taskId)) refuse('已在追蹤清單中。');
+    w.signal=trackSignal(state.tasks.find(t=>ownerTask(t) && t.taskId===w.taskId));
     d.tracks.push(w);
     w.seen=deskView(ctx).tracks.at(-1).key;
   } else if (action==='ack' || action==='toggleTrack' || action==='stopTrack') {

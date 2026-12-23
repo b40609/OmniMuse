@@ -76,6 +76,8 @@ test('D05.06 私人能力統計與派工共用樣本和重設範圍，排除其�
   const desk={mode:'normal'};
   const view=()=>reviewedSkills({tasks,desk},{workerId:'omi',bindingId:'primary'},['helper-b']);
   assert.deepEqual(view()['helper-b'],[{skill:'比較費用',first:1,total:1,averageMinutes:3}]);
+  tasks[0].attempts[0].reviewedAt='2026-01-01T00:05:00.000Z';
+  assert.equal(view()['helper-b'][0].reviewedAt,tasks[0].attempts[0].reviewedAt);
   desk.mode='project';
   assert.deepEqual(view(),{});
   desk.mode='normal';

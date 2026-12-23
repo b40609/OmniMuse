@@ -6,6 +6,7 @@
 // Ready for direct standalone open-source deployment behind Tailscale Serve + Cloudflare Tunnel.
 
 import http from 'node:http';
+import { sideChatOptions } from './side-chats.mjs';
 import { join } from 'node:path';
 import { createOrchestratorHandler } from '../http.mjs';
 
@@ -21,6 +22,7 @@ export async function startStandaloneServer({
   secureMemberCookie = true,
   memberAllowedOrigins = null,
   sourceReaders = {},
+  sideChatBinding, sideChatSender, queueWakeSender,
 } = {}) {
   const orch = createOrchestratorHandler({
     dataDir,
@@ -30,7 +32,7 @@ export async function startStandaloneServer({
     routineTickMs,
     secureMemberCookie,
     memberAllowedOrigins,
-    sourceReaders,
+    sourceReaders, queueWakeSender, ...(sideChatSender ? {sideChatBinding,sideChatSender} : sideChatOptions()),
   });
 
   const privateServer = http.createServer((req, res) => {

@@ -37,3 +37,21 @@ node --test 08-orchestrator/native/native.test.mjs
 原件預設放在工作區資料目錄的 `omnimuse-originals`。部署前可指定獨立掛載目錄 `OMNIMUSE_ORIGINALS_DIR`、容量 `OMNIMUSE_ORIGINALS_BYTES`（預設 128 MiB）與檢查天數 `OMNIMUSE_ORIGINALS_REVIEW_DAYS`（預設 90 天）。每個工作區使用獨立目錄。更換位置須保留既有檔案及其雜湊名稱。請先匯出含原件的加密備份，不會自動搬移或清除。下載只提供二進位檔案，格式檢查無法判斷內容是否可信。
 
 手動唯讀檢查使用 `OMNIMUSE_GADGET_CREDENTIALS_FILE` 指向已授權的應用程式配對儲存檔，必要時以 `OMNIMUSE_CHECK_WORKER` 指定助理。在 08-orchestrator 執行 `node verify-gadget-readonly.mjs`。程式不更新授權、不寫入工作區、不派單，僅輸出狀態。失敗時先核對裝置連線，不能據此認定同步成功。
+
+## 一般佇列與暫停取件
+
+偵測器上線只代表能讀取訊號。收到輪詢回應後，先處理停止要求，再以回應內的 `claimRequest` 和同一個 `commandKey` 接單。僅在取得成功回執後執行。伺服器寫完回應與原生端讀取是兩個不同事件。
+
+ACP 回退單從首次顯示訊號起算，在第 10、25 秒及其後每 15 秒更新提醒。一般工作在第 2、5 分鐘及其後每 5 分鐘更新。排隊中只改提醒，不換執行編號。一般工作等滿 6 分鐘後讓下一筆先取件，輪完一圈重新提醒。接單後停止提醒。暫停、撤權及終止優先。
+
+ACP 建單滿 60 秒仍未接單，或接單後連續 30 分鐘沒有進度，會在下一次維護或原生請求時記錄 timed_out 與 native-dead-letter。已接單逾時的外部執行結果標為未知，不會自動重派。只在原綁定、同一世代且仍排隊的工作上，接單衝突才提示重新輪詢。不得對已完成或執行中的工作重新排隊。
+
+主機可在資料目錄放置 queue-holds.json，內容為暫停取件的完整 attemptId 字串陣列。啟動時載入，格式錯誤會停止啟動。列入的排隊工作不提供取件、不發喚醒、不從獨立對話自動回退，遲來的接單要求會被拒絕。主助理查進度時，heldCount 是 queuedCount 中暫停取件的筆數。經本人確認後才調整清單並重新啟動。
+
+## 獨立工作對話
+
+在主助理設定開啟「獨立工作對話」後，新送出的本人直接交辦各自使用一個 Muse 對話。已啟用智慧分工的主助理也能以 `team.open` 傳入 `goal` 和固定 `commandKey` 建立獨立工作，透過 `team.brief` 核對進度。開啟設定不會重送既有工作。舊隊列、團隊分工、借用、排程和有父項的工作保留原路徑。
+
+每個工作對話只收到取件通知。接單、追問、回覆和交件以 `taskId`、`attemptId`、`sessionId` 三者及原綁定核對。補充或答覆使用 `task.resume`，同助理修訂沿用對話並更換執行識別。通知成功不等於已接單。通知結果未知時查台帳，不自動重送或改派。
+
+預設停用。Windows 使用已驗證的 Gadget 配對，傳送前再核對 VM 身分。另可由主機管理者用 `OMNIMUSE_SIDE_CHAT_BINDING` 指定唯一綁定，選配 `OMNIMUSE_GADGET_CLI` 指向同帳號 [Meta SDK](https://github.com/meta/muse-gadget-sdk/blob/main/linux/README.md) 的絕對執行檔路徑。主機固定綁定時不開放網頁改選。不同對話可獨立接單，實際並行度仍由原生服務及帳號額度決定。

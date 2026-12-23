@@ -5,7 +5,9 @@
 import { readyOwner, checkWrite, projectName, deskView, changeDesk, resolveRequest, pinRequest, attachment } from './continuity.mjs';
 import { transfer } from './transfer.mjs';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { comparison, coordinatorInstructions, canAutoAssign, hasRecentContact, isReady, roster, teamRequest, waitingForPoll } from './native/team.mjs';
+import { createSideChats, pairedSender } from './native/side-chats.mjs';
 import { reviewedSkills } from './native/assignment.mjs';
 import { assignmentSkills, changeLesson, lessonView } from './native/guidance.mjs';
 import { ownerReference } from './native/evidence.mjs';
@@ -46,8 +48,14 @@ const JSON_HEADERS = Object.freeze({
 
 function sendJson(res, status, payload) {
   if (res.headersSent || res.destroyed) return;
+  const body = JSON.stringify(payload);
+  if (body.length > 8192 && /\bgzip\b/.test(res.req?.headers?.['accept-encoding'] || '')) {
+    res.writeHead(status, { ...JSON_HEADERS, 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    res.end(gzipSync(body));
+    return;
+  }
   res.writeHead(status, JSON_HEADERS);
-  res.end(JSON.stringify(payload));
+  res.end(body);
 }
 
 async function readJsonBody(req, limit=MAX_BODY_BYTES) {
@@ -79,7 +87,7 @@ function errorStatus(err) {
   if (err.code === 'rate-limited') return 429;
   if (['task-not-found', 'attempt-not-found', 'routine-not-found', 'member-not-found', 'invite-not-found', 'grant-not-found', 'inspection-not-found', 'unknown-worker', 'unknown-target'].includes(err.code)) return 404;
   if (['t3-cannot-be-lent', 't3-permission-denied', 'worker-not-lendable', 'worker-not-owned-by-lender', 'grant-forbidden', 'inspection-forbidden', 'task-forbidden', 'cannot-modify-owner', 'brain-scope-missing'].includes(err.code)) return 403;
-  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists', 'identity-changed', 'profile-sync-disabled'].includes(err.code)) return 409;
+  if (['team-offline', 'primary-coordinator', 'primary-shared', 'primary-not-ready', 'handoff-refused', 'route-refused', 'attempt-already-done', 'revision-refused', 'grant-already-exists', 'grant-revoked', 'grant-expired', 'already-approved', 'inspection-not-active', 'inspection-not-pending', 'worker-already-exists', 'identity-already-connected', 'identity-changed', 'profile-sync-disabled'].includes(err.code)) return 409;
   if (['gadget-auth-rejected', 'gadget-vm-unavailable', 'gadget-noise-failed'].includes(err.code)) return 502;
   return 400;
 }
@@ -104,6 +112,7 @@ export function createOrchestratorHandler({
     limitBytes:Number(process.env.OMNIMUSE_ORIGINALS_BYTES||134217728),
     reviewDays:Number(process.env.OMNIMUSE_ORIGINALS_REVIEW_DAYS||90),
   },
+  sideChatBinding = null, sideChatSender = null, queueWakeSender,
   gadgetSyncOptions = null,
 } = {}) {
   const ledger = new OrchestratorLedger(dataDir,originalOptions);
@@ -276,7 +285,18 @@ export function createOrchestratorHandler({
     const w = ledger.load().workers[id];
     return w?.lendable === true && w.enabled && !w.primary && !w.revoked && w.grantActive;
   };
+  const pairedChat=()=>pairedSender(gadgetIdentity.credentialStore,{
+    onRefresh:event=>ledger.appendEvent('side-chat-token-refresh',event),
+    onRefused:event=>ledger.appendEvent('side-chat-connect-refused',event)});
+  const sideChats=createSideChats({ledger,store:nativeStore,bindingId:sideChatBinding,
+    wake:queueWakeSender ?? (sideChatSender || sideChatBinding ? null : pairedChat()),
+    send:sideChatSender ?? pairedChat()});
+  function canChooseSideChat(b) {
+    if (sideChatBinding || !b?.isPrimary || !isReady(b,OWNER_MEMBER_ID) || b.profileDisabled) return false;
+    return !!sideChatSender || gadgetIdentityMod?.ownerVmMatches(b,gadgetIdentity.credentialStore.summaryFor(b.workerId).vmId);
+  }
   const native = createNativeMuseProtocol({
+    sideChats,
     resolveSourcePin,
     store: nativeStore,
     ledger,
@@ -406,7 +426,7 @@ export function createOrchestratorHandler({
     const path = parsedUrl.pathname;
 
     if (req.method === 'GET' && path === '/operator/orchestrator') {
-      renderOrchestratorPage(res);
+      renderOrchestratorPage(res, req);
       return true;
     }
 
@@ -449,6 +469,8 @@ export function createOrchestratorHandler({
         summary.assignmentSkills=assignmentSkills;
         summary.nativeBindings = nativeStore.listBindings().map(b => ({
           ...b, recentContact: hasRecentContact(b, nowMs),
+          sideChatEnabled:sideChats.enabled(b),
+          canChooseSideChat:canChooseSideChat(b),
           waitingForPoll: b.status === 'ready' && b.ownerMemberId === OWNER_MEMBER_ID &&
             waitingForPoll(b, state.tasks, nowMs),
         }));
@@ -894,6 +916,10 @@ export function createOrchestratorHandler({
         if (JSON.stringify(lookup())!==JSON.stringify(seed) ||
             (mode==='origin' ? !item.fingerprint || item.fingerprint!==seed.pin.fingerprint :
               item.text.trim()!==seed.summary.trim())) reject();
+        if (mode==='receipt') {
+          const attempt=ledger.getTask(taskId).attempts.find(a=>a.attemptId===attemptId);
+          library.acknowledgeDelivery(versionOf(attempt));
+        }
         sendJson(res,200,{text:item.text,version:seed.pin.version,mode});
         return true;
       }
@@ -945,6 +971,19 @@ export function createOrchestratorHandler({
         return true;
       }
 
+      if (req.method==='POST' && sub==='/native/side-chat') {
+        const body=await readJsonBody(req);
+        const b=nativeStore.getActiveBindingForWorker(body.workerId);
+        if (!b || b.bindingId!==body.bindingId || body.previous!==!!b.sideChatOptIn ||
+            typeof body.enabled!=='boolean' || sideChatBinding ||
+            (body.enabled && (body.confirm!==true || !canChooseSideChat(b))) ||
+            b.ownerMemberId!==OWNER_MEMBER_ID || !b.isPrimary)
+          throw new PolicyError('revision-refused','請核對目前主助理與獨立對話設定。');
+        nativeStore.mutate(s=>{s.bindings[b.bindingId].sideChatOptIn=body.enabled;});
+        ledger.appendEvent('side-chat-setting',{workerId:b.workerId,enabled:body.enabled});
+        sendJson(res,200,{ok:true,enabled:body.enabled});
+        return true;
+      }
       if (req.method==='POST' && sub==='/native/intake') {
         const body=await readJsonBody(req);
         const active=nativeStore.getActiveBindingForWorker(body.workerId);
@@ -1016,6 +1055,7 @@ export function createOrchestratorHandler({
             'gadget-auth-rejected': '官方 Muse Gadget 憑證已遭拒或過期，請重新配對',
             'gadget-vm-unavailable': '目前無法自官方 Muse API 取得對應 VM',
             'gadget-noise-failed': '無法建立官方 Muse Gadget 加密連線',
+            'identity-already-connected': '這個原生帳號已連接，已停用重複連線。請使用原有助理，工作與權限沒有移轉。',
             'identity-changed': '偵測到來源 VM 身分與原連線不同，已拒絕覆寫以保護原身分與頭像',
           };
           throw new PolicyError(result.code || 'sync-failed', result.httpStatus===502
@@ -1539,10 +1579,12 @@ export function createOrchestratorHandler({
         }
         // Quick dispatch must still have a responsive, explicitly pinned recipient.
         // Advanced dispatch keeps its explicit queue-for-later option.
+        const sideChat = !!(body.live===true && !team && !body.parentTaskId && !body.routineId &&
+          preview.target===state.primaryWorkerId && sideChats.enabled(nativeStore.getActiveBindingForWorker(preview.target)));
         if (body.requireContact) {
           const binding = nativeStore.getActiveBindingForWorker(preview.target);
           if (!binding || binding.bindingId !== body.expectedBindingId ||
-              !canAutoAssign(binding, OWNER_MEMBER_ID, state, Date.now())) {
+              (sideChat ? !hasRecentContact(binding,Date.now()) : !canAutoAssign(binding, OWNER_MEMBER_ID, state, Date.now()))) {
             throw new PolicyError('route-refused', '指定對象已變更或未回應，請等候或重新選擇');
           }
         }
@@ -1556,8 +1598,15 @@ export function createOrchestratorHandler({
           memberId: OWNER_MEMBER_ID,
           sources: allowedSources(state,body.project),
         });
+        // Recognize the existing ACP envelope only after normal owner routing.
+        const interactive=body.live===true && body.requestedTarget==='omi' && preview.target==='omi' &&
+          state.primaryWorkerId==='omi' && !team && !workspace && !sourcePin && !body.parentTaskId &&
+          !body.routineId && !body.sourceVersion && body.allowSharing===false && body.includeMemory===false &&
+          body.requireReady===true && body.expectedBindingId===nativeStore.getActiveBindingForWorker('omi')?.bindingId &&
+          typeof body.title==='string' && body.title.startsWith('T3 ACP: ') &&
+          typeof body.prompt==='string' && body.prompt.startsWith('[T3 Code ACP] ');
         const submitted = ledger.submitTask(body, {
-          team, workspace, sourcePin,
+          team, workspace, sourcePin, sideChat, interactive,
           contextSlice,
           actorMemberId: OWNER_MEMBER_ID,
           allowedWorkerIds,
@@ -1575,7 +1624,12 @@ export function createOrchestratorHandler({
           const activeNative = nativeStore.getActiveBindingForWorker(submitted.attempt.worker);
           if (activeNative && activeNative.status === 'ready') {
             try {
-              doorbell = await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
+              doorbell = await sideChats.notify(submitted.task.taskId, submitted.attempt.attemptId) ??
+                await native.maybeRingDoorbell(submitted.attempt.worker, submitted.task.taskId);
+              if (interactive && sideChat) {
+                submitted.task=ledger.getTask(submitted.task.taskId);
+                submitted.attempt=submitted.task.attempts.find(a=>a.attemptId===submitted.task.currentAttemptId);
+              }
             } catch (err) {
               doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
             }
@@ -1653,6 +1707,7 @@ export function createOrchestratorHandler({
           task.updatedAt = a.updatedAt = at;
           ledger.save(state);
           ledger.appendEvent('supplement-requested',{taskId:task.taskId,attemptId:a.attemptId});
+          if (a.sessionId) await sideChats.notify(task.taskId,a.attemptId,'supplement');
         }
         sendJson(res,200,{ok:true,id:body.id,status:prior?.status ?? 'pending'});
         return true;
@@ -1717,7 +1772,7 @@ export function createOrchestratorHandler({
             const activeNative = nativeStore.getActiveBindingForWorker(revised.attempt.worker);
             if (activeNative && activeNative.status === 'ready') {
               try {
-                doorbell = await native.maybeRingDoorbell(revised.attempt.worker, taskId);
+                doorbell = await sideChats.notify(taskId,revised.attempt.attemptId,'claim') ?? await native.maybeRingDoorbell(revised.attempt.worker, taskId);
               } catch (err) {
                 doorbell = { sent: false, reason: err?.message || 'doorbell-failed' };
               }
@@ -1731,7 +1786,7 @@ export function createOrchestratorHandler({
           let doorbell = null;
           if (result.attempt?.worker) {
             try {
-              doorbell = await native.maybeRingDoorbell(result.attempt.worker, taskId);
+              doorbell = await sideChats.notify(taskId,result.attempt.attemptId,'answer') ?? await native.maybeRingDoorbell(result.attempt.worker, taskId);
             } catch {
               doorbell = null;
             }

@@ -386,3 +386,102 @@ test('D14.12 alternate original directory deduplicates, verifies file types, rev
   store.relocate(file.sha256,false);
   assert.equal(store.usage().count,1);
 });
+
+test('D13.05 派送失敗與重試可由同一識別追查，已成功重播不再派送',async()=>{
+  const {ledger,routines}=fixture();
+  const {routineId}=routines.create({name:'摘要',prompt:'PRIVATE_INPUT',requestedTarget:'omi',
+    schedule:{type:'interval',intervalMinutes:15}});
+  const requestId=randomUUID();
+  let calls=0;
+  const run=()=>routines.runRoutine(routineId,{ledger,manual:true,requestId,submitAndWake:async body=>{
+    if (++calls===1) throw new Error('offline');
+    return ledger.submitTask(body);
+  }});
+  assert.equal((await run()).triggered,false);
+  const {task}=await run();
+  assert.equal((await run()).deduplicated,true);
+  assert.equal(calls,2);
+  const events=ledger.readEvents().filter(e=>e.routineId===routineId && e.slotKey==='manual:'+requestId);
+  assert.deepEqual(events.map(e=>e.type),['routine-dispatch-started','routine-failed','routine-dispatch-started','routine-triggered']);
+  assert.equal(events.at(-1).taskId,task.taskId);
+  assert.ok(!JSON.stringify(events).includes('PRIVATE_INPUT'));
+});
+
+test('D07.06 D12.09 跨日重載只接續目前決定與下一步',()=>{
+ const {view,ctx,change,advance}=fixture();
+ change('plan',{title:'年度報價',project:'甲',steps:'詢價\n比價\n核定'});
+ const id=view().plans[0].id;
+ change('step',{id,index:0,value:'已取得三份'});
+ change('decision',{id,value:'三家'});
+ change('decision',{id,value:'四家',supersedes:0});
+ change('sleep',{id});advance(90000000);
+ assert.equal(view().plans[0].sleeping,true);
+ assert.throws(()=>change('step',{id,index:1,value:'比價'}));
+ change('sleep',{id});
+ const p=view().plans[0];
+ assert.equal(p.title,'年度報價');assert.equal(p.steps.find(s=>!s.done).title,'比價');
+ assert.equal(p.notes.at(-1).value,'四家');assert.equal(p.notes.at(-1).supersedes,0);
+ change('step',{id,index:1,value:'完成'});assert.equal(view().plans[0].steps.find(s=>!s.done).title,'核定');
+ assert.equal(ctx().state.tasks.length,0);
+});
+test('D13.02 D07.03 追蹤防重複、確認及停止',()=>{
+ const {pair,publish,view,change,ledger}=fixture();
+ const {ref,task}=publish(pair());change('track',{ref});assert.throws(()=>change('track',{ref}));
+ const id=view().tracks[0].id;change('toggleTrack',{id});assert.equal(view().tracks[0].paused,true);
+ change('toggleTrack',{id});ledger.requestRevision(task.taskId,{feedback:'重查'});
+ const key=view().tracks[0].key;
+ for(let i=0;i<3;i++){assert.equal(view().tracks.length,1);assert.equal(view().tracks[0].key,key)}
+ change('ack',{id,key});assert.equal(view().tracks[0].changed,false);
+ change('stopTrack',{id});assert.deepEqual(view().tracks,[]);
+});
+
+test('D06.02 D12.02 D12.09 逐欄核對偏好來源、單次覆寫、還原與過期',()=>{
+  const {pair,ctx,view,change,advance}=fixture();
+  const who=pair(), other=pair('muse-trial');
+  const fields=['格式','語言','核對方式','其他'];
+  const read=(options={})=>resolveRequest(ctx(),{...who,project:'甲',...options}).preview;
+  for (const scope of ['personal','assistant','project']) {
+    for (const field of fields) {
+      change('rule',{...who,scope,field,project:scope==='project'?'甲':'',value:scope+field});
+    }
+    assert.deepEqual(read(),fields.map(field=>({scope,field,value:scope+field})));
+  }
+  assert.deepEqual(read(other),[]);
+  assert.ok(read({project:'乙'}).every(r=>r.scope==='assistant'));
+  for (const field of fields) {
+    const override=read({field,once:'臨時'});
+    assert.equal(override.length,4);
+    assert.deepEqual(override.find(r=>r.field===field),{field,value:'臨時',scope:'once'});
+    assert.deepEqual(override.filter(r=>r.field!==field),read().filter(r=>r.field!==field));
+    const current=view().rules.find(r=>r.scope==='project' && r.field===field);
+    assert.equal(current.inherited,'assistant'+field);
+    change('reset',{id:current.id,inherited:current.inherited});
+    assert.equal(read().find(r=>r.field===field).scope,'assistant');
+  }
+  advance(3*86400000);
+  assert.deepEqual(read(),[]);
+});
+
+test('D07.03 追蹤只在版本或結果變動分析一次，暫停和過期不分析',()=>{
+  const {pair,publish,change,view,ledger}=fixture();
+  const {ref,task}=publish(pair());
+  change('track',{ref});
+  const read=()=>view().tracks[0];
+  assert.equal(read().analysis,undefined);
+  const touch=()=>{const state=ledger.load();state.tasks[0].updatedAt=new Date().toISOString();ledger.save(state);};
+  touch();
+  assert.equal(read().analysis,undefined);
+  ledger.requestRevision(task.taskId,{feedback:'補充'});
+  assert.equal(read().analysis.sequence,1);
+  touch();touch();
+  assert.equal(read().analysis.sequence,1);
+  change('toggleTrack',{id:read().id});
+  ledger.recordAttemptUpdate(task.taskId,ledger.getTask(task.taskId).currentAttemptId,{status:'done',summary:'補充完畢'});
+  assert.equal(read().analysis.sequence,1);
+  change('toggleTrack',{id:read().id});
+  assert.equal(read().analysis.sequence,2);
+  const state=ledger.load();state.desk.tracks[0].until=1;ledger.save(state);
+  ledger.requestRevision(task.taskId,{feedback:'第三版',baseAttemptId:ledger.getTask(task.taskId).currentAttemptId});
+  assert.equal(read().analysis.sequence,2);
+  assert.equal(ledger.listTasks().length,1);
+});

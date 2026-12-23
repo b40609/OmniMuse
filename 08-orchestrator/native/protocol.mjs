@@ -13,6 +13,7 @@ import {
 import { NATIVE_BASE_PATH, OAuthError, createNativeOAuth } from './oauth.mjs';
 import { canonicalJson, sha256Hex } from './store.mjs';
 import { roomAccess } from '../collaboration.mjs';
+import { isLateSideClaim } from './side-chats.mjs';
 import { coordinator, planTeam, followUp, reviewTeam, teamInbox, roster } from './team.mjs';
 import { planningAdvice } from './assignment.mjs';
 import { checkValue, missingFields, parseEvidence, verifyDocument } from './evidence.mjs';
@@ -80,21 +81,93 @@ function authorizedTask(state, task, binding, memberStore, nowMs) {
   return roomAccess(state, task, memberStore);
 }
 
-function queueHead(state, binding, memberStore, nowMs) {
+// Only summarize work this exact binding has already taken. A status question
+// must not count as a poll, claim a queue item, or expose another inbox.
+function primaryBrief(state, binding, store, memberStore, nowMs, body, lastOfferedAttemptId) {
+  if (!coordinator(binding) || !binding.teamConnected || state.primaryWorkerId !== binding.workerId) {
+    return { status: 403, payload: { error: 'coordinator-disabled' } };
+  }
+  if (state.paused.active || binding.intakePaused) {
+    return { status: 409, payload: { error: 'team-paused' } };
+  }
+  const { view = 'active', query = '' } = body;
+  if (view === 'available' && query === '') {
+    const items = roster(state, store, nowMs).map(({name, specialty, active}) => ({name, specialty, active}));
+    return { status: 200, payload: { ok: true, command: 'team.brief', view, scope: 'eligible-helpers-only',
+      total: items.length, items } };
+  }
+  if (!['active', 'pending'].includes(view) || typeof query !== 'string' || query.length > 120) {
+    return { status: 400, payload: { error: 'invalid-brief-filter' } };
+  }
+  const normalize = text => text.normalize('NFKC').toLowerCase().replaceAll('臺', '台');
+  const term = normalize(query.trim());
+  let queuedCount = 0;
+  let heldCount = 0;
+  let offerPrepared = false;
+  const items = [];
+  const byId = new Map(state.tasks.map(task => [task.taskId, task]));
+  for (const task of state.tasks) {
+    if (task.ownerMemberId !== OWNER_MEMBER_ID || task.executorMemberId !== OWNER_MEMBER_ID ||
+        task.grantId || task.parentTaskId || task.teamRoot || task.roomId || task.roomReview ||
+        task.redacted || !['queued','in_progress','waiting_input'].includes(task.status) ||
+        (task.team && task.team.bindingId !== binding.bindingId)) continue;
+    const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
+    // Keep unclaimed titles private even against keyword probing.
+    if (task.status === 'queued') {
+      if (view === 'active' && cur?.bindingId === binding.bindingId && sameRecipient(cur, binding) &&
+          cur.status === 'queued' && cur.stopState === 'none' && !cur.externalRef && !cur.grantId &&
+          authorizedTask(state, task, binding, memberStore, nowMs)) {
+        queuedCount++;
+        if (store.queueHolds?.has(cur.attemptId)) heldCount++;
+        else if (cur.attemptId === lastOfferedAttemptId) offerPrepared = true;
+      }
+      continue;
+    }
+    if (!sameRecipient(cur, binding) || cur.externalRef?.bindingId !== binding.bindingId ||
+        cur.externalRef.generation !== binding.generation || cur.stopState !== 'none' ||
+        cur.grantId || cur.status !== task.status || !authorizedTask(state, task, binding, memberStore, nowMs)) continue;
+    const title = task.title || '';
+    if (!normalize(title).includes(term)) continue;
+    const q = task.pendingQuestion;
+    const waiting = task.status === 'waiting_input' && q?.attemptId === cur.attemptId;
+    const steps = task.team?.steps || [];
+    const children = steps.map(step => byId.get(step.taskId)).filter(c =>
+      c?.teamRoot === task.taskId && c.ownerMemberId === OWNER_MEMBER_ID && !c.grantId && !c.redacted);
+    const waitingSteps = children.filter(c => c?.status === 'waiting_input').length;
+    if (view === 'pending' && !waiting && !waitingSteps) continue;
+    items.push({
+      title: title.slice(0, 160), status: task.status, updatedAt: task.updatedAt,
+      ...(waiting ? { question: q.question, options: q.options } : {}),
+      ...(steps.length ? { steps: { total: steps.length, done: children.filter(c => c?.status === 'done').length, waiting: waitingSteps } } : {}),
+    });
+  }
+  items.sort((a,b) => Number(Boolean(b.question || b.steps?.waiting)) - Number(Boolean(a.question || a.steps?.waiting)) ||
+    Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return { status: 200, payload: { ok: true, command: 'team.brief', view, scope: 'current-primary-active-only',
+    ...(view === 'active' ? { queuedCount } : {}),
+    ...(heldCount ? {heldCount} : {}),
+    ...(offerPrepared ? { queueOfferPreparedAt: binding.lastPollAt } : {}),
+    total: items.length, items: items.slice(0, 10) } };
+}
+
+function eligibleQueue(state, binding, memberStore, nowMs, holds, quiet) {
   if (state.paused?.active || binding.intakePaused || binding.status !== 'ready' || !binding.backgroundReplyVerified) return null;
-  let head = null;
+  let head = null, interactive = null, deferred = null;
   for (const task of state.tasks) {
     if (['done', 'cancelled'].includes(task.status)) continue;
     const cur = task.attempts.find(a => a.attemptId === task.currentAttemptId);
     if (!sameRecipient(cur, binding)) continue;
     if (cur.stopState === 'stop_requested' || cur.stopState === 'stop_unknown') return null;
     if (task.team && (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
+    if (cur.sessionId) continue; // Independent conversations never occupy the legacy queue.
     if (cur.status === 'in_progress') return null;
-    if (head || cur.status !== 'queued' || cur.stopState !== 'none') continue;
+    if (cur.status !== 'queued' || cur.stopState !== 'none' || holds.has(cur.attemptId)) continue;
     if (!authorizedTask(state,task,binding,memberStore,nowMs)) continue;
-    head = task;
+    if (quiet.has(cur.attemptId)) deferred ??= task;
+    else if (cur.interactive) interactive ??= task;
+    else head ??= task;
   }
-  return head;
+  return interactive ?? head ?? deferred;
 }
 
 function resumeAnswers(task, cur, binding, memberStore, nowMs) {
@@ -113,6 +186,22 @@ function pendingSupplements(task, cur, binding) {
   return (cur.supplements || []).filter(s=>s.status === 'pending');
 }
 
+// An interrupted wake can lose its context immediately after claim. Ask only
+// for an existing result. Never repeat a prompt, action or claim on this path.
+function pendingReceipt(task, cur, binding, nowMs) {
+  if (!cur.interactive || !cur.fallbackReason || cur.sessionId || cur.stopState !== 'none' ||
+      !binding.backgroundReplyVerified || binding.intakePaused || binding.status !== 'ready' ||
+      task.ownerMemberId!==OWNER_MEMBER_ID || binding.ownerMemberId!==OWNER_MEMBER_ID ||
+      task.executorMemberId!==OWNER_MEMBER_ID || task.grantId || cur.grantId || task.pendingQuestion ||
+      task.team || task.teamRoot || task.roomId || task.roomReview || cur.automatic ||
+      task.status!=='in_progress' || cur.status!=='in_progress' ||
+      cur.externalRef?.bindingId!==binding.bindingId || cur.externalRef.generation!==binding.generation ||
+      pendingSupplements(task,cur,binding).length || task.answeredQuestions?.some(q=>!q.consumedAt)) return null;
+  const age=nowMs-Date.parse(cur.updatedAt);
+  if (!(age>=15_000)) return null;
+  return age < 60_000 ? 0 : age < 180_000 ? 1 : 2 + Math.floor((age-180_000)/300_000);
+}
+
 function nativePrompt(task, attempt) {
   const prompt = buildTaskPromptBody(task, attempt);
   if (/翻譯|翻成|潤飾|改寫|改錯字|逐字抄/u.test(task.prompt)) return prompt;
@@ -125,15 +214,22 @@ function nativePrompt(task, attempt) {
   return checks.length ? prompt + '\n\n## 核對原則\n' + checks.join('') : prompt;
 }
 
-function computeSignalReference({ binding, state, memberStore = null, nowMs = Date.now() }) {
+function computeSignalReference({ binding, state, head, queueSince, observedAt, recovery, memberStore = null, nowMs = Date.now() }) {
   const { tasks } = state;
-  const head = queueHead(state, binding, memberStore, nowMs);
   const tokens = [];
-  // A lost wake stays deduplicated by the detector. Change the opaque
-  // reference twice at most per pending event, without reissuing work.
-  const retry = since => {
+  // Resume and review events use two refreshes. A suppressed live doorbell can
+  // independently request one recheck if the worker never polled.
+  const retry = (since, interactive = false) => {
     const age = nowMs - Date.parse(since);
+    // Two bounded detector refreshes inside the ACP reply window, no new attempt.
+    if (interactive) return age >= 25_000 ? 2 : age >= 10_000 ? 1 : 0;
     return age >= 300_000 ? 2 : age >= 120_000 ? 1 : 0;
+  };
+  // Rotate the opaque reminder, never the attempt or its claim key.
+  const queueRetry = interactive => {
+    const age = Math.max(0, nowMs - Date.parse(queueSince));
+    const interval = interactive ? 15_000 : 300_000;
+    return retry(queueSince,interactive) + Math.floor(Math.max(0, (observedAt ? nowMs-Date.parse(observedAt) : age) - (interactive ? 25_000 : 300_000)) / interval);
   };
   if (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs) {
     tokens.push(`challenge:${binding.challenge.nonce}`);
@@ -154,9 +250,13 @@ function computeSignalReference({ binding, state, memberStore = null, nowMs = Da
         (!coordinator(binding) || !binding.teamConnected || task.team.bindingId !== binding.bindingId)) continue;
     if (cur.stopState === 'stop_requested') {
       tokens.push(`stop:${task.taskId}:${cur.attemptId}:${cur.stopNonce || '1'}`);
+    } else if (cur.sessionId) {
+      continue;
     } else if (task === head) {
-      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${retry(cur.createdAt)}`);
+      tokens.push(`queued:${task.taskId}:${cur.attemptId}:${queueRetry(cur.interactive)}` + (recovery ? ':recheck' : ''));
     } else if (!state.paused?.active && binding.backgroundReplyVerified && authorizedTask(state,task,binding,memberStore,nowMs)) {
+      const receipt=pendingReceipt(task,cur,binding,nowMs);
+      if (receipt!==null) tokens.push('receipt:'+cur.attemptId+':'+cur.updatedAt+':'+receipt);
       for (const change of pendingSupplements(task,cur,binding))
         tokens.push('supplement:' + change.id + ':' + retry(change.at));
       const answer = resumeAnswers(task, cur, binding, memberStore, nowMs).at(-1);
@@ -177,11 +277,17 @@ export function createNativeMuseProtocol({
   resolveSourcePin = null,
   publicOrigin,
   basePath = NATIVE_BASE_PATH,
+  sideChats = null,
   doorbellEnvFile = null,
   doorbellConfig = () => loadDoorbellConfig(process.env, doorbellEnvFile),
   doorbellSender = sendNativeDoorbell,
   now = () => Date.now(),
 } = {}) {
+  const holds = store.queueHolds ?? new Set();
+  function queueHead(state, binding, nowMs) {
+    const wake = store.load().bindings?.[binding.bindingId]?.queueWake;
+    return eligibleQueue(state, binding, memberStore, nowMs, holds, new Set(wake?.quiet));
+  }
   function delivery(task,attempt,nowMs) {
     if (task.ownerMemberId===OWNER_MEMBER_ID && task.contextSlice) {
       const mode=ledger.load().desk?.mode;
@@ -200,21 +306,24 @@ export function createNativeMuseProtocol({
   const sending = new Set();
   async function maybeRingDoorbell(workerId, taskId, recheck = false) {
     const binding = store.getActiveBindingForWorker(workerId);
-    if (!binding || !binding.doorbellEmail) {
+    if (!binding) {
       return { sent: false, reason: 'no-doorbell-email' };
     }
+    if (holds.size && holds.has(ledger.getTask(taskId)?.currentAttemptId)) return {sent:false,reason:'attempt-on-hold'};
     const nowMs = now();
     const lastSignalMs = binding.lastSignalAt ? Date.parse(binding.lastSignalAt) : 0;
     if (lastSignalMs && nowMs - lastSignalMs < SIGNAL_SLEEP_THRESHOLD_MS) {
       if (!recheck && binding.ownerMemberId === OWNER_MEMBER_ID) {
-        const head = queueHead(ledger.load(), binding, memberStore, nowMs);
+        const head = queueHead(ledger.load(), binding, nowMs);
         if (head?.taskId === taskId && head.ownerMemberId === OWNER_MEMBER_ID && !head.grantId) {
           deferred.set(workerId, { taskId, attemptId: head.currentAttemptId, bindingId: binding.bindingId,
-            generation: binding.generation, due: nowMs + SIGNAL_SLEEP_THRESHOLD_MS });
+            generation: binding.generation, mailConfigured: Boolean(binding.doorbellEmail),
+            scheduled: nowMs, due: nowMs + SIGNAL_SLEEP_THRESHOLD_MS });
         }
       }
-      return { sent: false, reason: 'worker-already-awake' };
+      return { sent: false, reason: 'detector-online' };
     }
+    if (!binding.doorbellEmail) return { sent: false, reason: 'no-doorbell-email' };
     const cfg = doorbellConfig();
     if (!cfg) {
       return { sent: false, reason: 'doorbell-transport-not-configured' };
@@ -244,14 +353,24 @@ export function createNativeMuseProtocol({
 
   // One check per suppressed live wake. Never scan old tasks for mail recipients.
   async function recheckDoorbells() {
+    sideChats?.expire(now());
     for (const [workerId, job] of deferred) {
       if (now() < job.due) continue;
       deferred.delete(workerId);
       const b = store.getActiveBindingForWorker(workerId);
       if (!b || b.bindingId !== job.bindingId || b.generation !== job.generation || b.ownerMemberId !== OWNER_MEMBER_ID) continue;
-      const head = queueHead(ledger.load(), b, memberStore, now());
+      const head = queueHead(ledger.load(), b, now());
       if (head?.taskId !== job.taskId || head.currentAttemptId !== job.attemptId || head.grantId || head.ownerMemberId !== OWNER_MEMBER_ID) continue;
-      await maybeRingDoorbell(workerId, job.taskId, true).catch(() => {});
+      // A detector heartbeat is not a poll. Give this live job one extra opaque
+      // wake if no worker polled, without broadening mail permissions.
+      if (now() - Date.parse(b.lastSignalAt) < SIGNAL_SLEEP_THRESHOLD_MS) {
+        if (!(Date.parse(b.lastPollAt) >= job.scheduled)) store.mutate(s => {
+          const wake = s.bindings?.[b.bindingId]?.queueWake;
+          if (wake?.attemptId === job.attemptId) wake.recovery = true;
+        });
+        continue;
+      }
+      if (job.mailConfigured) await maybeRingDoorbell(workerId, job.taskId, true).catch(() => {});
     }
   }
 
@@ -259,16 +378,12 @@ export function createNativeMuseProtocol({
     if (body.bindingId && body.bindingId !== auth.bindingId) {
       throw new OAuthError('invalid_request', 'bindingId does not match Bearer grant', 403);
     }
-    const binding = store.mutate(state => {
-      const b = state.bindings[auth.bindingId];
-      if (!b || b.status === 'revoked' || b.generation !== auth.generation) {
-        throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
-      }
-      b.lastWorkerActivityAt = new Date(nowMs).toISOString();
-      if (b.backgroundReplyVerified) b.lastPollAt = b.lastWorkerActivityAt;
-      return store.publicBinding(b);
-    });
+    const binding = store.getBinding(auth.bindingId);
+    if (!binding || binding.status === 'revoked' || binding.generation !== auth.generation) {
+      throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
+    }
 
+    sideChats?.expire(nowMs);
     const ledgerState = ledger.load();
     const paused = Boolean(ledgerState.paused?.active);
     const challenge = (binding.challenge && !binding.challenge.verifiedAt && Date.parse(binding.challenge.expiresAt) > nowMs)
@@ -276,8 +391,9 @@ export function createNativeMuseProtocol({
       : null;
 
     const queuedTasks = [];
-    const head = queueHead(ledgerState, binding, memberStore, nowMs);
+    const head = queueHead(ledgerState, binding, nowMs);
     const resumedTasks = [];
+    const pendingReceipts = [];
     const stopRequests = [];
     const delegatedResults = [];
 
@@ -319,7 +435,7 @@ export function createNativeMuseProtocol({
         continue;
       }
 
-      if (paused || !binding.backgroundReplyVerified || !authorizedTask(ledgerState,task,binding,memberStore,nowMs)) continue;
+      if (cur.sessionId || paused || !binding.backgroundReplyVerified || !authorizedTask(ledgerState,task,binding,memberStore,nowMs)) continue;
 
       if (task === head) {
         queuedTasks.push({
@@ -335,6 +451,8 @@ export function createNativeMuseProtocol({
       } else {
         const unconsumed = resumeAnswers(task, cur, binding, memberStore, nowMs);
         const supplements = pendingSupplements(task,cur,binding);
+        if (pendingReceipt(task,cur,binding,nowMs)!==null)
+          pendingReceipts.push({taskId:task.taskId,attemptId:cur.attemptId});
         if (unconsumed.length > 0 || supplements.length) {
           resumedTasks.push({
             taskId: task.taskId,
@@ -351,7 +469,24 @@ export function createNativeMuseProtocol({
       }
     }
 
-    return {
+    const response = {
+      ...(pendingReceipts.length && !stopRequests.length && !queuedTasks.length && !resumedTasks.length ? {
+        pendingReceipts,
+        instruction:'本件已接單。僅核對原執行結果，不得重新 claim、重做或對外操作。已有結果時用原 taskId、attemptId 和穩定 commandKey 呼叫 task.complete。結果未知時保留原狀，勿猜測或代填。',
+      } : {}),
+      ...(resumedTasks.some(item=>item.supplements?.length) && !stopRequests.length && !queuedTasks.length ? {
+        instruction:'對 resumedTasks 中有待處理補充的原工作，先核對授權及已完成的步驟，勿重新接單或重做。用原 taskId、attemptId 呼叫 task.progress，附 supplement 物件，填入該補充的 id、status（accepted 或 declined）及 reason。處理完補充再交件。',
+      } : {}),
+      ...(queuedTasks.length && !stopRequests.length ? {
+        nextAction: 'task.claim',
+        claimRequest: {
+          command: 'task.claim',
+          taskId: queuedTasks[0].taskId,
+          attemptId: queuedTasks[0].attemptId,
+          commandKey: 'claim:' + queuedTasks[0].attemptId,
+        },
+        instruction: '先用 queuedTasks[0] 的 taskId、attemptId 和固定 commandKey claim:<attemptId> 呼叫 task.claim。收到成功回執後才執行授權範圍內的工作。輪詢不代表接單。若接單後安全檢查未通過，立即停止，不重試。僅在允許回報時，用原 taskId、attemptId 呼叫 task.complete，填 disposition="blocked"、error="safety-review"、summary="安全檢查未通過，工作已停止"，勿附被攔內容。',
+      } : {}),
       ok: true,
       version: 1,
       binding: {
@@ -369,9 +504,21 @@ export function createNativeMuseProtocol({
       delegatedResults,
       ...(coordinator(binding) && binding.teamConnected && !paused ? { team: teamInbox(ledgerState, binding, store, nowMs) } : {}),
     };
+    // Prepared locally, not proof of client receipt or a successful claim.
+    store.mutate(state => {
+      const b = state.bindings[auth.bindingId];
+      if (!b || b.status === 'revoked' || b.generation !== auth.generation) {
+        throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
+      }
+      b.lastWorkerActivityAt = new Date(nowMs).toISOString();
+      if (b.backgroundReplyVerified) b.lastPollAt = b.lastWorkerActivityAt;
+      b.lastPollQueuedCount = queuedTasks.length;
+      b.lastOfferedAttemptId = queuedTasks[0]?.attemptId ?? null;
+    });
+    return response;
   }
 
-  function handleCommand(auth, body, nowMs, sourceCheck = null) {
+  async function handleCommand(auth, body, nowMs, sourceCheck = null) {
     if (body.bindingId && body.bindingId !== auth.bindingId) {
       throw new OAuthError('invalid_request', 'bindingId does not match Bearer grant', 403);
     }
@@ -392,6 +539,23 @@ export function createNativeMuseProtocol({
     if (!binding || binding.status === 'revoked' || binding.generation !== auth.generation) {
       throw new OAuthError('invalid_token', 'Binding fenced or revoked', 401);
     }
+    // Never persist or replay private questions. Recheck access and current state on every read.
+    if (command === 'team.brief') return primaryBrief(ledger.load(), binding, store, memberStore, nowMs, body,
+      preState.bindings[auth.bindingId].lastOfferedAttemptId);
+    // Scope both new commands and receipt replays to the conversation owning this attempt.
+    if (body.taskId || body.sessionId !== undefined) {
+      const scoped = typeof body.taskId==='string' && ledger.getTask(body.taskId);
+      const target = scoped?.attempts?.find(a=>a.attemptId===body.attemptId);
+      if (command === 'task.claim' && target?.status === 'queued' && holds.has(target.attemptId))
+        return {status:409,payload:{error:'attempt-on-hold'}};
+      const late = command==='task.claim' && isLateSideClaim(scoped,target,body);
+      if ((target?.sessionId || late) && command==='task.claim' && (!sideChats?.enabled(binding) || ledger.load().paused.active))
+        return {status:409,payload:{error:'conversation-inactive'}};
+      if ((target?.sessionId || body.sessionId !== undefined) && command!=='worker.quiescent' &&
+          ((!late && (!target?.sessionId || body.sessionId!==target.sessionId)) || !sameRecipient(target,binding))) {
+        return {status:409,payload:{error:'conversation-mismatch'}};
+      }
+    }
     const existingReceipt = store.lookupReceiptInState(preState, auth.bindingId, auth.generation, commandKey);
     if (existingReceipt) {
       if (existingReceipt.requestHash !== requestHash) {
@@ -402,6 +566,7 @@ export function createNativeMuseProtocol({
         const task = ledger.getTask(body.taskId);
         const attempt = task?.attempts.find(a => a.attemptId === body.attemptId);
         if (task?.currentAttemptId !== body.attemptId || !sameRecipient(attempt, binding) ||
+            attempt.externalRef?.bindingId!==auth.bindingId || attempt.externalRef.generation!==auth.generation ||
             attempt.stopState !== 'none' || !['in_progress', 'waiting_input'].includes(attempt.status) ||
             !authorizedTask(ledger.load(),task,binding,memberStore,nowMs) ||
             (task.team && (!coordinator(binding) || !binding.teamConnected))) {
@@ -414,6 +579,7 @@ export function createNativeMuseProtocol({
     }
 
     const saveAndReturn = (status, payload) => {
+      if (body.sessionId) payload.sessionId=body.sessionId;
       store.mutate(s => {
         if (s.bindings[auth.bindingId]) {
           s.bindings[auth.bindingId].lastWorkerActivityAt = new Date(nowMs).toISOString();
@@ -477,6 +643,20 @@ export function createNativeMuseProtocol({
         return saveAndReturn(200, { ok: true, command });
       }
       if (!binding.teamConnected) return { status: 409, payload: { error: 'connect-first' } };
+      if (command === 'team.open') {
+        if (ledger.load().paused.active) return {status:409,payload:{error:'team-paused'}};
+        if (!sideChats?.enabled(binding) || body.sessionId!==undefined || body.taskId ||
+            typeof body.goal!=='string' || !body.goal.trim() || body.goal.length>8000)
+          return {status:409,payload:{error:'side-chat-unavailable'}};
+        const {task,attempt,deduplicated}=ledger.submitTask({
+          title:body.goal.trim().slice(0,80),prompt:body.goal,requestedTarget:binding.workerId,
+          expectedBindingId:binding.bindingId,kind:'background',sourceTrust:'worker',allowSharing:false,
+          t3Allowed:false,idempotencyKey:'chat:'+sha256Hex(canonicalJson([binding.bindingId,commandKey]))
+        },{sideChat:true,nowMs,actorMemberId:OWNER_MEMBER_ID,allowedWorkerIds:[binding.workerId]});
+        const receipt=saveAndReturn(200,{ok:true,command,taskId:task.taskId,attemptId:attempt.attemptId,status:'queued'});
+        if (!deduplicated) receipt.payload.notification=await sideChats.notify(task.taskId,attempt.attemptId);
+        return receipt;
+      }
       if (command === 'team.prepare') {
         if (typeof body.goal !== 'string' || !body.goal.trim() || body.goal.length > 8000) {
           return { status: 400, payload: { error: 'invalid-goal' } };
@@ -485,6 +665,9 @@ export function createNativeMuseProtocol({
       }
       const context = { ledger, store, binding, body, commandKey, nowMs };
       let result;
+      if (command === 'team.preview') {
+        return {status:200, payload:{ok:true, command, ...planTeam(context)}};
+      }
       if (command === 'team.start' || command === 'team.plan') result = planTeam(context);
       else if (command === 'team.revise' || command === 'team.answer') result = followUp(context);
       else return { status: 400, payload: { error: 'unknown-team-command' } };
@@ -536,15 +719,30 @@ export function createNativeMuseProtocol({
       }
     }
 
+    if (command === 'task.resume') {
+      if (!attempt.sessionId || !sideChats?.enabled(binding) || ledger.load().paused.active ||
+          attempt.status!=='in_progress' || attempt.stopState!=='none' || attempt.externalRef?.bindingId!==binding.bindingId)
+        return {status:409,payload:{error:'conversation-inactive'}};
+      return {status:200,payload:{ok:true,command,taskId,attemptId,sessionId:attempt.sessionId,
+        answeredQuestions:resumeAnswers(task,attempt,binding,memberStore,nowMs),
+        supplements:pendingSupplements(task,attempt,binding)}};
+    }
     if (command === 'task.claim') {
       if (attempt.status !== 'queued') {
         return { status: 409, payload: { ok: false, error: `cannot-claim-from-${attempt.status}` } };
       }
-      if (queueHead(ledger.load(), binding, memberStore, nowMs)?.currentAttemptId !== attemptId) {
+      const late = isLateSideClaim(task,attempt,body);
+      if (attempt.sessionId || late) {
+        if (!sideChats?.enabled(binding) || ledger.load().paused.active || attempt.stopState!=='none' ||
+            task.ownerMemberId!==OWNER_MEMBER_ID || task.executorMemberId!==OWNER_MEMBER_ID || task.grantId ||
+            task.parentTaskId || task.roomId || task.roomReview || task.teamRoot)
+          return {status:409,payload:{error:'conversation-inactive'}};
+      } else if (queueHead(ledger.load(), binding, nowMs)?.currentAttemptId !== attemptId) {
         return { status: 409, payload: { ok: false, error: 'not-current-queue-head' } };
       }
       const updated = ledger.recordAttemptUpdate(taskId, attemptId, {
         status: 'in_progress',
+        ...(late ? {sessionId:body.sessionId} : {}),
         externalRef: {
           channel: 'omnimuse-native',
           bindingId: auth.bindingId,
@@ -558,6 +756,7 @@ export function createNativeMuseProtocol({
         taskId,
         attemptId,
         status: updated.attempt.status,
+        ...(updated.attempt.sessionId ? {sessionId:updated.attempt.sessionId} : {}),
         ...(task.ownerMemberId===OWNER_MEMBER_ID && task.executorMemberId===OWNER_MEMBER_ID &&
           !task.teamRoot && !task.grantId && !task.roomId ? {deliveryOptions:{
             attachments:{fields:['id','name','mime','contentBase64'],maxCount:8,maxFileBytes:180000,maxCommandBytes:MAX_API_BODY},
@@ -565,12 +764,16 @@ export function createNativeMuseProtocol({
               nativeMessage:'Optional existing assistant message created at or after claimedAt only. Use {id,version} from authorized history for identical text. Never send a message for verification.'}:{})
           }}:{}),
         promptBody: delivery(updated.task, updated.attempt, nowMs),
+        ...(attempt.interactive && attempt.fallbackReason && !updated.attempt.sessionId && !task.team ? {
+          instruction:'本件已接單。依 promptBody 在授權範圍內處理，直接用原 taskId、attemptId 呼叫 task.complete，將完整答案放在 summary。遇到待決事項用 task.ask。不要另發訊息或重複執行。',
+        } : {}),
         ...(task.team ? { coordination: { mode: task.team.mode, next: task.team.steps ? 'review' : 'team.plan' } } : {}),
       });
     }
 
     if (['task.ask', 'task.progress', 'task.complete'].includes(command) &&
-        (attempt.status !== 'in_progress' || attempt.stopState !== 'none')) {
+        (attempt.status !== 'in_progress' || attempt.stopState !== 'none' ||
+         attempt.externalRef?.bindingId!==auth.bindingId || attempt.externalRef.generation!==auth.generation)) {
       return { status: 409, payload: { ok: false, error: 'active-claim-required' } };
     }
 
@@ -846,6 +1049,31 @@ export function createNativeMuseProtocol({
     if (!path.startsWith(basePath + '/')) return false;
     const sub = path.slice(basePath.length);
     const nowMs = now();
+    // Only record outcomes for authenticated owner work. Never retain payloads or headers.
+    let claimFailure;
+    function observeTransport(auth, operation, offered, target) {
+      if (!res.once || store.getBinding(auth.bindingId)?.ownerMemberId!==OWNER_MEMBER_ID) return;
+      let recorded=false;
+      const record=finished=>{
+        if (recorded) return;
+        recorded=true;
+        try {
+          // Never copy arbitrary request identifiers into diagnostics.
+          const task=typeof target?.taskId==='string' && ledger.getTask(target.taskId);
+          const attempt=task?.attempts?.find(a=>a.attemptId===target.attemptId);
+          const binding=store.getBinding(auth.bindingId);
+          const matched=attempt && binding && binding.generation===auth.generation && sameRecipient(attempt,binding);
+          ledger.appendEvent('native-transport',{worker:auth.workerId,generation:auth.generation,operation,offered,
+            ...(matched ? {taskId:task.taskId,attemptId:attempt.attemptId,
+              route:attempt.sessionId?'side-chat':'queue',
+              ...(operation==='claim' ? {sessionProvided:target.sessionId!==undefined} : {})} : {}),
+            ...(claimFailure ? {reason:claimFailure} : {}),
+            status:res.statusCode,finished});
+        } catch { /* Diagnostics must not change command execution. */ }
+      };
+      res.once('finish',()=>record(true));
+      res.once('close',()=>record(false));
+    }
 
     // Only /oauth/authorize accepts query string
     if (parsedUrl.search && sub !== '/oauth/authorize') {
@@ -918,12 +1146,60 @@ export function createNativeMuseProtocol({
           sendJson(res, 410, { version: 1, error: 'binding_revoked' });
           return true;
         }
-        store.mutate(s => {
-          if (s.bindings[bindingId]) {
-            s.bindings[bindingId].lastSignalAt = new Date(nowMs).toISOString();
+        sideChats?.expire(nowMs);
+        const snapshot = ledger.load();
+        const at = new Date(nowMs).toISOString();
+        const previous = state.bindings[bindingId].queueWake;
+        const pending = new Set(snapshot.tasks.filter(t=>t.status==='queued').map(t=>t.currentAttemptId));
+        const quiet = new Set((previous?.quiet || []).filter(id=>pending.has(id)));
+        let head = eligibleQueue(snapshot, binding, memberStore, nowMs, holds, quiet);
+        // Rotate only on a detector tick, never during a claim. Give the last
+        // reminder another 15s (ACP) or 60s (ordinary) before yielding.
+        if (head && previous?.attemptId === head.currentAttemptId) {
+          const cur = head.attempts.find(a=>a.attemptId===head.currentAttemptId);
+          if (nowMs - Date.parse(previous.observedAt || previous.since) >= (cur.interactive ? 40_000 : 360_000)) {
+            const skipped = new Set(quiet).add(cur.attemptId);
+            const next = eligibleQueue(snapshot, binding, memberStore, nowMs, holds, skipped);
+            if (next && skipped.has(next.currentAttemptId) && quiet.size) {
+              // The last fresh head expired. Start the next round behind it.
+              quiet.clear();
+              quiet.add(cur.attemptId);
+              head = eligibleQueue(snapshot,binding,memberStore,nowMs,holds,quiet);
+            } else if (next && !skipped.has(next.currentAttemptId)) {
+              quiet.add(cur.attemptId);
+              head = next;
+            }
           }
+        }
+        // Every still-eligible attempt gets another turn after a full round.
+        if (quiet.has(head?.currentAttemptId)) {
+          quiet.clear();
+          head = eligibleQueue(snapshot, binding, memberStore, nowMs, holds, quiet);
+        }
+        let wake = previous;
+        if (head && previous?.attemptId !== head.currentAttemptId) {
+          const cur = head.attempts.find(a => a.attemptId === head.currentAttemptId);
+          // Preserve the old detector reference on upgrade. Later heads get
+          // their own retry window even after hours behind another task.
+          const legacy = previous === undefined && Date.parse(binding.lastSignalAt) >= Date.parse(cur.createdAt);
+          wake = { attemptId: cur.attemptId, since: legacy ? cur.createdAt : at,
+            ...(legacy ? {observedAt:at} : {}), quiet: [...quiet] };
+        }
+        const ref = computeSignalReference({ binding, state:snapshot, head, queueSince:wake?.since, observedAt:wake?.observedAt, recovery:wake?.recovery, memberStore, nowMs });
+        if (head && ref && previous?.reference !== ref) {
+          wake = {...wake,reference:ref};
+          try {
+            ledger.appendEvent('native-wake-offered',{taskId:head.taskId,attemptId:head.currentAttemptId,
+              worker:binding.workerId,generation:binding.generation},nowMs);
+          } catch { /* A diagnostics failure must not suppress the wake. */ }
+        }
+        store.mutate(s => {
+          const b = s.bindings[bindingId];
+          if (!b || b.generation !== binding.generation) return;
+          b.lastSignalAt = at;
+          // Keep the same clock across a pause or a temporarily blocked queue.
+          b.queueWake = wake ?? null;
         });
-        const ref = computeSignalReference({ binding, state: ledger.load(), memberStore, nowMs });
         sendJson(res, 200, { version: 1, signal: ref ? { reference: ref } : null });
         return true;
       }
@@ -932,7 +1208,10 @@ export function createNativeMuseProtocol({
       if (req.method === 'POST' && sub === '/poll') {
         const auth = oauth.authenticateBearer(req.headers.authorization, nowMs);
         const body = await readBody(req, MAX_API_BODY);
-        sendJson(res, 200, handlePoll(auth, body, nowMs));
+        const response=handlePoll(auth, body, nowMs);
+        const offered=response.queuedTasks[0] ?? response.resumedTasks[0] ?? response.pendingReceipts?.[0];
+        if (offered) observeTransport(auth,'poll',response.queuedTasks.length,offered);
+        sendJson(res, 200, response);
         return true;
       }
       if (req.method === 'POST' && sub === '/commands') {
@@ -942,6 +1221,7 @@ export function createNativeMuseProtocol({
         // On resume the client replays the same claim, which passes through here again.
         let sourceText='';
         if (typeof body.command==='string' && body.command.trim()==='task.claim') {
+          observeTransport(auth,'claim',undefined,body);
           if (typeof body.taskId!=='string' || typeof body.attemptId!=='string') {
             sendJson(res,400,{ok:false,error:'invalid-claim-identifiers'});
             return true;
@@ -953,7 +1233,7 @@ export function createNativeMuseProtocol({
             const pin=task.sourcePin;
             const b=store.getActiveBindingForWorker(auth.workerId);
             const a=task.attempts.find(x=>x.attemptId===task.currentAttemptId);
-            if (!resolveSourcePin || !b || !a || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
+            if (!resolveSourcePin || !b || !a || (a.sessionId!==body.sessionId && !isLateSideClaim(task,a,body)) || !sameRecipient(a,b) || a.attemptId!==body.attemptId ||
                 pin.workerId!==auth.workerId || pin.bindingId!==auth.bindingId || b.bindingId!==auth.bindingId ||
                 state.paused.active || a.stopState!=='none' || !['queued','in_progress'].includes(a.status) ||
                 task.ownerMemberId!==OWNER_MEMBER_ID || task.grantId || task.allowSharing!==false ||
@@ -970,14 +1250,35 @@ export function createNativeMuseProtocol({
               throw new PolicyError('revision-refused','指定來源的連線或版本已變更。');
           }
         }
-        const result = await handleCommand(auth, body, sourceText ? now() : nowMs);
-        if (sourceText && result.status===200 && result.payload.command==='task.claim')
-          result.payload.promptBody+=sourceText;
+        if (typeof body.command==='string' && ['task.complete','task.progress','task.ask'].includes(body.command.trim()))
+          observeTransport(auth,body.command.trim().slice(5),undefined,body);
+        if (typeof body.command==='string' && body.command.trim().startsWith('task.')) sideChats?.expire(now());
+        const result = await handleCommand(auth, body, now());
+        if (sourceText && result.status===200 && result.payload.command==='task.claim') result.payload.promptBody+=sourceText;
+        // A stale side-chat or displaced head cannot claim. Only offer a fresh
+        // poll for the same still-authorized, unclaimed queue attempt.
+        if (result.status===409 && typeof body.command==='string' && body.command.trim()==='task.claim' &&
+            ['conversation-mismatch','not-current-queue-head'].includes(result.payload.error)) {
+          const state=ledger.load(),b=store.getBinding(auth.bindingId);
+          const task=state.tasks.find(t=>t.taskId===body.taskId);
+          const a=task?.attempts.find(v=>v.attemptId===body.attemptId);
+          if (b && b.generation===auth.generation && b.status==='ready' && !b.intakePaused && !state.paused.active &&
+              a && sameRecipient(a,b) && task.currentAttemptId===a.attemptId && !a.sessionId && !a.externalRef &&
+              task.status==='queued' && a.status==='queued' && a.stopState==='none' && !holds.has(a.attemptId) &&
+              authorizedTask(state,task,b,memberStore,now())) {
+            result.payload.nextAction='poll';
+            result.payload.queued=true;
+            ledger.appendEvent('native-claim-deferred',{taskId:task.taskId,attemptId:a.attemptId,reason:result.payload.error});
+          }
+        }
+        if (typeof body.command==='string' && body.command.trim()==='task.claim' && ['conversation-mismatch','conversation-inactive',
+          'not-current-queue-head','attempt-on-hold','claim-no-longer-active','idempotency-key-payload-mismatch',
+          'cannot-claim-from-in_progress'].includes(result.payload.error)) claimFailure=result.payload.error;
         // A hint is neither a claim nor a cached instruction to run another job.
         if (result.status === 200 && result.payload.command === 'task.complete' &&
             result.payload.status === 'done' && !result.payload.replayed) {
           const b = store.getActiveBindingForWorker(auth.workerId);
-          if (b?.bindingId === auth.bindingId && b.generation === auth.generation && queueHead(ledger.load(), b, memberStore, now())) {
+          if (!body.sessionId && b?.bindingId === auth.bindingId && b.generation === auth.generation && queueHead(ledger.load(), b, now())) {
             result.payload.nextAction = 'poll';
             result.payload.instruction = '本件已結束。現在請再次 poll，先處理停止要求，再依既有授權逐件 claim。每件獨立作答，勿帶入前件內容。';
           }

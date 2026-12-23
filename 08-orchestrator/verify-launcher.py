@@ -45,7 +45,7 @@ def run_demo(command, env):
 if __name__ == "__main__":
     if sys.platform != "win32":
         raise SystemExit("Windows launcher test requires Windows")
-    launcher = Path(__file__).resolve().parents[1] / "Start-OmniMuse.cmd"
+    launcher = Path(os.environ.get("OMNI_VERIFY_DEMO_ROOT", Path(__file__).resolve().parents[1])) / "Start-OmniMuse.cmd"
     env = dict(os.environ, OMNI_PREVIEW_NO_OPEN="1", DEMO_LAUNCHER=str(launcher))
     env.pop("OMNI_PREVIEW_PORT", None)
     command = '"{}" /d /v:off /s /c ""%DEMO_LAUNCHER%""'.format(os.environ["COMSPEC"])

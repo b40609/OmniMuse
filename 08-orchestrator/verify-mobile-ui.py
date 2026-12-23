@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Real Playwright WebKit (iPhone 15) mobile verification for BOTH:
+"""Mobile checks for the current studio and member portal.
+
+Historical console coverage retained in legacy_main():
+Real Playwright WebKit (iPhone 15) mobile verification for BOTH:
 1. Owner console — four tabs, account setup, collaboration, advanced tasks, routines and permissions
 2. Invited friend public portal (/app) — invite redemption + all 5 tabs (inbox, dispatch, tasks, notes, access)
 
@@ -19,6 +22,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urljoin
 
 from playwright.sync_api import sync_playwright
 
@@ -128,7 +132,7 @@ def check_studio_mobile(page, stage):
     assert not small, (stage, small)
 
 
-def main():
+def legacy_main():
     shot_dir = os.environ.get("OMNIMUSE_SHOT_DIR", "")
     with tempfile.TemporaryDirectory(prefix="omnimuse-webkit-") as tmp:
         proc = subprocess.Popen(
@@ -706,6 +710,78 @@ def main():
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+def check_tabs(owner, friend):
+    positions = []
+    for tab in ("home", "tasks", "artifacts", "muse"):
+        owner.tap(f'.nav-btn:visible[data-tab="{tab}"]')
+        check_studio_mobile(owner, tab)
+        nav = owner.locator(".mobile-nav")
+        assert nav.locator('button').all_inner_texts() == ["今天", "任務", "新增", "成果", "助理"]
+        assert nav.locator(".nav-count").count() == 0
+        assert nav.locator('[aria-current="page"]').get_attribute("data-tab") == tab
+        metrics = nav.evaluate("""nav => {
+            const rect = nav.getBoundingClientRect();
+            const controls = [...nav.querySelectorAll('button')].map(button => {
+                const r = button.getBoundingClientRect(), x = r.left + r.width / 2;
+                return [x, r.width, r.height, button.contains(document.elementFromPoint(x, r.top + r.height / 2))];
+            });
+            const icons = [...nav.querySelectorAll('.nav-ico')].map(el => {
+                const r = el.getBoundingClientRect();
+                return [r.top - rect.top, r.width, r.height];
+            });
+            return [controls, icons, innerWidth];
+        }""")
+        controls, icons, viewport = metrics
+        assert abs(controls[2][0] - viewport / 2) <= 1, metrics
+        assert len(icons) == 5 and all(top > 0 and w == h == 24 for top, w, h in icons), metrics
+        assert max(i[0] for i in icons) - min(i[0] for i in icons) <= 1, metrics
+        assert all(width >= 44 and height >= 44 and hit for _, width, height, hit in controls), metrics
+        positions.append([x for x, *_ in controls])
+        owner.tap(".mobile-create")
+        owner.wait_for_selector("#main-composer-input:visible")
+        assert nav.get_attribute("inert") is not None
+        owner.tap('[data-act="close-composer"]')
+        assert nav.locator('[aria-current="page"]').get_attribute("data-tab") == tab
+    assert all(row == positions[0] for row in positions), positions
+    print("four stable tabs, no badges, flat centered new task", icons)
+    for tab in ("inbox", "dispatch", "tasks", "notes", "access"):
+        friend.tap(f'.mob-nav [data-tab="{tab}"]')
+        friend.wait_for_selector(f"#panel-{tab}:visible")
+        check_studio_mobile(friend, tab)
+        if tab == "dispatch":
+            assert friend.is_disabled("#dispatch-btn")
+        if tab == "notes":
+            friend.fill('#note-form input[name="name"]', "my-trip.md")
+            friend.fill('#note-form textarea[name="content"]', "東京賞櫻筆記")
+            friend.tap('#note-form button[type="submit"]')
+            friend.wait_for_selector('#notes-list .row-item')
+    friend.fill('#worker-create-form input[name="slug"]', "muse1")
+    friend.fill('#worker-create-form input[name="label"]', "小明的 Muse")
+    friend.tap('#worker-create-form button[type="submit"]')
+    friend.tap('#own-workers-list button:has-text("取得連接指令")')
+    friend.wait_for_selector('#pair-help:has-text("Connect")')
+    check_studio_mobile(friend, "pair")
+    friend.reload(wait_until="networkidle")
+    friend.tap('.mob-nav [data-tab="inbox"]')
+    note_url = urljoin(friend.url, "/api/member/v1/notes/my-trip.md")
+    saved = friend.request.get(note_url)
+    assert saved.ok and saved.json()["note"]["content"] == "東京賞櫻筆記"
+    denied = owner.request.get(note_url)
+    assert denied.status in (401, 403) and "東京賞櫻筆記" not in denied.text()
+
+
+def main():
+    import runpy
+    run = runpy.run_path(str(HERE / "verify-friend.py"))["run"]
+    with sync_playwright() as pw:
+        browser = pw.webkit.launch(headless=True)
+        for width in (320, 390):
+            device = {**pw.devices["iPhone 15"], "viewport": {"width": width, "height": 790}}
+            run(browser, device, synthetic=False, check_tabs=check_tabs)
+            print("mobile", width, "owner 4 tabs, friend 5 tabs, notes, pairing, default denial")
+        browser.close()
 
 
 if __name__ == "__main__":

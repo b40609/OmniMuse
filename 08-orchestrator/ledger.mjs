@@ -4,7 +4,7 @@
 
 import { OriginalStore, decodeOriginal } from './originals.mjs';
 import { replaceFile } from './atomic.mjs';
-import { emptyDesk } from './continuity.mjs';
+import { emptyDesk, analyzeTrackedChanges } from './continuity.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -187,6 +187,7 @@ export class OrchestratorLedger {
   }
 
   save(state) {
+    analyzeTrackedChanges(state);
     atomicWriteJson(this.ledgerPath, state);
   }
 
@@ -439,11 +440,12 @@ export class OrchestratorLedger {
 
   // Stage related submissions against one snapshot. No child can be claimed
   // before the full plan has passed routing, budgets and ownership checks.
-  submitBatch(build) {
+  submitBatch(build, { preview = false } = {}) {
     const state = this.load();
     const events = [];
-    const submit = (input, options) => this.submitTask(input, { ...options, batch: { state, events } });
+    const submit = (input, options) => this.submitTask(input, { ...options, batch: { state, events, preview } });
     const result = build(state, submit);
+    if (preview) return result;
     this.save(state);
     for (const args of events) this.appendEvent(...args);
     return result;
@@ -471,6 +473,8 @@ export class OrchestratorLedger {
       allowedWorkerIds = null,
       grantsByWorker = null,
       batch = null,
+      sideChat = false,
+      interactive = false,
       workspace = null,
       sourcePin = null,
       team = null,
@@ -528,7 +532,7 @@ export class OrchestratorLedger {
     };
     const decision = decideRoute(routeInput, state, nowMs);
     if (!decision.allowed) {
-      this.appendEvent('submit-refused', {
+      if (!batch?.preview) this.appendEvent('submit-refused', {
         ownerMemberId: effectiveOwner,
         ...(isOwner ? { title: title.slice(0, 80) } : {}),
         target: decision.target,
@@ -546,6 +550,9 @@ export class OrchestratorLedger {
     const attempt = {
       attemptId,
       sequence: 1,
+      ...(interactive && isOwner && !isCrossMember && !decision.grantId && !parentTaskId ?
+        {interactive:true, ...(sideChat ? {claimDeadline:nowMs+15000} : {})} : {}),
+      ...(sideChat && isOwner && !isCrossMember && !decision.grantId && !parentTaskId ? {sessionId:randomUUID()} : {}),
       worker: decision.target,
       ...this.recipient(decision.target, input),
       ...(isOwner && decision.routeReason === 'background-offload-to-secondary' &&
@@ -679,8 +686,15 @@ export class OrchestratorLedger {
       attempt.status = patch.status;
     }
     if (patch.externalRef !== undefined) attempt.externalRef = patch.externalRef;
+    if (patch.sessionId && patch.sessionId === attempt.lateSessionId) {
+      attempt.sessionId = patch.sessionId;
+      delete attempt.lateSessionId;
+    }
     if (patch.nativeMessage) attempt.nativeMessage=patch.nativeMessage;
-    if (patch.review) attempt.review = patch.review;
+    if (patch.review) {
+      attempt.review = patch.review;
+      attempt.reviewedAt = nowIso(nowMs);
+    }
     if (patch.sourceCheck) attempt.sourceCheck = patch.sourceCheck;
     if (patch.summary !== undefined) attempt.summary = patch.summary ? String(patch.summary).slice(0, task.ownerMemberId===OWNER_MEMBER_ID && !task.grantId ? 64000 : 4000) : null;
     if (Array.isArray(patch.attachments)) {
@@ -1248,6 +1262,7 @@ export class OrchestratorLedger {
       progressShareable: true,
       routeReason: 'operator-revision',
       revisionNo,
+      ...(currentAttempt.sessionId && targetWorkerId===currentAttempt.worker ? {sessionId:currentAttempt.sessionId} : {}),
       revisionFromAttemptId: currentAttempt.attemptId,
       revisionFeedback: revisionRecord.feedback,
       externalRef: null,

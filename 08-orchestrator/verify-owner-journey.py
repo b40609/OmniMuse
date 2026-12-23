@@ -163,6 +163,9 @@ def check_workspace(page, call, writes):
     page.locator(".alias-input").first.fill("報價助理")
     click("save-alias")
     page.locator("main strong").filter(has_text="報價助理").first.wait_for()
+    assert page.title().startswith("OmniMuse ")
+    primary = page.locator(".sidebar-foot .agent-chip").filter(has_text="主助理 ·")
+    assert primary.count() == 1 and "報價助理" in primary.text_content()
     open_sheet_menu("desk")
     page.locator("summary").filter(has_text="外觀與每日摘要").click()
     page.click('[data-field="accent"][data-val="mint"]')
@@ -203,6 +206,7 @@ def check_workspace(page, call, writes):
     page.wait_for_selector("#workspace-preview")
     preview = page.locator("#workspace-preview").inner_text()
     assert "改用季費" in preview and "採用按月" not in preview
+    assert "已確認事項" in preview
     page.uncheck("#composer-decisions")
     assert "請重新預覽" in page.locator("#workspace-preview").inner_text()
     page.fill("#composer-project", "")
@@ -840,7 +844,20 @@ def measure():
                     previous.wait_for_element_state("hidden")
                     assert page.input_value("#main-composer-input") == ""
                     assert page.locator("#composer-submit-btn").is_disabled()
-                    assert not page.locator("main img:not(.avatar-illust)").count()
+                    # The re-bound fixture shows only the app mark and bundled fallback illustration.
+                    images = page.locator("main img:not(.avatar-illust)")
+                    assert images.count() == 1 and images.evaluate("""img =>
+                        img.matches('.today-brand > img.brand-logo') &&
+                        img.src === document.querySelector('link[rel="icon"]').href &&
+                        img.src.startsWith('data:image/svg+xml;base64,') && img.alt === ''
+                    """)
+                    # Task rows repeat the same illustration. Check every copy, including the header.
+                    assert page.locator(".today-avatar-btn img.avatar-illust").count() == 1
+                    bundled = (Path(__file__).parent / "assets" / "avatar-omi.jpg").read_bytes()
+                    expected = "data:image/jpeg;base64," + base64.b64encode(bundled).decode()
+                    assert page.locator("main img.avatar-illust").evaluate_all(
+                        "(images, src) => images.every(img => img.src === src && img.alt.includes('另一位'))", expected
+                    )
                     assert (
                         "僅交給小禾的私人草稿"
                         in page.locator(

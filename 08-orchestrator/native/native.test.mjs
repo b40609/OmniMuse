@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,7 +89,7 @@ test('suppressed wake rechecks the same owner queue head once and respects all f
     () => { ledger.tasks[0].grantId = 'expired'; }, () => { ledger.tasks[0].ownerMemberId = 'other'; },
   ]) {
     reset();
-    assert.equal((await ring()).reason, 'worker-already-awake');
+    assert.equal((await ring()).reason, 'detector-online');
     time += 60_000;
     change();
     await protocol.recheckDoorbells();
@@ -110,6 +110,37 @@ test('suppressed wake rechecks the same owner queue head once and respects all f
   time += 16 * 60_000;
   await protocol.recheckDoorbells();
   assert.deepEqual(sent, ['one']);
+});
+
+test('a live detector without a poll receives one bounded recovery signal, never extra mail',async()=>{
+  for(const polled of [false,true]){
+    let time=Date.parse('2026-12-21T00:00:00Z');
+    const bindingId='00000000-0000-0000-0000-000000000001';
+    const b={bindingId,generation:1,workerId:'omi',ownerMemberId:'owner',status:'ready',backgroundReplyVerified:true};
+    const state={bindings:{[bindingId]:b}};
+    const task={taskId:'one',currentAttemptId:'a',ownerMemberId:'owner',status:'queued',
+      attempts:[{attemptId:'a',worker:'omi',stopState:'none',status:'queued',createdAt:new Date(time).toISOString()}]};
+    const protocol=createNativeMuseProtocol({now:()=>time,store:{getActiveBindingForWorker:()=>b,
+      publicBinding:v=>v,load:()=>state,mutate:fn=>fn(state)},ledger:{load:()=>({tasks:[task]})},
+      doorbellConfig:()=>assert.fail('unexpected mail')});
+    async function signal(){
+      let ref;
+      await protocol.handlePublicRequest({method:'GET',url:'/api/omnimuse/v1/signal',headers:{'x-omnimuse-binding':bindingId}},
+        {writeHead(status){assert.equal(status,200)},end(data){ref=JSON.parse(data).signal?.reference}});
+      assert.ok(ref);
+      return ref;
+    }
+    const first=await signal();
+    assert.equal((await protocol.maybeRingDoorbell('omi','one')).reason,'detector-online');
+    time+=60_000;
+    if(polled) b.lastPollAt=new Date(time).toISOString();
+    assert.equal(await signal(),first);
+    await protocol.recheckDoorbells();
+    const next=await signal();
+    assert.equal(next===first,polled);
+    await protocol.recheckDoorbells();
+    assert.equal(await signal(),next);
+  }
 });
 
 function makeTempDir(prefix) {
@@ -138,6 +169,43 @@ test('native client assets have matching SHA-256 manifest and valid Python/Bash 
     assert.equal(actual, manifest.assets[name].sha256, `SHA-256 mismatch for ${name}`);
   }
   execFileSync('python', ['-m', 'py_compile', join(here, 'client', 'omnimuse_client.py')]);
+});
+
+test('detector retries a failed local wake once without rearming a successful signal', t => {
+  const dir = makeTempDir('omnimuse-detector-');
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  const bash = process.platform === 'win32' ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash';
+  writeFileSync(join(dir, 'detector.sh'), loadNativeAssets()['detector.sh']);
+  // No native hook or network. Model both runtime exit and return conventions.
+  writeFileSync(join(dir, 'runtime.sh'), String.raw`
+date() { printf '%s\n' "$CLOCK"; }
+python3() { cat >/dev/null; echo "$BEACON"; }
+silent() { echo silent; exit 0; }
+wake() { echo wake; if [[ "$STYLE" == exit ]]; then exit "$RESULT"; fi; return "$RESULT"; }
+`);
+  const run = (sec, letter, code, expected, style = 'exit', dry = 0) => {
+    const binding = '00000000-0000-0000-0000-000000000001';
+    const result = spawnSync(bash, ['--noprofile','--norc','detector.sh',binding], {
+      cwd:dir, encoding:'utf8', timeout:10000,
+      env:{ PATH:process.env.PATH, SystemRoot:process.env.SystemRoot,
+        HOME:dir, HATCH_HOOK_RUNTIME:'./runtime.sh', CLOCK:String(sec),
+        BEACON:'sha256:'+letter.repeat(64), STYLE:style, RESULT:String(code), HATCH_HOOK_DRY_RUN:String(dry) },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status,code,result.stderr);
+    assert.equal(result.stdout.trim(),expected);
+  };
+  run(100,'a',1,'wake');
+  run(129,'a',0,'silent');
+  run(130,'a',0,'wake','exit',1);
+  run(131,'a',0,'wake');
+  run(200,'a',0,'silent');
+  run(201,'b',2,'wake','return');
+  run(231,'b',2,'wake','return');
+  run(500,'b',0,'silent');
+  run(510,'c',1,'wake');
+  run(511,'d',0,'wake');
+  run(550,'d',0,'silent');
 });
 
 test('OmniMuse Native full contract: OAuth2 PKCE, independent challenge, idempotency, ask/resume, freeze-tree, sourceTrust, provider limit grouping, doorbell, and 410 revocation', async t => {

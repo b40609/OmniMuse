@@ -183,8 +183,8 @@ export function parseMuseHistoryPage(body) {
   return {events:parsed.result.chat_events,hasMore:parsed.result.has_more===true};
 }
 
-// Retry only a rejected WebSocket upgrade, before any history request is sent.
-export async function openHistorySocket(connect, authorized, signal, timeoutMs) {
+// Retry only a rejected WebSocket upgrade, before any history request or chat message is sent.
+export async function openHistorySocket(connect, authorized, signal, timeoutMs, delays = [350, 1000]) {
   const deadline = performance.now() + timeoutMs;
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
@@ -195,8 +195,8 @@ export async function openHistorySocket(connect, authorized, signal, timeoutMs) 
     try {
       socket = await connect(remaining);
     } catch (err) {
-      if (attempt >= 2 || ![502, 503, 504].includes(err?.httpStatus)) throw err;
-      const delay = attempt === 0 ? 350 : 1000;
+      if (attempt >= delays.length || ![502, 503, 504].includes(err?.httpStatus)) throw err;
+      const delay = delays[attempt];
       if (deadline - performance.now() <= delay) throw err;
       await sleep(delay, undefined, { signal });
       continue;
