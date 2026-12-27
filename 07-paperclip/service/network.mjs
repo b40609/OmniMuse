@@ -79,11 +79,15 @@ function available(base) {
 }
 
 // Never use --bg, reset or off. Only the process launched here owns the foreground listener.
-export async function openServe(authority, { read = readStatus, start = launch, signal } = {}) {
+export async function openServe(authority, { read = readStatus, start = launch, signal, recovery } = {}) {
   let identity = owner(await read('status'), authority);
   const baseline = await read('serve', 'status');
   if (signal?.aborted) return null;
   if (!available(baseline)) throw new Error('Serve conflict');
+  if (recovery && (identity.login !== recovery.login ||
+      !isDeepStrictEqual(baseline, recovery.snapshot) || !recovery.idle())) {
+    throw new Error('Serve recovery preconditions changed');
+  }
   const child = start(tailscale, ['serve', '--https=' + PORTS.serve, target]);
   let until = 0;
   let offline = false;
@@ -92,6 +96,10 @@ export async function openServe(authority, { read = readStatus, start = launch, 
   }
   return {
     child, restored,
+    async recoveryTarget() {
+      const snapshot = await read('serve', 'status');
+      if (!child.running && available(snapshot)) return { snapshot, login: identity.login };
+    },
     identity: () => child.running && Date.now() < until ? identity : null,
     get waitingForNetwork() { return offline && child.running; },
     async check() {
