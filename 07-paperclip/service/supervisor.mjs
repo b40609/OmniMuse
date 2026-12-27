@@ -136,7 +136,7 @@ export async function supervise({
         const target = await session.recoveryTarget();
         serveAlert = target ? 'serve-waiting-idle' : 'serve-conflict';
         if (target && isDeepStrictEqual(previous, target) && idle()) {
-          recovery = { ...target, idle };
+          recovery = { ...target, idle, attempted: false };
           return true;
         }
         previous = target;
@@ -152,7 +152,6 @@ export async function supervise({
     let attempts = 0;
     while (!signal.aborted && name !== 'runtime' && !runtimeReady()) await pause(Math.min(500, pollMs), signal);
     while (!signal.aborted) {
-      const recovering = name === 'serve' && recovery;
       let session;
       try {
         state[name] = 'starting';
@@ -161,10 +160,11 @@ export async function supervise({
         const { child } = session;
         const lifetime = AbortSignal.any([signal, child.signal]);
         const deadline = Date.now() + startupMs;
-        let healthy = false, misses = 0;
+        let healthy = false, misses = 0, consecutive = 0;
         while (!lifetime.aborted) {
           const ok = await session.check(lifetime);
           if (lifetime.aborted) break;
+          if (!ok) consecutive = 0;
           if (!ok && name === 'serve' && healthy && session.waitingForNetwork) {
             // Access stays closed. Restarting the listener cannot restore connectivity.
             state.serve = 'waiting-network';
@@ -173,7 +173,11 @@ export async function supervise({
             continue;
           }
           if (ok) {
-            if (name === 'serve') recovery = serveAlert = undefined;
+            if (name === 'serve') {
+              serveAlert = undefined;
+              // Seven consecutive probes span 30 seconds at the default 5s interval.
+              if (recovery && ++consecutive >= 7) recovery = undefined;
+            }
             state[name] = 'ready';
             healthy = true;
             misses = attempts = 0;
@@ -189,6 +193,10 @@ export async function supervise({
       } catch {
         // Configuration, identity and subprocess diagnostics can contain private data.
         errors[name]++;
+        if (name === 'serve' && recovery && !recovery.attempted) {
+          // Preflight failed. Re-sample using the closed session and its original owner.
+          if (!await verifyRestoration(serveSession)) { shutdownFailed = true; return; }
+        }
       } finally {
         state[name] = signal.aborted ? 'stopping' : 'retrying';
         if (session) {
@@ -210,7 +218,7 @@ export async function supervise({
         }
       }
       if (signal.aborted) break;
-      if (recovering && recovery) {
+      if (name === 'serve' && recovery?.attempted) {
         state.serve = serveAlert = 'serve-recovery-failed';
         return;
       }

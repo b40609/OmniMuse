@@ -28,7 +28,7 @@ node cli.mjs start --serve --tunnel
 ~~~
 
 - `--serve` 僅啟動 `tailscale serve --https=18545 http://127.0.0.1:18544` 前景子程序。啟動前檢查埠號衝突、其他前景 Serve、Funnel，並保存記憶體快照。執行中核對原設定與新增目標。停止只結束自己的子程序，核對設定回復，從不使用全域 reset、off 或寫回舊快照。若原快照未還原，回報 `restore-failed`。停止時，若自己的前景程序已退出且目前轉送沒有衝突，其他埠的變更不算停止失敗。
-- 原生模式下，連續兩次取得相同且無衝突的設定、工作帳本可讀且沒有待處理或進行中工作時，只重建一次 Serve 前景程序。啟動前再核對擁有者、設定和工作。失敗後停止自動重試，`status.serveAlert` 回報 `serve-recovery-failed`。保活巡檢將告警寫入 `autostart.jsonl` 的 `paperclip.alert`，互動式 Windows 工作階段會嘗試顯示 15 秒提示。可用 `manage-task.ps1 -Action status` 查看。非原生模式仍須等原快照還原。
+- 原生模式下，連續兩次取得相同且無衝突的設定、工作帳本可讀且沒有待處理或進行中工作時，只重建一次 Serve 前景程序。啟動前再核對擁有者、設定和工作，條件改變就回到等待。實際啟動才消耗一次機會，連續七次健康檢查成功（預設跨度 30 秒）才解除限制。啟動失敗或穩定前退出會停止自動重試，`status.serveAlert` 回報 `serve-recovery-failed`。保活巡檢將告警寫入 `autostart.jsonl` 的 `paperclip.alert`，互動式 Windows 工作階段會嘗試顯示 15 秒提示。可用 `manage-task.ps1 -Action status` 查看。非原生模式仍須等原快照還原。
 - `--tunnel` 啟動 `cloudflared tunnel ... run --token-file <既有檔案路徑>`。遠端規則必須先固定為 `muse.omnikit.dpdns.org` → `http://127.0.0.1:18546`，Host 保留同一主機名，其餘回 `http_status:404`。本機不建立 Tunnel、DNS 或變更規則。以 `127.0.0.1:18547/ready` 觀察連線，正式公網仍須另驗 `../runtime/check-edge.py`。
 - `start` 等待就緒，狀態為 JSON。若初次啟動重試、逾時或既有模式不同，結束碼為 1，`running:true` 代表背景仍在運行。以 `status` 的 `ready`、`components`、`restarts`、`errors`、`logErrors` 判讀。程式內可 `await supervise()`，再呼叫 `status()` 和 `await close()`。
 - 守護程序若由較高權限的工作階段啟動，一般權限無法連上控制通道。`status` 會回報 `running:true, accessDenied:true`，`ready` 改由本機 `18544`、`18546`、`18547/ready` 判讀，`unverified` 列出無法確認的項目，巡檢紀錄也會寫入。Serve 單獨故障時仍會顯示就緒。`start` 不另起第二份並以 1 結束，`stop` 不會生效並以 1 結束，須由原權限操作。

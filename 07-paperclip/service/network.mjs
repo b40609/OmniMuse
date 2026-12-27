@@ -88,6 +88,8 @@ export async function openServe(authority, { read = readStatus, start = launch, 
       !isDeepStrictEqual(baseline, recovery.snapshot) || !recovery.idle())) {
     throw new Error('Serve recovery preconditions changed');
   }
+  // Only crossing the spawn boundary consumes a recovery attempt.
+  if (recovery) recovery.attempted = true;
   const child = start(tailscale, ['serve', '--https=' + PORTS.serve, target]);
   let until = 0;
   let offline = false;
