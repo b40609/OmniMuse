@@ -267,6 +267,20 @@ try {
       ready = $false
       pid = $status.pid
     }
+    if ($status.PSObject.Properties['serveAlert']) {
+      $paperclipResult.alert = $status.serveAlert
+      # The interactive logon task is hidden. Show a bounded warning once per failed instance.
+      if (-not $DryRun -and $status.serveAlert -eq 'serve-recovery-failed') {
+        try {
+          $last = Get-Content -LiteralPath $resolvedLog -Tail 1 -ErrorAction Ignore | ConvertFrom-Json
+          if (!$last -or !$last.PSObject.Properties['paperclip'] -or !$last.paperclip -or
+              !$last.paperclip.PSObject.Properties['pid'] -or $last.paperclip.pid -ne $status.pid -or
+              !$last.paperclip.PSObject.Properties['alert'] -or $last.paperclip.alert -ne $status.serveAlert) {
+            $null = (New-Object -ComObject WScript.Shell).Popup('OmniMuse 無法恢復私網入口，已停止重試。請檢查 Tailscale Serve 18545。', 15, 'OmniMuse', 48)
+          }
+        } catch { } # The alert remains in the scheduled status log.
+      }
+    }
   } elseif ($DryRun) {
     $paperclipResult = @{
       action = 'would-start'

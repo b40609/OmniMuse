@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { join } from 'node:path';
@@ -428,4 +428,95 @@ test('Serve waits offline with no identity, rechecks peers, and still rejects dr
   await eventually(() => supervisor.status().restarts.serve > 0);
   assert.equal(session.identity(), null);
   assert.equal(supervisor.status().ready, false);
+});
+
+test('Serve rechecks owner, routes and idle work before spawning a recovery child', async () => {
+  let launches = 0;
+  for (const change of [{ login: 'changed' }, { snapshot: {} }, { idle: () => false }]) {
+    await assert.rejects(openServe(authority, {
+      read: async cmd => cmd === 'status' ? userStatus : base,
+      start: () => launches++,
+      recovery: { login: 'owner@example.test', snapshot: base, idle: () => true, ...change },
+    }), /preconditions/);
+  }
+  assert.equal(launches, 0);
+});
+
+test('Serve recovery after unrelated route drift', { concurrency: true, timeout: 15000 }, async t => {
+  const scenarios = ['idle', 'busy', 'conflict', 'failed', 'stop', 'brief', 'late-work', 'logout', 'stable', 'spawn-error'];
+  await Promise.all(scenarios.map(mode => t.test(mode, async t => {
+    const home = temporaryHome();
+    const dir = join(home, 'orchestrator');
+    mkdirSync(dir, { recursive: true });
+    const ledger = tasks => writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ tasks }));
+    ledger(['busy', 'stop'].includes(mode) ? [{ status: 'in_progress' }] : []);
+    let snapshot = structuredClone(base), foreground, launches = 0;
+    let interrupted = false, offline = false, childController, healthyChecks = 0;
+    const read = async cmd => cmd === 'status' ? (offline ? { BackendState: 'Stopped' } : userStatus) :
+      foreground ? { ...snapshot, Foreground: foreground } : snapshot;
+    function start() {
+      const child = childController = new AbortController();
+      launches++;
+      if (launches === 2 && mode === 'spawn-error') throw new Error('spawn failed');
+      foreground = { ours: { Web: { [authority]: { Handlers: { '/': { Proxy: machine } } } } } };
+      if (launches === 2 && mode === 'failed') child.abort();
+      if (launches > 1 && mode === 'brief') setTimeout(() => child.abort(), 10);
+      return {
+        signal: child.signal, get running() { return !child.signal.aborted; },
+        close() { child.abort(); foreground = undefined; },
+      };
+    }
+    const supervisor = await supervise({ home, privateOrigin: origin, nativeOnly: true, serve: true }, {
+      ports: await localPorts(), pollMs: 20, retryMs: 20,
+      async startServe(host, options) {
+        if (options.recovery && !interrupted) {
+          interrupted = true;
+          if (mode === 'late-work') ledger([{ status: 'in_progress' }]);
+          if (mode === 'logout') offline = true;
+        }
+        const session = await openServe(host, { ...options, read, start });
+        const check = session.check;
+        session.check = async () => {
+          const ok = await check();
+          if (ok && launches === 2) healthyChecks++;
+          return ok;
+        };
+        return session;
+      },
+    });
+    t.after(supervisor.close);
+    await eventually(() => supervisor.status().ready);
+    snapshot = structuredClone(base);
+    snapshot.TCP[mode === 'conflict' ? 18545 : 9999] = { HTTPS: true };
+    const expected = structuredClone(snapshot);
+    if (['busy', 'conflict', 'stop'].includes(mode)) {
+      await eventually(() => supervisor.status().components.serve === 'restore-failed');
+      await delay(160);
+      assert.equal(launches, 1);
+      if (mode === 'conflict') return assert.equal(supervisor.status().serveAlert, 'serve-conflict');
+      if (mode === 'stop') return assert.equal((await supervisor.close()).shutdownFailed, false);
+      ledger([]);
+    }
+    if (mode === 'late-work' || mode === 'logout') {
+      await eventually(() => interrupted);
+      await delay(120);
+      assert.equal(launches, 1);
+      offline = false;
+      ledger([]);
+      await eventually(() => supervisor.status().ready);
+    }
+    await eventually(() => launches >= 2);
+    await delay(200); // many more polls must not cause another attempt
+    assert.equal(launches, 2);
+    assert.deepEqual(snapshot, expected);
+    if (mode === 'brief') assert.equal(healthyChecks, 1);
+    if (mode === 'stable') {
+      await eventually(() => healthyChecks >= 7);
+      childController.abort();
+      await eventually(() => launches === 3 && supervisor.status().ready);
+    }
+    const failed = ['failed', 'brief', 'spawn-error'].includes(mode);
+    assert.equal(supervisor.status().ready, !failed);
+    assert.equal(supervisor.status().serveAlert, failed ? 'serve-recovery-failed' : undefined);
+  })));
 });

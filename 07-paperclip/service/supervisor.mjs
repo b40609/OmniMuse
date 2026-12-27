@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import http from 'node:http';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -84,9 +87,19 @@ export async function supervise({
     privatePort: ports.private, publicPort: ports.public, upstreamPort: ports.upstream,
   });
 
+  let recovery, serveAlert;
+  function idle() {
+    const dir = process.env.OMNIMUSE_ORCHESTRATOR_DIR || join(home, 'orchestrator');
+    try {
+      const { tasks } = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8'));
+      return Array.isArray(tasks) && tasks.every(t =>
+        ['done', 'blocked', 'cancelled', 'failed', 'timed_out', 'stopped'].includes(t.status));
+    } catch { return false; }
+  }
+
   async function create(name) {
     if (name === 'serve') {
-      serveSession = await startServe(authority, { signal });
+      serveSession = await startServe(authority, { signal, recovery });
       return serveSession;
     }
     const core = name === 'runtime';
@@ -110,13 +123,28 @@ export async function supervise({
   // While tailscaled is unavailable, access stays closed. Never write a saved snapshot back over user changes.
   async function verifyRestoration(session) {
     state.serve = 'restore-failed';
+    let previous;
     while (!signal.aborted && session.restored) {
       await pause(pollMs, signal);
+      if (signal.aborted) break;
       try {
-        if (await session.restored()) return true;
-      } catch { errors.serve++; }
+        if (!nativeOnly || !session.recoveryTarget) {
+          if (await session.restored()) return true;
+          serveAlert = 'serve-manual-review';
+          continue;
+        }
+        const target = await session.recoveryTarget();
+        serveAlert = target ? 'serve-waiting-idle' : 'serve-conflict';
+        if (target && isDeepStrictEqual(previous, target) && idle()) {
+          recovery = { ...target, idle, attempted: false };
+          return true;
+        }
+        previous = target;
+      } catch { errors.serve++; previous = undefined; serveAlert = 'serve-unavailable'; }
     }
-    return false;
+    // A changed unrelated route does not mean our foreground child failed to stop.
+    try { return !!(await session.recoveryTarget?.()); }
+    catch { return false; }
   }
 
   // Keep independently healthy edges up while the origin recovers. Proxies return 503 until ready.
@@ -132,10 +160,11 @@ export async function supervise({
         const { child } = session;
         const lifetime = AbortSignal.any([signal, child.signal]);
         const deadline = Date.now() + startupMs;
-        let healthy = false, misses = 0;
+        let healthy = false, misses = 0, consecutive = 0;
         while (!lifetime.aborted) {
           const ok = await session.check(lifetime);
           if (lifetime.aborted) break;
+          if (!ok) consecutive = 0;
           if (!ok && name === 'serve' && healthy && session.waitingForNetwork) {
             // Access stays closed. Restarting the listener cannot restore connectivity.
             state.serve = 'waiting-network';
@@ -144,6 +173,11 @@ export async function supervise({
             continue;
           }
           if (ok) {
+            if (name === 'serve') {
+              serveAlert = undefined;
+              // Seven consecutive probes span 30 seconds at the default 5s interval.
+              if (recovery && ++consecutive >= 7) recovery = undefined;
+            }
             state[name] = 'ready';
             healthy = true;
             misses = attempts = 0;
@@ -159,6 +193,10 @@ export async function supervise({
       } catch {
         // Configuration, identity and subprocess diagnostics can contain private data.
         errors[name]++;
+        if (name === 'serve' && recovery && !recovery.attempted) {
+          // Preflight failed. Re-sample using the closed session and its original owner.
+          if (!await verifyRestoration(serveSession)) { shutdownFailed = true; return; }
+        }
       } finally {
         state[name] = signal.aborted ? 'stopping' : 'retrying';
         if (session) {
@@ -171,12 +209,19 @@ export async function supervise({
           } catch {
             errors[name]++;
             if (name === 'serve') {
-              if (!await verifyRestoration(session)) { shutdownFailed = true; return; }
+              if ((!recovery || signal.aborted) && !await verifyRestoration(session)) {
+                shutdownFailed = true;
+                return;
+              }
             } else shutdownFailed = true;
           }
         }
       }
       if (signal.aborted) break;
+      if (name === 'serve' && recovery?.attempted) {
+        state.serve = serveAlert = 'serve-recovery-failed';
+        return;
+      }
       if (session) restarts[name]++;
       else startFailures[name]++;
       await pause(Math.min(retryMs * 2 ** Math.min(attempts++, 5), 30_000), signal);
@@ -193,6 +238,7 @@ export async function supervise({
         (!serve || state.serve === 'ready') && (!tunnel || state.tunnel === 'ready')),
       pid: process.pid, components: { ...state }, restarts: { ...restarts }, errors: { ...errors },
       startFailures: { ...startFailures }, transientMisses: { ...transientMisses },
+      ...(serveAlert && { serveAlert }),
       shutdownFailed, logErrors: proxies.logErrors,
       mode: { serve, tunnel, allowCleanup, ...(nativeOnly ? { nativeOnly: true } : {}) },
     };
